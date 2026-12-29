@@ -185,6 +185,14 @@ pub struct Unread {
     /// (a room opened marks itself read only once this is false).
     #[serde(default)]
     pub provisional: bool,
+    /// The room is not counted yet: for a moment at a start, until its record
+    /// from the last run is read or, where the first sync came before that or
+    /// there is none, until this run counts it. The rest of this is empty
+    /// then, or a guess, and no answer: a page that shows a count of the room
+    /// already goes on with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub uncounted: bool,
     /// The highest `seq` of the room's notifications (`Notification::seq`)
     /// that this state takes in: read here, every one of them is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]

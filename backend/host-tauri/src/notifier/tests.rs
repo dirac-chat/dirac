@@ -2048,19 +2048,23 @@ fn switches_that_cannot_be_read_show_no_message_content() {
         Settings {
             enabled: true,
             sound: true,
-            content: false
+            content: false,
+            pictures: true
         }
     );
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(&file, b"{not json").unwrap();
     assert!(!new().settings().content);
+    // Nor are pictures fetched: the user may have turned that off.
+    assert!(!new().settings().pictures);
     std::fs::write(&file, br#"{"enabled":true,"sound":false}"#).unwrap();
     assert_eq!(
         new().settings(),
         Settings {
             enabled: true,
             sound: false,
-            content: false
+            content: false,
+            pictures: true
         }
     );
     std::fs::write(&file, br#"{"enabled":true,"sound":true,"content":true}"#).unwrap();
@@ -2075,6 +2079,30 @@ fn switches_that_cannot_be_read_show_no_message_content() {
         ..notifier.settings()
     }));
     assert!(!new().settings().content);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn pictures_stay_off_for_a_run_without_the_page() {
+    let dir = temp_dir("no-pictures");
+    let new = || {
+        Notifier::new(
+            Arc::new(Recorder::default()),
+            Trigger::Native,
+            Some(dir.clone()),
+        )
+    };
+    // What the page hands over, and one of an earlier version.
+    let off = json!({"enabled": true, "sound": true, "content": true, "pictures": false});
+    let earlier = json!({"enabled": true, "sound": true, "content": true});
+    let set = |switches: Value| {
+        tauri::async_runtime::block_on(
+            new().set_settings(serde_json::from_value(switches).unwrap()),
+        );
+        new().settings().pictures
+    };
+    assert!(!set(off));
+    assert!(set(earlier));
     let _ = std::fs::remove_dir_all(dir);
 }
 

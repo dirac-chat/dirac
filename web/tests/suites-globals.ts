@@ -25,6 +25,7 @@ import type {} from './near-viewport.harness';
 import type {} from './own-pack.harness';
 import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
+import type {} from './preview-strip.harness';
 import type {} from './quick-switcher.harness';
 import type {} from './received-pictures.harness';
 import type {} from './page-parts.harness';
@@ -38,6 +39,7 @@ import type {} from './space-rooms.harness';
 import type {} from './sign-in.harness';
 import type {} from './support/mockBackend';
 import type {} from './text-editor.harness';
+import type {} from './timeline-paging.harness';
 import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';
 import type {} from './whole-app.harness';
@@ -126,6 +128,7 @@ declare global {
     autocompleteBlurs: any;
     avatarTests: any;
     bus: any;
+    busy: any;
     /**
      * Whether Home's Notifications showed a row, frame by frame, for the
      * message-details suite.
@@ -223,6 +226,8 @@ declare global {
     releaseThumbnail?: () => void;
     releaseImageTrial?: () => void;
     restoreDecode: () => void;
+    /** Frames in which the room stood there before the thread (main-view-results). */
+    roomShown: number;
     releaseWorkerLock: any;
     removals: any;
     removed: any;

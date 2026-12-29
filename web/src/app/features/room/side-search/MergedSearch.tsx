@@ -13,7 +13,7 @@ import { hashKey, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Box, Button, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
 import { useAccount, useReplica, useSignIn, useStreamItem } from '../../../../backend/hooks';
-import { useRooms } from '../../../hooks/useRooms';
+import { useEncryptedRooms, useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useSetting } from '../../../state/preferences';
 import { mDirectAtom } from '../../../state/mDirectList';
@@ -48,6 +48,7 @@ import {
   useSearchIndexState,
 } from '../../message-search/searchIndex';
 import { SearchResultGroup } from '../../message-search/SearchResultGroup';
+import type { OpenMessage } from '../../message-search/resultTarget';
 import { searchKey } from '../../message-search/searchKeys';
 import {
   CURSOR_PAGES,
@@ -65,6 +66,7 @@ import {
 import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
 import { scrollWithRows } from '../../../utils/dom';
+import { INTO_THREAD, threadShown } from '../intoThread';
 import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
@@ -342,13 +344,14 @@ export function MergedSearch({
     () => new Set((indexState?.rooms ?? []).map((room) => room.roomId)),
     [indexState]
   );
+  const nowEncrypted = useEncryptedRooms();
   const encryptedRooms = useMemo(
-    () => searched.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [searched, roomStore]
+    () => searched.filter((roomId) => nowEncrypted.has(roomId)),
+    [searched, nowEncrypted]
   );
   const otherRooms = useMemo(
-    () => searched.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
-    [searched, roomStore]
+    () => searched.filter((roomId) => !nowEncrypted.has(roomId)),
+    [searched, nowEncrypted]
   );
   const indexUsable = encryptedSearchEnabled && !unavailableReason;
   const searchedEncrypted = useMemo(
@@ -842,21 +845,25 @@ export function MergedSearch({
   // The first answer to a search a person started shows from its top, what is
   // new in sight; so does a later one that comes soon, while nobody touched
   // the list. Any other moves no row on screen.
-  const newAnswers = sides.flatMap((side, index) =>
-    on[index] && side.dataUpdatedAt > (start.current?.answered[index] ?? 0)
-      ? [side.dataUpdatedAt]
-      : []
-  );
+  // Told only in an effect: the search may have been started since the render,
+  // and the answer to the one before is none to it.
+  const newAnswers = () =>
+    sides.flatMap((side, index) =>
+      on[index] && side.dataUpdatedAt > (start.current?.answered[index] ?? 0)
+        ? [side.dataUpdatedAt]
+        : []
+    );
   useLayoutEffect(() => {
-    if (start.current && start.current.first === undefined && newAnswers.length > 0) {
-      start.current.first = Math.min(...newAnswers);
+    const came = newAnswers();
+    if (start.current && start.current.first === undefined && came.length > 0) {
+      start.current.first = Math.min(...came);
     }
   });
   const fromTop = (scroll: HTMLElement): boolean => {
     const search = start.current;
     if (!search || scroll.scrollTop > 8 || pointedRow.current) return false;
     return (
-      newAnswers.every((at) => at === search.first) ||
+      newAnswers().every((at) => at === search.first) ||
       (!search.touched && Date.now() - search.at <= START_MS)
     );
   };
@@ -964,8 +971,9 @@ export function MergedSearch({
   );
   // A result opened: the room at it, and the list's place kept for the way
   // back. One function for every group, so that none is drawn again for it.
-  const open = useRef<(roomId: string, eventId: string, threadRootId?: string) => void>(undefined);
-  open.current = (roomId, eventId, threadRootId) => {
+  const open = useRef<OpenMessage>(undefined);
+  open.current = (roomId, eventId, knownRootId, asItSays) => {
+    const threadRootId = knownRootId ?? (asItSays ? threadShown(location, eventId) : undefined);
     const scroll = scrollRef.current;
     if (scroll) {
       placeNow.current = {
@@ -975,18 +983,15 @@ export function MergedSearch({
     }
     // Back, or a reload, comes to it.
     writeCursor(eventId);
-    if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
+    const options = asItSays && !threadRootId ? { state: INTO_THREAD } : undefined;
+    if (asPage) navigateRoom(roomId, eventId, options, threadRootId);
     else {
-      navigateRoom(roomId, eventId, undefined, threadRootId, {
+      navigateRoom(roomId, eventId, options, threadRootId, {
         search: sideSearchCarried(location.search, eventId),
       });
     }
   };
-  const onOpen = useCallback(
-    (roomId: string, eventId: string, threadRootId?: string) =>
-      open.current?.(roomId, eventId, threadRootId),
-    []
-  );
+  const onOpen = useCallback<OpenMessage>((...to) => open.current?.(...to), []);
   const host = useHostingSearch();
   const nothingSearched = !encryptedOn && !publicOn;
   const nothingAsked = !term && !filtered;

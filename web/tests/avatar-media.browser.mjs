@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { movingGif } from './support/movingPictures.mjs';
+import { takeCut } from './support/takeCut.mjs';
 
 // A bundled engine by name, or an installed browser by channel. The profile is
 // a fresh one on disk: a browser's own throwaway context is a private session,
@@ -213,6 +214,7 @@ try {
     await page.getByRole('button', { name: 'Change the picture of Me' }).click();
     const { pathname } = new URL(`./fixtures/pack-media/${name}`, import.meta.url);
     await (await chooser).setFiles(pathname.replace(/^\/(\w:)/, '$1'));
+    await takeCut(page);
   };
   const saved = (url) =>
     page.waitForFunction((want) => document.getElementById('result')?.textContent === want, url);

@@ -17,9 +17,10 @@
 // server's port (default 8099). HARNESS_CONCURRENCY sets how many suites run
 // concurrently (default min(4, CPUs)). HARNESS_SUITE_SECONDS is how long one
 // suite may run before it is stopped and failed (default 300, in Firefox,
-// WebKit and `slow` 900). Exits non-zero
+// WebKit and `slow` 900, or eight times what it usually takes). Exits non-zero
 // when a suite fails.
 
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { serveHarnesses } from './support/harnessBuild.mjs';
@@ -43,11 +44,19 @@ const SUITES = {
   'preferences-kept': { prefix: 'PREFERENCES_KEPT', html: ['tests/preferences.html'] },
   'page-addresses': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   'space-rooms': { prefix: 'SPACE_ROOMS', html: ['tests/space-rooms.html'] },
+  // Every place that asks for a square picture.
+  'crop-picture': {
+    prefix: 'CROP_PICTURE',
+    html: ['tests/space-rooms.html', 'tests/preferences.html', 'tests/pack-management.html'],
+  },
   // The box opens in the page of a space, which it shares its world with.
   'create-room': { prefix: 'CREATE_ROOM', html: ['tests/space-rooms.html'] },
   'crypto-dialogs': { prefix: 'CRYPTO_DIALOGS', html: ['tests/crypto-dialogs.html'] },
   'message-markdown': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
   'slash-commands': { prefix: 'WHOLE_APP', html: ['tests/whole-app.html'] },
+  // Every screen of the app in turn, on the world of the screen comparison.
+  'strict-pictures': { prefix: 'APP_SCREENS', html: ['tests/app-screens.html'] },
+  'strict-pictures-places': { prefix: 'APP_SCREENS', html: ['tests/app-screens.html'] },
   calls: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'calls-kept': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'calls-ringing': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -78,9 +87,16 @@ const SUITES = {
   'join-page': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'add-existing': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-search': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'main-view-results': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'frame-width': {
+    prefix: 'MAIN_VIEW',
+    html: ['tests/main-view.html', 'tests/shell.html', 'tests/preferences.html'],
+  },
+  'menus-fit': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'text-size': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-members': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'notification-tap': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-replaced': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
@@ -95,13 +111,14 @@ const SUITES = {
   'shell-notices': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   'shell-addresses': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   'shell-accounts': { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
+  start: { prefix: 'MAIN_VIEW', html: ['tests/shell.html'] },
   // Builds the worker it looks at, and serves it on a page of its own.
   'service-worker': { prefix: 'MAIN_VIEW', html: [] },
+  'composer-box': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-drafts': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-files': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-looks': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'composer-sends': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
-  christmas: { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-ways': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'settings-layout': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'icon-button-names': {
@@ -134,7 +151,15 @@ const SUITES = {
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], build: 'development' },
+  'dialog-letters': { prefix: 'DIALOG_LETTERS', html: ['tests/dialog-letters.html'] },
+  // Strict mode mounts twice in React's development build alone.
+  'timeline-paging': {
+    prefix: 'TIMELINE_PAGING',
+    html: ['tests/timeline-paging.html'],
+    build: 'development',
+  },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
+  'preview-strip': { prefix: 'PREVIEW_STRIP', html: ['tests/preview-strip.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',
@@ -209,10 +234,18 @@ const WAITING = {};
 const port = Number(process.env.HARNESS_PORT ?? 8099);
 const named = process.env.HARNESS_BROWSER ?? 'msedge';
 const browser = named === 'slow' ? 'chromium' : named;
-/** How long one suite may run before it is stopped and counted as failed. */
-const deadline = Number(
-  process.env.HARNESS_SUITE_SECONDS ?? (/^(firefox|webkit|slow)$/.test(named) ? 900 : 300)
+const { [/^(firefox|webkit)$/.test(browser) ? browser : 'chromium']: usual } = JSON.parse(
+  await readFile(new URL('harness-times.json', import.meta.url), 'utf8')
 );
+/**
+ * How long one suite may run before it is stopped and counted as failed: also a
+ * long one on a machine under load, where it takes several times as long.
+ */
+const deadlineOf = (name) =>
+  Number(
+    process.env.HARNESS_SUITE_SECONDS ??
+      Math.max(/^(firefox|webkit|slow)$/.test(named) ? 900 : 300, 8 * (usual[name] ?? 0))
+  );
 
 const engines = { chromium, firefox, webkit };
 const launchSharedBrowser = async () => {
@@ -256,7 +289,7 @@ await runSuites(args, {
     Number(process.env.HARNESS_CONCURRENCY ?? Math.min(4, os.availableParallelism()))
   ),
   times: 'harness-times.json',
-  secondsUntilStopped: () => deadline,
+  secondsUntilStopped: deadlineOf,
   start: async (planned) => {
     const [server, shared] = await Promise.all([
       serveHarnesses(

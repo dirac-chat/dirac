@@ -3,7 +3,7 @@
 // mention, one that comes while it is open, how far back it looks, the page
 // it is in a narrow window and on a phone, and what each of it asks for.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, keepsBusy, mainViewSuite } from './support/mainView.mjs';
 import { BesideList, lit } from './support/besideList.mjs';
 
 const ADA = '@ada:example.org';
@@ -493,6 +493,30 @@ await mainViewSuite((define) => {
     await page.keyboard.type('Boat');
     await eventually(() => view.composer.innerText(), 'Boat');
   });
+
+  check(
+    'a message sent right after a jump shows, however busy the page is',
+    { at: trail, before: keepsBusy },
+    async (view, list) => {
+      const { page } = view;
+      await mark(view, 255);
+      await list.toggle.click();
+      await list.lists('$note-255');
+      const row = list.row('$note-255').getByText('Trail note 255');
+      await row.waitFor();
+      await page.evaluate(() => window.busy(true));
+      await row.click();
+      assert.match(page.url(), /%24note-255/);
+      await view.sees(view.message('Trail note 255'));
+      await view.composer.click();
+      await page.keyboard.type('On my way');
+      await page.keyboard.press('Enter');
+      await view.message('On my way').waitFor();
+      await page.evaluate(() => window.busy(false));
+      await page.waitForTimeout(500);
+      assert.equal(await view.inSight(view.message('On my way')), true);
+    }
+  );
 
   check('another room closes it, and Back brings it again', {}, async (view, list) => {
     const { page } = view;

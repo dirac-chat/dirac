@@ -309,7 +309,7 @@ const api = {
         </div>
       )
     ),
-  mountSticker: (info?: any) =>
+  mountSticker: (info?: any, autoPlay = true) =>
     root.render(
       providers(
         <MSticker
@@ -317,7 +317,7 @@ const api = {
           renderImageContent={(props) => (
             <ImageContent
               {...props}
-              autoPlay
+              autoPlay={autoPlay}
               renderImage={(imageProps) => <MediaImage {...imageProps} />}
               renderViewer={() => null}
             />

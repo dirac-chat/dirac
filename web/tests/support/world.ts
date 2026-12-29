@@ -13,6 +13,7 @@ import type { BackendError, CommandName } from '../../src/backend/client';
 import type {
   AccountPhase,
   Commands,
+  DroppedSend,
   ErrorCode,
   EventItem,
   EventSummary,
@@ -30,6 +31,7 @@ import type {
   RoomStateEvent,
   RoomSummary,
   RoomThread,
+  SearchHit,
   SearchPage,
   Session,
   SpaceNode,
@@ -46,6 +48,7 @@ import {
   MockBackend,
   ValueFixture,
   backendError,
+  toErrorData,
   deferred,
 } from './mockBackend';
 import type { CommandHandler, Deferred } from './mockBackend';
@@ -240,7 +243,14 @@ type OpenTimeline = {
   from?: number;
   /** How many of the newest events are not in it yet. */
   behind?: number;
+  /** For one held back: why it ends once it is let go. */
+  refusal?: BackendError;
 };
+
+const sha256 = async (file: Blob): Promise<string> =>
+  Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
 
 /** A file the backend took, with what it was to say of it. */
 export type Attachment = {
@@ -270,6 +280,8 @@ export class World {
   /** The files the backend took, in order. */
   private readonly taken: Attachment[] = [];
 
+  private readonly takenSums: Record<string, string> = {};
+
   readonly now = Date.now();
 
   private readonly rooms = new Map<string, RoomWorld>();
@@ -285,6 +297,8 @@ export class World {
   private verification?: ValueFixture<'verification'>;
 
   private searchIndex?: ValueFixture<'searchIndex'>;
+  /** What the index finds whatever is searched, page by page (`setFindings`). */
+  private findings?: SearchHit[][];
   /** Searches asked while they are held back (`holdSearches`). */
   private heldSearches?: { index: boolean; release: () => void }[];
   /** What each room's messages that changed since the start are told by. */
@@ -303,6 +317,7 @@ export class World {
 
   /** Brings each open list of who is there up to date. */
   private readonly presences: (() => void)[] = [];
+  private readonly namedPresence: { users: string[]; fixture: KeyedFixture<'presence'> }[] = [];
 
   /** By room: whom its messages are held for, as their identity was replaced. */
   private readonly replaced = new Map<string, string[]>();
@@ -351,6 +366,12 @@ export class World {
 
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
+
+  /** Of the messages around a linked one, how many this device has (`knowsAround`). */
+  private around = AROUND;
+
+  /** Whether edits are taken to go out later (`queueEdits`). */
+  private editsQueued = false;
 
   /** Changes of memberships that are not told yet (`lateMembers`). */
   private untold?: (() => void)[];
@@ -696,14 +717,18 @@ export class World {
         const { eventId } = params.focus;
         const index = room.events.findIndex((event) => event.eventId === eventId);
         if (index < 0) {
-          open.fixture.refusal = backendError('matrix', 'Event not found.', {
+          const refusal = backendError('matrix', 'Event not found.', {
             errcode: 'M_NOT_FOUND',
             status: 404,
           });
+          if (this.heldTimelines) {
+            open.fixture.wait();
+            this.heldTimelines.push({ ...open, refusal });
+          } else open.fixture.refusal = refusal;
           return open.fixture;
         }
-        open.from = Math.max(0, index - AROUND);
-        open.behind = Math.max(0, room.events.length - 1 - index - AROUND);
+        open.from = Math.max(0, index - this.around);
+        open.behind = Math.max(0, room.events.length - 1 - index - this.around);
       }
       open.fixture = new ListFixture<'timeline'>(backend, this.itemsOf(open));
       if (params.focus.t === 'thread') open.fixture.refusal = this.threadsRefused;
@@ -744,6 +769,7 @@ export class World {
       };
       const fixture = new KeyedFixture<'presence'>(backend, 'userId', read());
       this.presences.push(() => fixture.reset(read()));
+      if (users) this.namedPresence.push({ users, fixture });
       return fixture;
     });
     backend.onStream('readers', ({ roomId, eventId }) => {
@@ -883,7 +909,12 @@ export class World {
       const first = focus.t === 'event' ? from ?? 0 : Math.max(0, events.length - loaded);
       const end = focus.t === 'event' ? events.length - (behind ?? 0) : events.length;
       start = first === 0;
-      shown = events.slice(first, end).filter(({ threadRoot }) => threadRoot === undefined);
+      shown = events
+        .slice(first, end)
+        .filter(
+          ({ threadRoot, eventId }) =>
+            threadRoot === undefined || (focus.t === 'event' && eventId === focus.eventId)
+        );
     }
     const items: TimelineItem[] = [];
     if (start) items.push({ kind: 'virtual', id: 'start', v: { t: 'timelineStart' } });
@@ -1039,10 +1070,19 @@ export class World {
     });
   }
 
-  /** What this device's index finds, in one page. */
-  private async searchIndexed(rooms: string[], words: string): Promise<SearchPage> {
+  /** What this device's index finds: page by page what the suite gave it, else in one page. */
+  private async searchIndexed(
+    rooms: string[],
+    words: string,
+    cursor?: string
+  ): Promise<SearchPage> {
     await this.searchReleased(true);
     const { stamp } = this.searchIndex!.get();
+    if (this.findings) {
+      const page = Number(cursor ?? 0);
+      const next = page + 1 < this.findings.length ? String(page + 1) : undefined;
+      return { results: this.findings[page], next, stamp };
+    }
     return {
       results: this.said(rooms, words).map((event) => ({ event, reactions: [] })),
       stamp,
@@ -1208,6 +1248,7 @@ export class World {
       const txn = txnId ?? `txn-${this.nextId}`;
       const eventId = `$sent-${this.nextId}`;
       this.nextId += 1;
+      this.takenSums[filename] = await sha256(file);
       this.taken.push({
         account,
         roomId,
@@ -1283,6 +1324,7 @@ export class World {
     });
 
     this.on('timeline.edit', ({ roomId, itemId, content }) => {
+      if (this.editsQueued) return {};
       const event = this.find(roomId, itemId);
       const before = event.body.t === 'message' ? [event.body.content] : [];
       this.patch(roomId, itemId, {
@@ -1326,6 +1368,7 @@ export class World {
       return null;
     });
     this.on('timeline.cancel', ({ roomId, itemId }) => {
+      if (this.find(roomId, itemId).eventId) return { cancelled: false };
       this.remove(roomId, itemId);
       return { cancelled: true };
     });
@@ -1545,7 +1588,15 @@ export class World {
     });
     this.on('call.transports', () => ({ transports: [], livekit: false }));
     this.on('search.setIndexing', done);
-    this.on('search.messages', ({ rooms, terms }) => this.searchIndexed(rooms, terms));
+    this.on('search.messages', ({ rooms, terms, cursor }) =>
+      this.searchIndexed(rooms, terms, cursor)
+    );
+    this.on('search.message', ({ eventId }) => ({
+      hit: this.findings
+        ?.flat()
+        .find(({ event }) => (event as { event_id: string }).event_id === eventId),
+      stamp: this.searchIndex!.get().stamp,
+    }));
     this.on('search.suggest', () => ({ items: [], stamp: { revision: 1, session: 'mock' } }));
     this.on('raw.request', async ({ method, path, body, query }) => {
       if (path === '/_matrix/client/v1/media/preview_url') {
@@ -1752,12 +1803,15 @@ export class World {
 
   // --- What a suite changes ---------------------------------------------------
 
+  private verifications = 0;
+
   /** Another device of the account asks to be verified, or no longer does. */
   verify(asks: boolean) {
     this.verification?.set(
       asks
         ? {
-            flowId: 'flow',
+            // Each is one of its own: one that was closed does not come back.
+            flowId: `flow ${(this.verifications += 1)}`,
             incoming: true,
             otherUserId: ME,
             otherDeviceId: 'OTHERDEVICE',
@@ -1798,7 +1852,7 @@ export class World {
     room.loaded += events.length;
     // A timeline around an older message does not follow the room.
     this.timelines.forEach((open) => {
-      if (open.params.roomId === roomId && open.behind) open.behind += events.length;
+      if (open.params.roomId === roomId && open.behind !== undefined) open.behind += events.length;
     });
     const newest = events[events.length - 1];
     this.change(roomId, { latest: summaryOf(newest), recencyTs: newest.ts });
@@ -2092,6 +2146,12 @@ export class World {
     session?.set({ ...session.get()!, roomListLoaded });
   }
 
+  /** What the account did and the homeserver did not take (`Session.dropped`). */
+  setDropped(dropped: DroppedSend[]) {
+    const session = this.backend.fixture('session', {});
+    session?.set({ ...session.get()!, dropped });
+  }
+
   /** Adds many rooms at once. */
   addRooms(rooms: SummaryFields[]) {
     rooms.forEach((summary) => this.add({ summary }));
@@ -2198,6 +2258,11 @@ export class World {
     ];
   }
 
+  /** Whom the app asks about by name now, beside a room as a whole. */
+  presenceAsked(): string[] {
+    return this.namedPresence.flatMap(({ users, fixture }) => (fixture.open > 0 ? users : []));
+  }
+
   /** What the homeserver says of who is there, for each user given. */
   setPresence(states: Record<string, PresenceState>, statuses: Record<string, string> = {}) {
     this.presence = Object.entries(states).map(([userId, presence]) => ({
@@ -2292,6 +2357,11 @@ export class World {
     if (how === 'cleared') this.otherRooms.end({ code: 'cancelled', message: 'Starting again' });
   }
 
+  /** Edits are taken, but go out later: their messages do not show them yet. */
+  queueEdits() {
+    this.editsQueued = true;
+  }
+
   /** Keeps the answers to a command back until `release`. */
   hold(method: CommandName) {
     this.held.set(method, deferred<void>());
@@ -2312,6 +2382,27 @@ export class World {
 
   bringLoaded(roomId: string) {
     this.loadedLate = false;
+    this.refresh(roomId);
+  }
+
+  /**
+   * This device has only so many messages on each side of a linked one. The
+   * homeserver's answer brings the others with `bringAround`.
+   */
+  knowsAround(messages: number) {
+    this.around = messages;
+  }
+
+  bringAround(roomId: string) {
+    const { events } = this.room(roomId);
+    this.around = AROUND;
+    this.timelines.forEach((open) => {
+      const { focus } = open.params;
+      if (open.params.roomId !== roomId || focus.t !== 'event') return;
+      const index = events.findIndex((event) => event.eventId === focus.eventId);
+      open.from = Math.min(open.from ?? 0, Math.max(0, index - AROUND));
+      open.behind = Math.min(open.behind ?? 0, Math.max(0, events.length - 1 - index - AROUND));
+    });
     this.refresh(roomId);
   }
 
@@ -2364,6 +2455,11 @@ export class World {
     });
   }
 
+  /** From now on the index finds these, page by page, whatever is searched. */
+  setFindings(...pages: SearchHit[][]) {
+    this.findings = pages;
+  }
+
   /** Searches asked from now on are answered only once `releaseSearches` is called. */
   holdSearches() {
     this.heldSearches = [];
@@ -2385,13 +2481,32 @@ export class World {
     this.lateRows.set(roomId, ms);
   }
 
-  /** Timelines opened from now on have their messages only once `releaseTimelines` is called. */
-  holdTimelines() {
-    this.heldTimelines = [];
+  /**
+   * Timelines opened from now on have their messages only once `releaseTimelines`
+   * is called: with `again`, also those that were open before.
+   */
+  holdTimelines(again = false) {
+    this.heldTimelines = again ? [...this.timelines] : [];
+    this.heldTimelines.forEach(({ fixture }) => fixture.wait());
+  }
+
+  /** How often the timeline around an event was asked for. */
+  timesAsked(eventId: string) {
+    return this.backend.subscribed.filter(({ stream, params }) => {
+      const { focus } = params as TimelineParams;
+      return stream === 'timeline' && focus.t === 'event' && focus.eventId === eventId;
+    }).length;
   }
 
   releaseTimelines() {
-    this.heldTimelines?.forEach(({ fixture }) => fixture.resume());
+    this.heldTimelines?.forEach(({ fixture, refusal }) => {
+      if (!refusal) {
+        fixture.resume();
+        return;
+      }
+      fixture.refusal = refusal;
+      fixture.end(toErrorData(refusal));
+    });
     this.heldTimelines = undefined;
   }
 
@@ -2472,6 +2587,11 @@ export class World {
     return clone(this.taken);
   }
 
+  /** The SHA-256 of each of them, by its name. */
+  attachmentSums(): Record<string, string> {
+    return clone(this.takenSums);
+  }
+
   /** The events of a room as the backend has them. */
   eventsOf(roomId: string): EventItem[] {
     return clone(this.room(roomId).events);
@@ -2531,7 +2651,9 @@ export type WorldControl = Pick<
   | 'setRoomsLag'
   | 'setComing'
   | 'setRoomListLoaded'
+  | 'setDropped'
   | 'fail'
+  | 'presenceAsked'
   | 'setPresence'
   | 'setAccountData'
   | 'setSpaces'
@@ -2548,7 +2670,11 @@ export type WorldControl = Pick<
   | 'holdRoom'
   | 'holdTimelines'
   | 'releaseTimelines'
+  | 'timesAsked'
   | 'lateLoaded'
+  | 'knowsAround'
+  | 'bringAround'
+  | 'queueEdits'
   | 'bringLoaded'
   | 'releaseRoom'
   | 'refuse'
@@ -2560,12 +2686,14 @@ export type WorldControl = Pick<
   | 'withholdReaders'
   | 'openIndex'
   | 'indexRooms'
+  | 'setFindings'
   | 'holdSearches'
   | 'releaseSearches'
   | 'releaseIndexSearches'
   | 'resume'
   | 'uploaded'
   | 'attachments'
+  | 'attachmentSums'
   | 'eventsOf'
 > & {
   /** The arguments of every run of a command, in order. */
@@ -2622,8 +2750,10 @@ export const controlOf = (world: World): WorldControl => ({
   setListLags: world.setListLags.bind(world),
   setRoomsLag: world.setRoomsLag.bind(world),
   setComing: world.setComing.bind(world),
+  setDropped: world.setDropped.bind(world),
   setRoomListLoaded: world.setRoomListLoaded.bind(world),
   fail: world.fail.bind(world),
+  presenceAsked: world.presenceAsked.bind(world),
   setPresence: world.setPresence.bind(world),
   setAccountData: world.setAccountData.bind(world),
   setSpaces: world.setSpaces.bind(world),
@@ -2640,7 +2770,11 @@ export const controlOf = (world: World): WorldControl => ({
   holdRoom: world.holdRoom.bind(world),
   holdTimelines: world.holdTimelines.bind(world),
   releaseTimelines: world.releaseTimelines.bind(world),
+  timesAsked: world.timesAsked.bind(world),
+  queueEdits: world.queueEdits.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
+  knowsAround: world.knowsAround.bind(world),
+  bringAround: world.bringAround.bind(world),
   bringLoaded: world.bringLoaded.bind(world),
   releaseRoom: world.releaseRoom.bind(world),
   refuse: world.refuse.bind(world),
@@ -2652,12 +2786,14 @@ export const controlOf = (world: World): WorldControl => ({
   withholdReaders: world.withholdReaders.bind(world),
   openIndex: world.openIndex.bind(world),
   indexRooms: world.indexRooms.bind(world),
+  setFindings: world.setFindings.bind(world),
   holdSearches: world.holdSearches.bind(world),
   releaseSearches: world.releaseSearches.bind(world),
   releaseIndexSearches: world.releaseIndexSearches.bind(world),
   resume: world.resume.bind(world),
   uploaded: world.uploaded.bind(world),
   attachments: world.attachments.bind(world),
+  attachmentSums: world.attachmentSums.bind(world),
   eventsOf: world.eventsOf.bind(world),
   asked: (method) => clone(world.backend.callsOf(method)),
 });

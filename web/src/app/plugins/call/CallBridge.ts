@@ -1,5 +1,6 @@
 import type { BackendClient, BackendError } from '../../../backend/client';
 import type { CallUpdate, RingRef } from '../../../backend/protocol.gen';
+import { picturesHeldNow } from '../../state/hooks/picturesHeld';
 
 /**
  * The message bridge between Element Call's iframe and the backend's widget
@@ -41,6 +42,9 @@ export const HOST_ACTIONS = new Set([
   'io.element.device_mute',
   'set_always_on_screen',
 ]);
+
+/** With which Element Call fetches a file of the homeserver: people's pictures. */
+const DOWNLOAD_ACTION = 'org.matrix.msc4039.download_file';
 
 const MEMBERSHIP_TYPES = new Set([
   'org.matrix.msc3401.call.member',
@@ -256,6 +260,11 @@ export class CallBridge extends EventTarget {
       this.dispatchEvent(actionEvent);
       // A listener that claims the action answers it.
       if (!actionEvent.defaultPrevented) this.reply(message, {});
+      return;
+    }
+    // The people's pictures it asks for: without one it shows their initials.
+    if (message.action === DOWNLOAD_ACTION && picturesHeldNow()) {
+      this.reply(message, { error: { message: 'pictures do not load by themselves here' } });
       return;
     }
     // Only a join that went on to the driver can connect the call.

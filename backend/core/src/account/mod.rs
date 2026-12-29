@@ -24,6 +24,7 @@ mod deactivate;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
+mod early_callers;
 mod elsewhere;
 mod emoji;
 #[cfg(not(target_family = "wasm"))]
@@ -83,6 +84,7 @@ mod raw;
 mod readers;
 mod recency;
 mod reconcile;
+mod refused;
 mod replaced;
 mod replies;
 mod rings;
@@ -237,6 +239,34 @@ enum Closing {
     ShutDown,
     /// The account is being removed: nothing of it is to stay.
     Removed,
+}
+
+/// Whether a request that may make a session is out (see `unless_closing`).
+struct Asking {
+    out: watch::Sender<bool>,
+    /// Sends it, and nothing that is to go on after a removal.
+    client: Client,
+}
+
+/// How long a removal waits for the answer to a request that may make a
+/// session: past the request's own limit.
+const MADE_PATIENCE: Duration = Duration::from_secs(45);
+
+impl Asking {
+    fn new(client: &Client) -> Self {
+        Self {
+            out: watch::channel(false).0,
+            client: client.clone(),
+        }
+    }
+
+    /// Sends `request`, which is out until it is answered.
+    async fn answered<T>(&self, request: impl std::future::Future<Output = T>) -> T {
+        self.out.send_replace(true);
+        let answer = request.await;
+        self.out.send_replace(false);
+        answer
+    }
 }
 
 impl Closing {
@@ -496,13 +526,15 @@ pub(crate) struct Active {
     pub(crate) briefly: Arc<brief::Briefly>,
     /// How many windows of the app can be seen, see
     /// `Active::in_view_stream`.
-    pub in_view: Mutex<usize>,
+    pub in_view: tokio::sync::watch::Sender<usize>,
     /// What a page shows first at the next start.
     first_screen: first_screen::FirstScreen,
     /// The rooms opening now, see `Active::note_opening`.
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// The fetches of rooms' whole member lists, see `Active::fetch_members`.
     pub member_fetches: room::MemberFetches,
+    /// The questions for people in calls not open here.
+    pub(crate) early_callers: early_callers::EarlyCallers,
     /// What the timelines told of members the stored lists lack.
     pub members_told: Arc<members_told::MembersTold>,
     /// When the user last wrote or sent, in milliseconds since the epoch,
@@ -745,6 +777,9 @@ pub(crate) struct Inner {
     sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// The sign-in of this slot with a QR code.
     qr: Arc<qr::QrLogins>,
+    /// Held for reading by each sign-in with a QR code (`auth.loginQr`) until
+    /// it is over: a removal waits for them, as one may have made a session.
+    qr_signing_in: tokio::sync::RwLock<()>,
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<Uploads>,
@@ -1116,6 +1151,7 @@ impl AccountBackend {
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
             qr: Default::default(),
+            qr_signing_in: Default::default(),
             uploads: Default::default(),
             scans: Default::default(),
             edits: Default::default(),
@@ -2213,21 +2249,36 @@ impl Inner {
     }
 
     /// Runs `work` unless the account is shut down or removed first, in
-    /// which case it is dropped where it stands.
+    /// which case it is dropped where it stands. A removal lets a request
+    /// that may make a session come back first (`asking`): dropped, it would
+    /// leave a device on the homeserver that nobody knows of. One that still
+    /// waits to be sent, as the homeserver refuses requests for a while, is
+    /// not sent any more.
     async fn unless_closing<T>(
         &self,
+        asking: &Asking,
         work: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
         let mut closing = self.closing.subscribe();
+        let mut out = asking.out.subscribe();
         let closed = async move {
-            match closing.wait_for(|c| *c != Closing::Open).await {
+            let how = match closing.wait_for(|c| *c != Closing::Open).await {
                 Ok(how) => *how,
                 // The account itself is gone.
                 Err(_) => Closing::ShutDown,
+            };
+            if how == Closing::Removed {
+                asking.client.http_client().end_requests(MADE_PATIENCE);
+                let _ = out.wait_for(|out| !*out).await;
             }
+            how
         };
         pin_mut!(work, closed);
         match select(work, closed).await {
+            Either::Left((Err(error), _)) => {
+                let removed = Some(*self.closing.borrow()).filter(|how| *how == Closing::Removed);
+                Err(removed.and_then(Closing::error).unwrap_or(error))
+            }
             Either::Left((result, _)) => result,
             Either::Right((how, _)) => Err(how.error().unwrap_or_else(|| {
                 BackendError::new(ErrorCode::Cancelled, "the account was shut down")

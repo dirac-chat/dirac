@@ -185,6 +185,8 @@ const serial = process.env.ANDROID_SERIAL;
 const adb = (...args) =>
   execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    // The system log runs to many megabytes.
+    maxBuffer: 256 * 1024 * 1024,
   }).toString();
 
 // The https step (README): the backend reaches a homeserver over TLS at two
@@ -2604,6 +2606,61 @@ const run = async () => {
     assert.ok(await roomNotification(), 'opening the app took the notification down');
     await me.post(
       `/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`,
+      {}
+    );
+    await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
+    // In "Never, even for profiles" the backend fetches neither picture for a
+    // notification: it has initials, also for what was said before it was
+    // chosen, whose picture stands there already.
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    await mentionMe('with a face');
+    await pictureDrawn(screen, 'with a face', friendColor, { expand: true });
+    await reopen();
+    await row.waitFor(PATIENCE);
+    const chooseLoading = (chosen) =>
+      page.evaluate((next) => {
+        const { mediaAutoLoadProfiles: past, ...rest } = JSON.parse(
+          localStorage.getItem('settings') ?? '{}'
+        );
+        localStorage.setItem('settings', JSON.stringify({ ...rest, ...next }));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+        return rest.mediaAutoLoad ?? 'always';
+      }, chosen);
+    const loadedBefore = await chooseLoading({
+      mediaAutoLoad: 'never',
+      mediaAutoLoadProfiles: false,
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1_000);
+    });
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    const plain = await mentionMe('without a face');
+    await eventually(async () => /without a face/.test((await roomNotification()) ?? ''), {
+      timeout: 25_000,
+    });
+    // Longer than a picture may take to come.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 9_000);
+    });
+    for (const color of [talkColor, friendColor]) {
+      // eslint-disable-next-line no-await-in-loop
+      await assert.rejects(
+        pictureDrawn({ ...screen, save: undefined }, 'without a face', color, {
+          expand: true,
+          timeout: 5_000,
+        }),
+        /pixels of rgb/,
+        'a picture in a notification without any'
+      );
+    }
+    console.log('notification: no picture is fetched where the user wants none');
+    await reopen();
+    await row.waitFor(PATIENCE);
+    await chooseLoading({ mediaAutoLoad: loadedBefore });
+    await me.post(
+      `/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(plain)}`,
       {}
     );
     await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });

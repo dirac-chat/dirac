@@ -10,7 +10,7 @@ import { gridOf, largeOf, pairOf } from './layout';
 import { PlacedPicture, usePictures } from './pictures';
 import { useCallScreenSettings } from './settings';
 import { Tile } from './Tile';
-import { useSize, useSpotlit, useStage } from './useStage';
+import { useSideways, useSize, useSpotlit, useStage } from './useStage';
 import * as css from './ownCall.css';
 
 type Shown = { person: Person; share: boolean };
@@ -42,6 +42,7 @@ export function Stage({ call }: { call: OwnCall }) {
   const settings = useCallScreenSettings();
   const { spotlight } = useCallControlState(call.control);
   const { ref, width, height } = useSize();
+  const sideways = useSideways(width, height);
   const spotlit = useSpotlit(people, spotlight);
   const targets = useRoomSummary(call.roomId)?.directTargets;
   const called = awaited && targets?.length === 1 ? targets[0] : undefined;
@@ -69,7 +70,7 @@ export function Stage({ call }: { call: OwnCall }) {
   }
   if (pair) tiles = [...tiles].sort((a, b) => Number(a.person.own) - Number(b.person.own));
 
-  const arrange = pair ? () => pairOf(width, height) : large ? largeOf : gridOf;
+  const arrange = pair ? () => pairOf(width, height, sideways) : large ? largeOf : gridOf;
   const { rects, height: all } =
     width > 0 && height > 0 ? arrange(tiles.length, width, height) : { rects: [], height: 0 };
 

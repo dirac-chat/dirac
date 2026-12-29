@@ -67,11 +67,26 @@ export const openShade = async (adb) => {
   adb('shell', 'cmd statusbar expand-notifications');
 };
 
+/** How long a device may take from its start until its shade can be read. */
+const UNREAD_MS = 150_000;
+
+/**
+ * What is on the screen, or nothing where it cannot be read: `uiautomator` waits for a second in
+ * which nothing moves, and leaves the file as it was when none comes.
+ */
+const readWindow = (adb) => {
+  adb('shell', 'rm -f /sdcard/dirac-ui.xml; uiautomator dump /sdcard/dirac-ui.xml || true');
+  const dump = adb('shell', 'cat /sdcard/dirac-ui.xml 2>/dev/null || true').toString();
+  return dump.includes('<hierarchy') ? dump : undefined;
+};
+
 /**
  * Waits until the open shade draws `color`, a whole picture of it, in the
  * notification that says `text`: the picture of its conversation, or with
  * `expand` any in it once it is opened out (each sender's beside what they
- * said). `save` gets the last screen looked at, as a PNG.
+ * said). `save` gets the last screen looked at, as a PNG. `timeout` counts from
+ * when the shade can be read: Android 17 goes on drawing it anew for about a
+ * minute after the device started.
  */
 export const pictureDrawn = async (
   { serial, save },
@@ -85,8 +100,9 @@ export const pictureDrawn = async (
       maxBuffer: 64 * 1024 * 1024,
       timeout: 30_000,
     });
-  const deadline = Date.now() + timeout;
-  let seen = 'the notification was not in the shade';
+  let deadline = Date.now() + UNREAD_MS;
+  let seen = 'the shade could not be read';
+  let read = false;
   adb('shell', 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
   try {
     for (let tried = 0; ; tried += 1) {
@@ -97,14 +113,15 @@ export const pictureDrawn = async (
         await openShade(adb);
       }
       await sleep(1_500);
-      const look = () => {
-        adb('shell', 'uiautomator dump /sdcard/dirac-ui.xml');
-        return adb('exec-out', 'cat', '/sdcard/dirac-ui.xml').toString();
-      };
-      let dump = look();
-      let rows = rowsSaying(dump, text);
+      let dump = readWindow(adb);
+      if (dump && !read) {
+        read = true;
+        deadline = Date.now() + timeout;
+      }
+      if (dump) seen = 'the notification was not in the shade';
+      let rows = rowsSaying(dump ?? '', text);
       // A group is opened out first, then the notification in it.
-      for (let opened = 0; expand && opened < 2; opened += 1) {
+      for (let opened = 0; expand && dump && opened < 2; opened += 1) {
         const buttons = dump
           .split('<node ')
           .filter((node) => /content-desc="Expand"/.test(node))
@@ -116,8 +133,8 @@ export const pictureDrawn = async (
         const [x1, y1, x2, y2] = button;
         adb('shell', `input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
         await sleep(1_500);
-        dump = look();
-        rows = rowsSaying(dump, text);
+        dump = readWindow(adb);
+        rows = rowsSaying(dump ?? '', text);
       }
       const [row] = rows;
       if (row) {

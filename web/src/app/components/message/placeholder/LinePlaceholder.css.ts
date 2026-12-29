@@ -1,35 +1,27 @@
-import { ComplexStyleRule } from '@vanilla-extract/css';
-import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
-import { ContainerColor, DefaultReset, color, config, toRem } from 'folds';
+import { style } from '@vanilla-extract/css';
+import { DefaultReset, config, toRem } from 'folds';
 
-const getVariant = (variant: ContainerColor): ComplexStyleRule => ({
-  backgroundColor: color[variant].Container,
+/** Where a line of words will stand. */
+export const Line = style([
+  DefaultReset,
+  { width: '100%', height: toRem(16), borderRadius: config.radii.R300 },
+]);
+/** Where a picture will. */
+export const Picture = style([
+  DefaultReset,
+  { width: toRem(36), height: toRem(36), borderRadius: '25%' },
+]);
+/** Lines above each other, as far below the top as words are. */
+export const Lines = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: config.space.S200,
+  paddingTop: toRem(3),
 });
-
-export const LinePlaceholder = recipe({
-  base: [
-    DefaultReset,
-    {
-      width: '100%',
-      height: toRem(16),
-      borderRadius: config.radii.R300,
-    },
-  ],
-  variants: {
-    variant: {
-      Background: getVariant('Background'),
-      Surface: getVariant('Surface'),
-      SurfaceVariant: getVariant('SurfaceVariant'),
-      Primary: getVariant('Primary'),
-      Secondary: getVariant('Secondary'),
-      Success: getVariant('Success'),
-      Warning: getVariant('Warning'),
-      Critical: getVariant('Critical'),
-    },
-  },
-  defaultVariants: {
-    variant: 'SurfaceVariant',
-  },
+/** Name and time, as a message has them. */
+export const Head = style({
+  display: 'flex',
+  justifyContent: 'space-between',
+  gap: config.space.S200,
 });
-
-export type LinePlaceholderVariants = RecipeVariants<typeof LinePlaceholder>;
+export const Beside = style({ display: 'flex', gap: config.space.S200 });

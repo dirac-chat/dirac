@@ -431,7 +431,7 @@ const app = [
     url: HARBOR_PAGE,
     run: async (page) => {
       await page.getByText('See you at the pier').last().waitFor(PATIENCE);
-      await page.keyboard.press('Control+k');
+      await page.keyboard.press('ControlOrMeta+k');
     },
     names: ['Garden Club 2 unread messages', 'Ledger 4 unread messages, 1 mention'],
   },

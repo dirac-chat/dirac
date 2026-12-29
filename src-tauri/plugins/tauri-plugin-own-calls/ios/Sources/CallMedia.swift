@@ -389,6 +389,13 @@ final class CallMedia: NSObject {
             track = await LocalVideoTrack.createCameraTrack(
                 options: CameraCaptureOptions(position: front ? .front : .back)
             )
+            // Beside another app on an iPad the system turns a camera off, but for an
+            // app that calls and asks for this before it starts.
+            if let camera = track.capturer as? CameraCapturer {
+                let goesOn = camera.isMultitaskingAccessSupported
+                if goesOn { camera.isMultitaskingAccessEnabled = true }
+                state("the camera \(goesOn ? "goes on" : "stops") beside another app")
+            }
         }
         pictureGate.guards(track)
         picture = track

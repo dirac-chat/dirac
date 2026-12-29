@@ -35,9 +35,8 @@ window.addEventListener('pageshow', revalidateRestoredSso);
 
 // A page from a site checks it for a newer build; the apps' pages come with them.
 if (backendRuns() !== 'app') startWebUpdateChecks();
-// An update's reload keeps the drafts; the reload that just happened may have left some.
+// An update's reload keeps the drafts and files.
 setUpdateReload(() => carryOverAndReload(), followUpdate);
-restoreCarriedOver();
 
 // Register Service Worker. The desktop and mobile apps have none: their
 // backend serves media through a protocol of its own. Neither has a page a
@@ -65,6 +64,11 @@ if ('serviceWorker' in navigator && backendRuns() === 'page') {
 }
 
 const mountApp = () => {
+  // What the page before left for this one can be taken once. Not sooner: a
+  // start that finds its storage incomplete loads the page again instead of
+  // mounting the app, and that page would find nothing.
+  restoreCarriedOver();
+
   const rootContainer = document.getElementById('root');
 
   if (rootContainer === null) {

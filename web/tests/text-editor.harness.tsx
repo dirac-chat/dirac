@@ -21,6 +21,7 @@ import {
 } from 'folds';
 import { getDefaultStore, useSetAtom } from 'jotai';
 import { Descendant, Editor, Range, Transforms } from 'slate';
+import { ELEMENT_TO_NODE } from 'slate-dom';
 import { ReactEditor } from 'slate-react';
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
@@ -192,8 +193,11 @@ backend.handle('room.via', async () => {
 
 const shown: { editor?: Editor; changes: number; renders: number } = { changes: 0, renders: 0 };
 const open = (): Editor => {
-  if (!shown.editor) throw new Error('No editor is shown');
-  return shown.editor;
+  // The box in which a message is edited keeps its editor to itself.
+  const field = document.querySelector<HTMLElement>('[data-slate-editor]');
+  const editor = shown.editor ?? (field && ELEMENT_TO_NODE.get(field));
+  if (!editor || !Editor.isEditor(editor)) throw new Error('No editor is shown');
+  return editor;
 };
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -298,6 +302,8 @@ const textEditor = {
     getDefaultStore()
       .get(outboxAtom)
       .map(({ text }) => clone(text?.content ?? {})),
+  /** Each time the room was told that the account writes, or no longer does. */
+  typing: () => backend.callsOf('room.setTyping').map(({ typing }) => typing),
   /** The presses of Escape that nothing used: each reads the room. */
   freeEscapes: () => freeEscapes,
   setRecency: (users: UserRecency[]) => recency.set(users),
@@ -347,8 +353,8 @@ declare global {
     /** What the check for a press of an input method said of each press. */
     composingSaid: boolean[];
     setReadOnly: (readOnly: boolean) => void;
-    /** Edits the account's message in the room's box, as on a phone. */
-    startEdit: () => void;
+    /** Edits a message of the account in the room's box, as on a phone: a list, or this HTML. */
+    startEdit: (html?: string) => void;
     /** Chooses a message to reply to. */
     startReply: () => void;
     /** Turns the box of `?view=scopes` to another scope. */
@@ -362,23 +368,25 @@ exposeMockBackend(backend);
 
 // --- What is shown ------------------------------------------------------------
 
-const OWN_MESSAGE = eventItem({
-  id: 'own',
-  eventId: '$own',
-  sender: ME,
-  isOwn: true,
-  editable: true,
-  body: {
-    t: 'message',
-    eventType: 'm.room.message',
-    content: {
-      msgtype: 'm.text',
-      body: '- one\n- two',
-      format: 'org.matrix.custom.html',
-      formatted_body: '<ul><li>one</li><li>two</li></ul>',
+const ownMessage = (html: string, body = html.replace(/<[^>]*>/g, '')) =>
+  eventItem({
+    id: 'own',
+    eventId: '$own',
+    sender: ME,
+    isOwn: true,
+    editable: true,
+    body: {
+      t: 'message',
+      eventType: 'm.room.message',
+      content: {
+        msgtype: 'm.text',
+        body,
+        format: 'org.matrix.custom.html',
+        formatted_body: html,
+      },
     },
-  },
-}) as Extract<TimelineItem, { kind: 'event' }>;
+  }) as Extract<TimelineItem, { kind: 'event' }>;
+const OWN_MESSAGE = ownMessage('<ul><li>one</li><li>two</li></ul>', '- one\n- two');
 
 function Room() {
   const editor = useEditor(roomId);
@@ -390,7 +398,7 @@ function Room() {
   shown.editor = editor;
   useEffect(() => {
     Object.assign(window, {
-      startEdit: () => setEditItem(OWN_MESSAGE),
+      startEdit: (html?: string) => setEditItem(html ? ownMessage(html) : OWN_MESSAGE),
       startReply: () => setReply({ userId: '@ada:example.org', eventId: '$said', body: 'Said' }),
     });
   }, [setReply]);

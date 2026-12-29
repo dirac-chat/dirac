@@ -57,7 +57,8 @@ extern "C" {
     async fn first_screen_write(
         location: &str,
         anew: bool,
-        head: &str,
+        stay: Vec<String>,
+        head: Option<&str>,
         rooms: js_sys::Array,
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = firstScreenName)]
@@ -436,8 +437,14 @@ impl Host for WebHost {
             let row = row.map_or(JsValue::NULL, JsValue::from);
             rooms.push(&js_sys::Array::of2(&JsValue::from(room_id), &row));
         }
-        self.write(first_screen_write(location, write.anew, &write.head, rooms))
-            .await
+        self.write(first_screen_write(
+            location,
+            write.anew,
+            write.stay,
+            write.head.as_deref(),
+            rooms,
+        ))
+        .await
     }
 
     async fn drop_first_screen(&self, location: &str) -> Result<(), String> {

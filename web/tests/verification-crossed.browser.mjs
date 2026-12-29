@@ -306,15 +306,20 @@ const runWithPerson = async () => {
   await other.locator(`[data-room-id="${chat}"]`).first().click(PATIENCE);
   const timeline = other.getByTestId('timeline');
   await timeline.getByText('is this really you?').waitFor(PATIENCE);
-  await timeline
-    .locator(`button[data-user-id="${theirs.userId}"]`)
-    .filter({ has: other.locator('svg, img') })
-    .first()
-    .click(PATIENCE);
-  const ask = other.getByTestId('user-verify');
+  const openCard = async () => {
+    await timeline
+      .locator(`button[data-user-id="${theirs.userId}"]`)
+      .filter({ has: other.locator('svg, img') })
+      .first()
+      .click(PATIENCE);
+    return other.getByTestId('user-profile');
+  };
   const ends = ['cancel', 'match'];
   for (const end of ends) {
-    await ask.click(PATIENCE);
+    // Asking closes the card.
+    const card = await openCard();
+    await card.getByRole('button', { name: /^More about / }).click(PATIENCE);
+    await other.getByRole('menuitem', { name: 'Verify…', exact: true }).click(PATIENCE);
     await inPhase(other, 'requested').waitFor(PATIENCE);
     // Element's notice of the request comes first on the page, and counts down
     // on its other button. The profile left open by the round before has both
@@ -350,7 +355,8 @@ const runWithPerson = async () => {
       await match.click();
       await inPhase(other, 'done').getByText('is verified').waitFor(PATIENCE);
       await press(other, 'Done');
-      await other.getByTestId('user-verified').waitFor(PATIENCE);
+      const theirCard = await openCard();
+      await theirCard.getByRole('img', { name: 'Verified', exact: true }).waitFor(PATIENCE);
     }
     console.log(`Element and a person: ${end} (${sent.join(', ')})`);
     round = undefined;

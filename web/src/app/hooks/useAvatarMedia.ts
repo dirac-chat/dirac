@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useMediaClient } from './useMediaClient';
+import { usePicturesHeld } from '../state/hooks/picturesHeld';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
 import { avatarMxc, avatarSize, localAvatar } from '../utils/media/avatarSource';
@@ -69,6 +70,10 @@ const observeAvatarResize = (element: Element, callback: () => void): (() => voi
 // Existing resolved Matrix URLs are accepted at the component boundary. The
 // actual fetch is rebuilt from MXC and measured CSS size, not the caller's URL size.
 //
+// Where pictures wait for a press (`usePicturesHeld`), none from a homeserver is
+// loaded or shown; one just picked on this device is, and one opened by itself
+// (`original`) was pressed.
+//
 // `owner` is whose picture it is. With it, a picture that is replaced by
 // another of the same owner stays until that one can be shown or has failed.
 export const useAvatarMedia = (
@@ -106,8 +111,11 @@ export const useAvatarMedia = (
     if (!element) return undefined;
     return observeIntersection(null, element, setVisible);
   }, [element]);
-  const mxc = avatarMxc(mx, source);
-  const localSource = mxc ? undefined : localAvatar(source);
+  const waits = usePicturesHeld() && !options?.original;
+  const remote = avatarMxc(mx, source);
+  const held = waits && !!remote;
+  const mxc = held ? undefined : remote;
+  const localSource = remote ? undefined : localAvatar(source);
   const size = fixedSize ?? (eager ? avatarSize(64, dpr) : pixels);
   const original = !!options?.original;
   const animated = original || !reduced;

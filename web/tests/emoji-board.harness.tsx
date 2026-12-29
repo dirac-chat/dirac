@@ -103,11 +103,12 @@ const own = backend.value(
 );
 backend.value('accountData', { type: AccountDataEvent.PoniesEmoteRooms }, empty ? null : ENABLED);
 const roomPacks = new Map<string, KeyedFixture<'roomState'>>();
-const stateOf = (stateKey: string, content: PackContent) => ({
-  stateKey,
-  content,
-  sender: '@ada:example.org',
-});
+let events = 0;
+const stateOf = (stateKey: string, content: PackContent) => {
+  // Every change is an event of its own.
+  events += 1;
+  return { stateKey, content, sender: '@ada:example.org', eventId: `$pack${events}` };
+};
 backend.onStream('roomState', ({ roomId }) => {
   const packs = empty ? {} : ROOM_PACKS[roomId] ?? {};
   const fixture = new KeyedFixture<'roomState'>(
@@ -183,7 +184,8 @@ function Board({ host = 'plain', stays, tabs, ownsClosing, tab: shownTab, ...pro
       onEmojiSelect={tell('onEmojiSelect')}
       onCustomEmojiSelect={tell('onCustomEmojiSelect')}
       onStickerSelect={(mxc, shortcode, label, image?: PackImageReader) => {
-        told.push(['onStickerSelect', mxc, shortcode, label, image?.content]);
+        const chosen = image && { url: image.url, body: image.body };
+        told.push(['onStickerSelect', mxc, shortcode, label, chosen]);
         return !!ownsClosing;
       }}
       onTabChange={

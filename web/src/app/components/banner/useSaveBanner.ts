@@ -5,7 +5,7 @@ import { avatarGeneration, avatarSessionActive } from '../../utils/media/avatarS
 import { seedBanner } from '../../utils/media/bannerMedia';
 import type { PreparedPackMedia } from '../../utils/media/preparePackMedia';
 import { useUploader } from '../../utils/upload';
-import { prepareBanner } from './bannerFile';
+import { prepareBanner } from './prepareBanner';
 
 /** A banner on its way to the homeserver; what is done of it is not done twice. */
 export type BannerUpload = {

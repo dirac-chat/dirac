@@ -8,9 +8,10 @@ import { setAsideUnreadableData } from '../../backend/storeEncryption';
 import { StartAction, startActions, startProblem } from './startProblem';
 
 const WAITING: Record<StartWait, string> = {
-  callElsewhere: 'Dirac was updated. This tab will open when the call in the other tab ends.',
+  callElsewhere:
+    'Dirac was updated. This tab will finish loading when the call in the other tab ends.',
   sendingElsewhere:
-    'Dirac was updated. This tab will open when the other tab finishes sending messages and files.',
+    'Dirac was updated. This tab will finish loading when the other tab finishes sending messages and files.',
   olderVersion:
     'An older version of Dirac is open in another tab. Update, reload or close that tab to continue. Updating keeps the open room and your draft.',
 };
@@ -202,43 +203,6 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
               {`The data could not be moved: ${setAsideError}`}
             </Text>
           )}
-        </Box>
-      </Dialog>
-    </SplashScreen>
-  );
-}
-
-type ConfigConfigErrorProps = {
-  error: unknown;
-  retry: () => void;
-  ignore: () => void;
-};
-export function ConfigConfigError({ error, retry, ignore }: ConfigConfigErrorProps) {
-  return (
-    <SplashScreen>
-      <Dialog>
-        <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-          <Box direction="Column" gap="100">
-            <Text>Failed to load client configuration file.</Text>
-            {typeof error === 'object' &&
-              error &&
-              'message' in error &&
-              typeof error.message === 'string' && (
-                <Text size="T300" style={{ color: color.Critical.Main }}>
-                  {error.message}
-                </Text>
-              )}
-          </Box>
-          <Button variant="Critical" onClick={retry}>
-            <Text as="span" size="B400">
-              Retry
-            </Text>
-          </Button>
-          <Button variant="Critical" onClick={ignore} fill="Soft">
-            <Text as="span" size="B400">
-              Continue
-            </Text>
-          </Button>
         </Box>
       </Dialog>
     </SplashScreen>

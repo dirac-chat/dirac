@@ -1100,7 +1100,11 @@ impl AppBackend {
                             ),
                         ));
                     }
-                    return switch_to(user_id, removing, &listed);
+                    let switched = switch_to(user_id, removing, &listed)?;
+                    // Signed in to again: the attempt that signed it in
+                    // first cannot take it back, shown already or not.
+                    entries[order].attempt_token = None;
+                    return Ok(switched);
                 }
                 let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
                     return Err(BackendError::not_found("no such account"));
@@ -1608,6 +1612,8 @@ impl AppBackend {
             }
             destination.attempt = Some(takeover.sign_in.clone());
             destination.takeover = None;
+            // Signed in to again, as in `claim`.
+            destination.attempt_token = None;
             destination.keep_deletion_of(Some(&takeover.sign_in));
             registry
                 .accounts
@@ -1748,19 +1754,24 @@ impl AppBackend {
 
     /// Makes an account the one the app opens to. Decided under the
     /// registry's lock: an account removed, or being removed, meanwhile is
-    /// refused.
+    /// refused. From then on it is an account the user has opened, in
+    /// whichever window: the attempt that signed it in cannot take it back.
     pub async fn set_active(&self, account: &str) -> Result<()> {
         self.commit_seeing(|registry, seen| {
             let listed =
                 registry
                     .accounts
-                    .iter()
+                    .iter_mut()
                     .find(|e| match account.strip_prefix("pending:") {
                         Some(slot) => e.slot == slot,
                         None => e.user_id.as_deref() == Some(account),
                     });
             match listed {
-                Some(entry) if !entry.removed() && !seen.removing.contains(&entry.slot) => {}
+                Some(entry) if !entry.removed() && !seen.removing.contains(&entry.slot) => {
+                    if entry.user_id.is_some() {
+                        entry.attempt_token = None;
+                    }
+                }
                 _ => return Err(BackendError::not_found("no such account")),
             }
             registry.last_active = Some(account.to_owned());
@@ -2161,6 +2172,10 @@ mod tests {
         app.set_active(user).await.unwrap();
         report(&app, &slot, "original", Some(Attention::SoftLogout)).await;
         let original = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        // As if its first login was an attempt's, and it was never opened.
+        for entry in &mut app.state.lock().unwrap().registry.accounts {
+            entry.attempt_token = Some("first".to_owned());
+        }
         let target = ResumeLogin {
             slot: slot.clone(),
             sign_in: Some("original".to_owned()),
@@ -2266,6 +2281,14 @@ mod tests {
             );
         }
         report(&app, &slot, "replacement", None).await;
+        // The replacement is the user's, whoever began the first login.
+        abandoned.account = pending_key(&slot);
+        abandoned.attempt = Some("first".to_owned());
+        let error = app
+            .begin_removal(&slot, &abandoned)
+            .await
+            .expect_err("replaced");
+        assert_eq!(error.code, ErrorCode::Conflict);
         let mut requested = asking(user, RemoveReason::User);
         requested.sign_in = Some("replacement".to_owned());
         let cleanup = app.begin_removal(&slot, &requested).await.unwrap();
@@ -2956,6 +2979,39 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Conflict);
         abandoned.account = "@new:example.org".to_owned();
         app.begin_removal(&mine, &abandoned).await.expect("its own");
+        // One that was opened meanwhile, in another window for example, is
+        // the user's: it stays, also once another account is opened.
+        let opened = app.begin_login(Some("token".to_owned())).await.unwrap();
+        app.claim(&opened, "@opened:example.org", "c")
+            .await
+            .unwrap();
+        app.set_active("@opened:example.org").await.unwrap();
+        app.set_active("@me:example.org").await.unwrap();
+        abandoned.account = pending_key(&opened);
+        let error = app
+            .begin_removal(&opened, &abandoned)
+            .await
+            .expect_err("opened");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(app.slot_of("@opened:example.org"), Some(opened));
+        // So is one that somebody signed in to again, before it is shown: an
+        // attempt whose removal failed may still ask for the first login.
+        let first = app.begin_login(Some("a".to_owned())).await.unwrap();
+        app.claim(&first, "@again:example.org", "d").await.unwrap();
+        report(&app, &first, "d", None).await;
+        let second = app.begin_login(Some("b".to_owned())).await.unwrap();
+        assert!(matches!(
+            app.claim(&second, "@again:example.org", "e").await.unwrap(),
+            Claim::Existing { .. }
+        ));
+        abandoned.account = pending_key(&first);
+        abandoned.attempt = Some("a".to_owned());
+        let error = app
+            .begin_removal(&first, &abandoned)
+            .await
+            .expect_err("signed in to again");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(app.slot_of("@again:example.org"), Some(first));
         // A blank login goes for anyone, as it holds nothing.
         let blank = app.begin_login(None).await.unwrap();
         app.begin_removal(&blank, &asking(&pending_key(&blank), RemoveReason::User))

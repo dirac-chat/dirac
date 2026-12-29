@@ -4,6 +4,248 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.36] - 2026-12-29
+
+### Fixes
+
+- You no longer lose your place in older messages when you resize the window, open or close a side panel, or turn your phone or tablet.
+- If a search result or link points to the wrong thread, Back now returns you to where you started. If you switch rooms while the message loads, you stay in the room you chose.
+- On a Mac, a right-click, Control-click, or two-finger tap on the text of a message now opens Dirac’s message menu. If you select text first, you still get the usual menu with Copy.
+- If you join a room or sign in while a call is in progress, you can now see and join the call even on a new device. For larger calls, the room list may show too few participants until you open the call.
+- On Android 10, Dirac’s restart screen now stays visible until the app reopens. Previously, the display could briefly go black or show your home screen.
+- On Android, if Dirac’s restart is interrupted, the app now waits until the screen is on before trying again.
+
+## [v2.0.0-alpha.35] - 2026-12-29
+
+### Fixes
+
+- In rare cases on a poor connection, others in a call couldn’t see or hear you. Dirac now tries again automatically to get your audio and video through.
+- While your server was restarting, Dirac could report a linked message as missing, cancel an edit, or leave a gap in the conversation. It now tries again automatically.
+- If you start adding an account in one tab or window and open it in another, pressing Cancel in the first no longer signs you out.
+- If you cancel a sign-in and Dirac can’t remove the account from your list right away, it now keeps trying automatically.
+
+## [v2.0.0-alpha.34] - 2026-12-29
+
+### Fixes
+
+- If Dirac can’t load its configuration at startup, it now keeps trying on its own and opens as soon as it can. It tries again immediately when you’re back online or return to the page.
+- If you choose Continue without waiting for the configuration to load, links to rooms now work even after you reload the page.
+- When you sign in or add an account, Cancel now takes effect immediately. Dirac won’t add the account even if your server replies just as you press Cancel.
+- A room you marked as unread and then read just before closing Dirac now stays read when you reopen the app, even if your server didn’t respond in time.
+- When you mark a room as unread again before Dirac finishes syncing, it now stays unread on the device you’re using, just as it does on your other devices.
+- If a search result is the first message in a thread or an edit of it, Open now takes you to the thread, even in encrypted rooms. Back returns you to the results.
+- When a link or search result points to a missing message, Dirac now says “The message could not be found.” If you switched rooms while waiting, you stay in the room you chose.
+- With Zoom set above 100% in Appearance, the app name and logo now move above the sign-in, registration, and password reset forms when space is tight.
+- At larger text sizes, the picture viewer now switches to compact buttons when the labels won’t fit.
+
+## [v2.0.0-alpha.33] - 2026-12-28
+
+### Fixes
+
+- Scrolling through messages with a mouse is smoother in the Windows app and in Chrome, Edge, and other Chromium-based browsers.
+- When you follow a link to an older message or choose Open Old Room, Dirac now keeps your place while it waits up to ten seconds for newer messages to load.
+- If you set the text size above 100% in Appearance, Dirac now shows fewer columns when needed to make room for messages.
+- Menus now fit even in a small window or with large text. You can scroll to reach every option.
+- When you make the window narrower, menus and the emoji board stay open. The emoji search keeps what you typed.
+- In Settings, you can keep typing in the same field after narrowing the window.
+- When confirming your identity, you can now press Escape to cancel at any step. On a phone, if you’ve typed in a field, the first press leaves the field and the second cancels.
+- Screen readers now announce why Dirac couldn’t log you out.
+- A row of link previews under a message no longer jumps to the end when a picture loads. The first preview no longer flickers when a second one appears.
+
+## [v2.0.0-alpha.32] - 2026-12-28
+
+### Fixes
+
+- When you resize the window or turn your tablet, dialogs stay open and keep what you typed. Back closes the dialog and leaves you in the room.
+- You also keep your place in a PDF or text file, and an open picture keeps its zoom and position.
+- When you create or edit a poll in a short window, you can now scroll to reach all the options.
+- If you’ve typed in a dialog such as "Join with Address", you can now close it with two presses of Escape. It sometimes took three.
+- You can now start typing a reason as soon as you choose Delete or Report on a message without losing the first few letters.
+- When a request to verify another device appears, the last few letters you typed stay in the message box. Pressing Escape just before the request appears no longer dismisses it.
+- In encrypted rooms, search results now highlight words you put in quotation marks.
+- If you press Open on an edited message in search results and go elsewhere before it loads, Dirac no longer takes you back to that message.
+- If a room becomes encrypted while you’re searching, you can now sort by Oldest without reopening the search.
+- Screen readers now announce "Message Search" as a heading and "Search" as the name of the search field.
+- If you press Retry and then delete the message while it’s still sending, Dirac no longer shows "Failed to resend the message".
+- On Android, videos you attached or shared to Dirac sometimes had a black preview. The preview now shows a frame from the video.
+- In the picture and PDF viewers, Zoom In now takes you all the way to 500%, even from 490%.
+- In the picture viewer on a computer, screen readers now announce "Toggle zoom" along with the current percentage.
+- If a room’s emoji pack changes while the emoji board is open, the other emoji in the pack stay in place.
+
+## [v2.0.0-alpha.31] - 2026-12-28
+
+### Fixes
+
+- On Android, Dirac could occasionally open to a blank screen, for example after you changed the system font size. It now recovers on its own.
+- In Safari and the Mac and Linux apps, pressing Back right after opening a notification for another account now takes you back to your previous room even if the message fails to load.
+- In Safari on a Mac and in the Mac and Linux apps, clicking an account's initial now works even if its picture appears mid-click.
+- Browser notifications no longer linger after you read several mentions in a thread or open a message just as its notification appears.
+- On Android 12 and 12L, the startup screen now uses the light or dark theme you chose in Dirac even if your phone uses a different theme. If you chose yours before this update, the fix takes effect the second time you open Dirac.
+
+### Member lists and room headers
+
+- Member search now ranks exact last names ahead of partial matches within each role. Searching for "Marsh" puts "Cleo Marsh" ahead of "Marshall".
+- When the member list is beside the room, hover over the abbreviated member count to see the exact number.
+- On tablets and in windows of similar width, the last row in the member list is no longer cut off.
+- Screen readers can now announce each member’s position in the list, such as "3 of 120".
+- Room names in Arabic and Hebrew now read from right to left at the top of the call chat.
+
+## [v2.0.0-alpha.30] - 2026-12-27
+
+### Fixes
+
+- On desktop and Android, choosing "Restart" when Dirac is waiting for a reply now keeps unsent attachments, including files shared from another app. Dirac asks before restarting if it can’t keep the files or a message is still sending.
+- After an update, the text you were reading no longer jumps up a line when the sender’s name moves to an earlier message.
+- In Safari and the Mac and Linux apps, an older message no longer slides down if its link preview fails to load.
+- When you're the only person in a room, the member list now says "1 Member".
+- When chat is open beside a call, the Members button no longer looks selected. Press it to replace the chat with the member list.
+- If an attachment takes a while to load, it now appears above the message box with a spinner. You can remove it and send your message without it, even if you’ve already pressed Enter.
+- When you open a room, the message box now shows what you left unsent in another browser tab and leaves out what you already sent there. If you have drafts in both tabs, Dirac keeps the text from both.
+
+## [v2.0.0-alpha.29] - 2026-12-27
+
+### Opening Dirac in a browser
+
+- If you opened app.dirac.chat during an update, the page could stay blank even after repeated reloads. It now opens normally again.
+- Dirac now retries even if your connection drops just as you open the page. If all five retries fail, reloading the page gives Dirac five more tries.
+- On a slow connection, Dirac now restores your drafts and unfinished edits if the page reopens within five minutes of an update, up from one minute.
+- If you host the web client yourself, update your nginx or Caddy configuration using the new sample. Files have moved from `assets/` to `static/`, and the Content Security Policy includes a new script hash.
+
+### Finding your place in a room
+
+- When you open a message from a link, reply, search result, pin or mention, it now appears in the center of the screen and stays there as the surrounding messages load.
+- After you open an older message, the room no longer goes blank for a moment as you scroll down to the latest messages.
+- After an update, the message you were reading no longer shifts up or down as earlier messages load.
+
+### Sending files
+
+- If you leave a room and come back while an attachment is still loading, pressing Enter no longer sends your text without the file. Dirac waits and sends them together.
+- Previews of large animations no longer turn into still images if you leave the room right after sending them.
+- In a browser, Dirac no longer loses unsent attachments if it updates while the room is still loading or if you don't open the room between updates.
+
+## [v2.0.0-alpha.28] - 2026-12-26
+
+### Pictures and custom emoji
+
+- In Settings > Media > Loading, choose "Never, even for profiles" to load pictures and videos in messages manually. This also hides profile, room and space pictures, banners and role icons, even those already on your device. Notifications and new calls show initials.
+- On a profile, "Show pictures" reveals the picture and banner until you close it.
+- Custom emoji appear as names, like `:tea:`. Tap or click a name to show that emoji everywhere until you close Dirac.
+- With this setting, quick reactions use only standard emoji. When you type `:`, suggestions show the pack name beside custom emoji that share a name.
+- "Never" is now called "Never in messages". If you used it, you keep the same setting.
+- Stickers waiting to load now have a frame, and the View button on link previews sits in the center.
+
+### Calls and encrypted messages
+
+- Answering a call now resets the limit of three unanswered calls in ten minutes from the same person in the same chat. Previously, a fourth call could come in silently even if you answered the first three.
+- If you signed in with alpha.6 through alpha.26, you now get the fix for unreadable encrypted messages without signing in again. The fix applies only to new messages.
+
+### Opening Dirac in a browser
+
+- If Dirac can't finish loading in your browser, it now reloads the page automatically up to five times. The wait between attempts increases from 1 to 30 seconds.
+
+## [v2.0.0-alpha.27] - 2026-12-26
+
+### Threads and sending messages
+
+- Fixed a problem that could leave messages unreadable on a device you recently signed in to, especially the first message from someone. The fix doesn't recover messages already affected.
+- A message sent just as you open a thread no longer goes to the room by mistake. If you switch back to the room and send right away, your message no longer lands in the thread.
+- When you choose "Reply in Thread", the thread opens as soon as you send your reply. Your next message goes there too, even if the reply is still sending.
+- If a thread reply fails, you can retry it in the thread. Removing or canceling it puts the text, quote and files back in the thread's message box.
+- If a message gets stuck after you switch networks or lose your connection, the desktop and Android apps usually try again after about 3 seconds. Previously, the message could stay on "Sending" for nearly half a minute.
+- When your homeserver recovers from a brief overload or restart, Dirac reconnects sooner and sends any waiting messages.
+- When you create an unencrypted room or direct chat, messages, files and reactions usually go out right away. Previously, they could take 15 seconds, and calls you made during that time wouldn't ring.
+- A room or direct chat you just joined no longer turns back into an invitation and rejects your first message or file. Rooms you leave no longer reappear briefly.
+- If you send a message right after jumping to a mention, pinned message or search result in the same room, your new message stays in view.
+- After you press Retry, you can still delete an unsent message or cancel an edit while you wait.
+- Files you attach to your next message no longer cover the error or buttons for a previous one. You can scroll through all the files you picked, even with the keyboard open.
+
+### Writing on Android
+
+- Typing `@`, `#`, `:` or `/` at the start of a message or a new line now opens suggestions even on keyboards that underline the word you're typing. The list updates as you type or delete letters.
+- After you pick a suggestion, the next word no longer jumps in front of it.
+- You can now send a one-word message without adding a space at the end, even if your keyboard is still suggesting corrections.
+- Dirac now starts saving your draft and showing the typing indicator as soon as you type the first letter.
+
+### Profile, room and space pictures
+
+- You can now crop your profile picture or the picture for a room or space before you upload it. Drag and zoom to fit the part you want inside the square, then choose "Use picture".
+- Use the arrow keys to move the picture, `+` and `-` to zoom, and Enter to accept. Escape keeps the previous picture.
+- Cropping preserves transparency and animation in GIF, WebP and PNG files. If Dirac can't crop an animation, you can still use the whole file and Dirac will show the center.
+- Photos taken with your phone turned sideways appear upright. If Dirac can't read a picture, it tells you before you upload it.
+
+### Reading, searching and editing
+
+- When you repeat a search, you no longer have to scroll up to see new matches, even if the search takes a while.
+- On phones and tablets, opening a message to edit it keeps its line breaks, lists, quotes and code blocks. Canceling the edit restores your draft with its own formatting.
+- "Edit Message" now works in narrow desktop browser windows. If you leave the room or reload while a saved edit is waiting to send, the editor no longer reopens.
+- "Copy Text" now works on formatted messages that have no plain text version.
+- Bold text in Arabic, Hebrew and mixed-language messages stays in the right order, including in search results and pinned messages. Superscripts and subscripts stay readable even when nested.
+- When two people share a name, replies on narrow screens now show the start of the name and the end of the homeserver address to help you tell them apart.
+- In the Compact layout, scrolling through long conversations uses less processing power. On phones, Cancel now lines up with the unsent message above it.
+- The menu for one picture in a group now has the same spacing as the message menu. Closing it with the keyboard returns focus to its button.
+- If several reactions to the same message fail for the same reason, you only have to dismiss the error once.
+
+### Other changes
+
+- If your connection is slow or drops briefly, Dirac keeps trying to ring the person you're calling. It stops if you hang up.
+- Fixed a problem that could make you miss a call or verification request sent just before you joined a room.
+- On Android phones, the call controls now sit above the phone's navigation bar.
+- After an update, Dirac explains when a browser tab will finish loading if another tab is still in a call or sending messages or files.
+- The Christmas theme is gone. If you had it on, Dirac is back to your usual theme.
+
+## [v2.0.0-alpha.26] - 2026-12-25
+
+### Calls and the room list
+
+- On Android, making or answering a phone call puts your Dirac call on hold. You stay in the call, but no one in it can see or hear you, and you can't hear them. When the phone call ends, your Dirac call resumes automatically with your microphone and camera as you left them.
+- When you reopen Dirac in a browser, your rooms and spaces appear right away as you last saw them. You can open a room and start typing while messages load and unread counts catch up. After you sign in or clear the cache, the list still needs to load once.
+- On Android, Dirac could occasionally stop receiving new messages when you returned to the app. You no longer have to switch away and back again to get them.
+- You can now start and join calls on homeservers that publish their call servers only in the newer Matrix format.
+
+### Writing and editing messages
+
+- If a message changes on another device while you're editing it, Dirac warns you before you overwrite the newer version. Saving without changes no longer sends an edit.
+- You can now read and edit drafts that left the message box blank after you pasted text from another app.
+- Copying a list from the message box keeps each item on its own line. Custom emoji copied as plain text appear by name, like `:wave:`.
+- Keyboard shortcuts for bold, italic and other formatting now work on Russian, Greek and other keyboard layouts without Latin letters.
+- Mention suggestions now find people whose names start with `@` or contain a colon.
+- Editing preserves blank lines in code blocks and formatting within inline code. Lines that look like Markdown headings or lists no longer gain a backslash with each edit.
+- When you edit a message, Markdown links to `matrix.to` stay links. A room link with spaces around `@room` no longer triggers a room-wide mention.
+
+### Sending messages and commands
+
+- If you take back a message, edit or reaction while it's sending, Dirac now remembers to remove it even if you close the app before the server replies. If it appears in the room within 60 days, Dirac removes it for everyone.
+- When `/invite`, `/join`, `/leave` or `/unban` succeeds for only some people or rooms, Dirac shows which ones failed and leaves just those in the message box to retry. Repeated names count once.
+- If `/myroomavatar` can't restore your account picture, you keep your current picture in that room.
+
+### Signing in and resetting your password
+
+- Choose "Resend Email" to get another verification link when you register or reset your password. If you have to wait, Dirac shows how long. You can still use the link you already have.
+- Dirac explains why a password reset failed and what to do if the server didn't confirm whether your password changed.
+- If your homeserver rejects your email address during registration, you can correct it without starting over.
+- Sign-in, registration and password reset links can fill in the form even when they don't name a homeserver. A link for a homeserver you can't use here leaves the form empty.
+- You can now sign in with your full Matrix ID even if the homeserver name contains capital letters.
+
+### Reading and reacting
+
+- "Seen by" shows when it's checking who read a message. If a new message arrives and Dirac can't update the list, you'll see a note that the list is for an earlier message.
+- In the list of reactions to a message, use Left and Right to move between reactions or Home and End to jump to the first or last.
+- Profile banners and custom emoji in messages and reactions now appear even when automatic loading is off for pictures and videos.
+- If a profile banner is missing, Dirac checks again when you reopen the profile after two minutes. Previously, a new banner could take up to an hour to appear.
+- Tapping a sticker, custom emoji or reaction just as its picture loads now works on the first try.
+- On touchscreen computers, hovering over a message shows its buttons again after you close a menu you opened by touch.
+- On phones, long names and user IDs in replies no longer overlap the quoted text. Screen readers now announce "Seen by", "Select Text" and "Delete Message" by name.
+
+### Rooms and spaces
+
+- If Dirac can't load a room's name and topic on the join page, it tries again when you return to the window.
+- After a room upgrade, "Join Old Room" can now find the old room through other servers if your own doesn't know it. If joining fails, Dirac tells you why.
+- The Join button keeps keyboard focus while you join a room. On phones, Back stays available while a room you just created opens.
+- On tablets, you can start typing a room address as soon as the dialog opens. Resizing the window keeps the address you typed.
+- Jump to Time opens with the selected date and time in view. Use Left and Right to move between columns.
+- Dirac no longer offers to unban someone, delete their messages or end their polls when the room's permissions would prevent it.
+- You can unpin a deleted message, but the menu no longer offers to pin one.
+
 ## [v2.0.0-alpha.25] - 2026-12-25
 
 ### Calls on Android

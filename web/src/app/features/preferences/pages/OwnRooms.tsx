@@ -11,6 +11,7 @@ import { RoomFace } from '../faces';
 import { ownWords } from '../levels';
 import { useFollow } from '../links';
 import { LinkRow, Row, Section, Spot } from '../rows';
+import { chatPerson } from '../../../state/rooms';
 
 /** The account's rooms among `ids`, by name. */
 export const useRoomsOf = (account: string, ids: readonly string[]): RoomSummary[] => {
@@ -43,7 +44,14 @@ export function OwnRooms({ who }: { who: AccountSummary }) {
           return (
             <LinkRow
               key={room.roomId}
-              before={<RoomFace id={room.roomId} name={room.name} picture={room.avatarUrl} />}
+              before={
+                <RoomFace
+                  id={room.roomId}
+                  name={room.name}
+                  picture={room.avatarUrl}
+                  person={chatPerson(room)}
+                />
+              }
               title={room.name}
               note={long ? words : undefined}
               shown={long ? undefined : words}

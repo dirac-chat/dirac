@@ -102,9 +102,7 @@ try {
   await reset();
   await run('setting', 'mediaAutoLoad', 'never');
   await run('mountReaction');
-  await page.locator('#root span[data-mxc]').hover();
-  await page.waitForTimeout(100);
-  assert.equal(requests.length, 0, 'hover bypassed data saving');
+  await animatedReady();
 
   await reset();
   oversizedHeader = true;

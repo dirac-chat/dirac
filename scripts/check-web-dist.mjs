@@ -67,7 +67,7 @@ export const REQUIRED_HEADERS = [
       '/index.html',
       '/login',
       '/home/!room:example.org',
-      '/assets/index.js',
+      '/static/index.js',
       '/public/element-call-elsewhere/',
       '/sw.js',
     ],
@@ -204,8 +204,8 @@ export function checkWebDist(directory = join(repoRoot, 'web/dist'), calls = cal
   // The page links its entry's styles; a chunk's are added after them.
   const linked = readFileSync(join(directory, 'index.html'), 'utf8');
   const styles = files
-    .filter(({ path }) => dirname(path) === 'assets' && path.endsWith('.css'))
-    .map(({ path }) => ({ path, first: linked.includes(`assets/${basename(path)}"`) }))
+    .filter(({ path }) => dirname(path) === 'static' && path.endsWith('.css'))
+    .map(({ path }) => ({ path, first: linked.includes(`static/${basename(path)}"`) }))
     .sort((a, b) => Number(b.first) - Number(a.first));
   if (styles.length > 0) {
     const library = readFileSync(join(repoRoot, 'web/folds/dist/style.css'), 'utf8');

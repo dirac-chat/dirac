@@ -27,6 +27,14 @@ const upright = {
   first: ({ context }) => context.addInitScript(playOwnShell),
 };
 const sideways = { ...upright, screen: { viewport: { width: 800, height: 360 } } };
+/** A window of an iPad Pro 13 on its side, which has room for a call's chat beside it. */
+const IPAD = { width: 1376, height: 1032 };
+const onIpad = (width, height = IPAD.height) => ({
+  ...upright,
+  screen: { viewport: { width, height }, screen: IPAD },
+});
+/** An iPad mini on its side: with the keyboard up it has the least room of all. */
+const MINI = { width: 1133, height: 744 };
 
 /** The call as a person has it: its tiles, its buttons and what lies under it. */
 class OwnCallView {
@@ -204,6 +212,113 @@ await ownSuite((check) => {
         assert.equal((await own.shell.read('placed')).stage, undefined, 'no opening is left');
         if (options === upright)
           assert.deepEqual(await background(), before, 'nor any color changed');
+      }
+    );
+  }
+
+  check(
+    'the keyboard for the chat moves no button of the call',
+    onIpad(IPAD.width),
+    async (own, view) => {
+      await own.join(['me', ADA], { [ADA]: { camera: true } });
+      await view.button('Open Chat').first().click();
+      const end = view.button('End').first();
+      const row = () =>
+        end.evaluate((one) =>
+          Array.from(one.parentElement.querySelectorAll('button'), (button) =>
+            Math.round(button.getBoundingClientRect().left)
+          )
+        );
+      const mine = async () => (await own.tiles()).find(({ who }) => who.startsWith('@robin'));
+      await eventually(async () => (await mine()).width < 200, true, 'the chat is beside the call');
+      const before = { row: await row(), small: await mine() };
+      assert.equal(new Set(before.row).size, before.row.length, 'the buttons stand in a row');
+      // As `pageStaysPut.ts` has it: an on-screen keyboard on the page as high as it is.
+      const cover = 460;
+      await view.page.evaluate(
+        (px) => document.documentElement.style.setProperty('--keyboard-cover', `${px}px`),
+        cover
+      );
+      const above = IPAD.height - cover;
+      await eventually(
+        async () => (await end.boundingBox()).y + 40 <= above,
+        true,
+        'the buttons are above the keyboard'
+      );
+      assert.deepEqual(await row(), before.row, 'and where they were otherwise');
+      const small = await mine();
+      assert.deepEqual([small.width, small.height], [before.small.width, before.small.height]);
+      assert.ok(small.top >= 0 && small.top + small.height <= above, 'and in sight');
+      await eventually(() => own.placed(), [`camera:${ADA}`], 'the picture follows its tile');
+    }
+  );
+
+  check(
+    'a small iPad shows both of a call above the keyboard',
+    { ...upright, screen: { viewport: MINI, screen: MINI } },
+    async (own, view) => {
+      await own.join(['me', ADA], { [ADA]: { camera: true } });
+      await view.page.evaluate(() =>
+        document.documentElement.style.setProperty('--keyboard-cover', '390px')
+      );
+      // The chat opened with the keyboard up already.
+      await view.button('Open Chat').first().click();
+      const inStage = async () => {
+        const stage = await own.stage.boundingBox();
+        const { left, top, width, height } = (await own.tiles()).find(({ who }) =>
+          who.startsWith('@robin')
+        );
+        return (
+          left >= stage.x &&
+          top >= stage.y &&
+          left + width <= stage.x + stage.width &&
+          top + height <= stage.y + stage.height
+        );
+      };
+      await eventually(inStage, true, "one's own picture is whole");
+      const box = await view.button('End').first().boundingBox();
+      assert.ok(box.y + box.height <= MINI.height - 390, 'the buttons are above the keyboard');
+      // The keyboard goes: upright, as the stage then is.
+      await view.page.evaluate(() =>
+        document.documentElement.style.setProperty('--keyboard-cover', '0px')
+      );
+      await eventually(
+        async () => {
+          const { width, height } = (await own.tiles()).find(({ who }) => who.startsWith('@robin'));
+          return height > width;
+        },
+        true,
+        'and as it would be without the keyboard'
+      );
+    }
+  );
+
+  // Beside another app, and one that is low, as a window of iPadOS can be.
+  for (const [width, height] of [
+    [375, IPAD.height],
+    [683, IPAD.height],
+    [981, IPAD.height],
+    [900, 400],
+  ]) {
+    check(
+      `a window of ${width} by ${height} has the whole call`,
+      onIpad(width, height),
+      async (own, view) => {
+        await own.join(EVERYBODY, { [ADA]: { camera: true } });
+        for (const name of BUTTONS) {
+          const box = await view.button(name).first().boundingBox();
+          assert.ok(box.x >= 0 && box.x + box.width <= width, `${name} is on the page`);
+          assert.ok(box.y >= 0 && box.y + box.height <= height, `${name} is on the page`);
+        }
+        (await own.tiles()).forEach((tile) => {
+          assert.ok(tile.left >= 0 && tile.left + tile.width <= width, 'in sight');
+          assert.ok(Math.min(tile.width, tile.height) >= 96, 'large enough for a face');
+        });
+        // Dragged to another width, everybody keeps their tile, and the picture goes with it.
+        await own.mark();
+        await view.page.setViewportSize({ width: width + 60, height });
+        await eventually(() => own.placed(), [`camera:${ADA}`], 'the picture follows');
+        assert.deepEqual(await own.unmarked(), []);
       }
     );
   }

@@ -2,14 +2,22 @@ import React, { ReactNode } from 'react';
 import { Box, Text, Tooltip } from 'folds';
 import { PackMedia } from './PackMedia';
 import * as css from './EmojiTooltip.css';
+import { usePictureHeld } from '../state/hooks/picturesHeld';
 
 type EmojiTooltipProps = {
   emoji: string;
-  roomId?: string;
   children: ReactNode;
 };
 
-export function EmojiTooltip({ emoji, roomId, children }: EmojiTooltipProps) {
+export function EmojiTooltip({ emoji, children }: EmojiTooltipProps) {
+  const held = usePictureHeld(emoji);
+  if (held) {
+    return (
+      <Tooltip>
+        <Text size="T300">{children}</Text>
+      </Tooltip>
+    );
+  }
   return (
     <Tooltip className={css.Tooltip}>
       <Box
@@ -24,7 +32,6 @@ export function EmojiTooltip({ emoji, roomId, children }: EmojiTooltipProps) {
             interactive={false}
             className={css.Image}
             mxc={emoji}
-            roomId={roomId}
             size={96}
             style={{ height: '100%' }}
             alt=""

@@ -4,8 +4,10 @@ import React, {
   KeyboardEvent,
   KeyboardEventHandler,
   ReactNode,
+  SyntheticEvent,
   forwardRef,
   useLayoutEffect,
+  useRef,
   useState,
 } from 'react';
 import classNames from 'classnames';
@@ -100,6 +102,13 @@ export type CustomEditorProps = {
   onKeyDown?: KeyboardEventHandler;
   onKeyUp?: KeyboardEventHandler;
   onChange?: (value: Descendant[]) => void;
+  /**
+   * Before and after the user writes or deletes, by whatever means: an
+   * on-screen keyboard need not tell of any key. After it, the text is on the
+   * page, but not always in the editor yet (`heldText.ts`).
+   */
+  onBeforeWrite?: () => void;
+  onWritten?: () => void;
   onPaste?: ClipboardEventHandler;
   onFocus?: FocusEventHandler;
 };
@@ -122,6 +131,8 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       onKeyDown,
       onKeyUp,
       onChange,
+      onBeforeWrite,
+      onWritten,
       onPaste,
       onFocus,
     },
@@ -135,6 +146,26 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       [editor]
     );
 
+    const beforeWrite = useRef(onBeforeWrite);
+    useLayoutEffect(() => {
+      beforeWrite.current = onBeforeWrite;
+    });
+    useLayoutEffect(() => {
+      const field = ReactEditor.toDOMNode(editor, editor);
+      const tell = () => beforeWrite.current?.();
+      // Ahead of Slate, which changes the text as it hears of these.
+      field.addEventListener('beforeinput', tell, true);
+      field.addEventListener('compositionend', tell, true);
+      return () => {
+        field.removeEventListener('beforeinput', tell, true);
+        field.removeEventListener('compositionend', tell, true);
+      };
+    }, [editor]);
+    // Heard behind Slate, and of the box alone: there can be fields beside it.
+    const handleWritten = (evt: SyntheticEvent) => {
+      if (evt.target === ReactEditor.toDOMNode(editor, editor)) onWritten?.();
+    };
+
     const handleKeyDown = (evt: KeyboardEvent) => {
       if (belongsToComposing(evt.nativeEvent) || ReactEditor.isComposing(editor)) return;
       onKeyDown?.(evt);
@@ -143,7 +174,12 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
     };
 
     return (
-      <div ref={ref} className={css.Editor}>
+      <div
+        ref={ref}
+        className={css.Editor}
+        onInput={handleWritten}
+        onCompositionEnd={handleWritten}
+      >
         <Slate editor={editor} initialValue={start} onChange={onChange}>
           {top}
           <Box alignItems="Start">

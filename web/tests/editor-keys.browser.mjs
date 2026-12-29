@@ -1427,4 +1427,54 @@ await textEditorSuite((check) => {
       }
     );
   }
+
+  check(
+    'an edit and the draft it made room for each keep their own kinds of lines',
+    { device: 'phone' },
+    async (editor) => {
+      const kinds = [
+        [[['p', 'plain']], '<p>plain</p>'],
+        [
+          [
+            ['p', 'plain'],
+            ['p', 'and more'],
+          ],
+          '<p>plain</p><p>and more</p>',
+        ],
+        [[['h2', 'title']], '<h2>title</h2>'],
+        [[['ul', 'one', 'two']], '<ul><li>one</li><li>two</li></ul>'],
+        [[['ol', 'one', 'two']], '<ol><li>one</li><li>two</li></ol>'],
+        [[['quote', 'said']], '<blockquote>said</blockquote>'],
+        [[['code', 'let a;', 'let b;']], '<pre><code>let a;\nlet b;</code></pre>'],
+        [
+          [
+            ['ul', 'one'],
+            ['p', 'after'],
+          ],
+          '<ul><li>one</li></ul><p>after</p>',
+        ],
+      ];
+      const cancel = editor.button('Cancel editing');
+      const wrong = [];
+      for (const [edited, html] of kinds) {
+        for (const draft of [[['p', '']], ...kinds.map(([blocks]) => blocks)]) {
+          await editor.fill(draft);
+          await editor.page.evaluate((message) => window.startEdit(message), html);
+          await cancel.waitFor();
+          await editor.drawn();
+          const inEdit = await editor.holds();
+          await cancel.click();
+          await cancel.waitFor({ state: 'detached' });
+          await editor.drawn();
+          const back = await editor.holds();
+          const what = `${JSON.stringify(draft)} under ${JSON.stringify(edited)}`;
+          if (JSON.stringify(inEdit) !== JSON.stringify(edited))
+            wrong.push(`${what}: the edit is ${JSON.stringify(inEdit)}`);
+          if (JSON.stringify(back) !== JSON.stringify(draft))
+            wrong.push(`${what}: back came ${JSON.stringify(back)}`);
+        }
+      }
+      assert.deepEqual(wrong, []);
+    }
+  );
 });

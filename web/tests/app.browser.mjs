@@ -185,7 +185,7 @@ const run = async (context, page) => {
   await page.getByTestId('room-title').getByText('Bench').waitFor(PATIENCE);
   assert.ok(page.url().includes(encodeURIComponent(space)), page.url());
   await finder.waitFor({ state: 'detached' });
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await finder.fill('*');
   await found(space).waitFor(PATIENCE);
   assert.equal(await found(lounge).count(), 0);
@@ -194,7 +194,7 @@ const run = async (context, page) => {
   assert.equal(await found(space).count(), 0);
   await finder.press('Enter');
   await page.getByTestId('room-title').getByText('Lounge, renamed').waitFor(PATIENCE);
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await finder.fill(`@${friend.userId.slice(1).split(':')[0]}`);
   await found(chat).waitFor(PATIENCE);
   assert.equal(await found(lounge).count(), 0);
@@ -215,11 +215,11 @@ const run = async (context, page) => {
   await finder.fill(`@${username(friend.userId)}`);
   await found(chat).waitFor(PATIENCE);
   assert.equal(await found(solo).count(), 0);
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await finder.waitFor({ state: 'detached' });
   await page.goto(`${base}/#/${encodeURIComponent(space)}/${encodeURIComponent(bench)}/`);
   await page.getByTestId('room-title').getByText('Bench').waitFor(PATIENCE);
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   // A query is searched in the kind its prefix names, also when the prefix
   // comes or changes with it: no direct chat is called "lounge", so nothing
   // is offered, and Enter opens nothing.
@@ -251,7 +251,7 @@ const run = async (context, page) => {
   assert.equal(page.url(), before);
   await finder.waitFor();
   // The hotkey closes it again.
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await finder.waitFor({ state: 'detached' });
 
   // An app launched at root restores the account's room and event, even
@@ -260,6 +260,10 @@ const run = async (context, page) => {
   await page.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
   await page.evaluate(() => localStorage.setItem('last_active_path', '/home/'));
   const second = await context.newPage();
+  second.on('pageerror', (error) => errors.push(error.message));
+  second.on('console', (message) =>
+    consoleLines.push(`second ${message.type()}: ${message.text()}`)
+  );
   await second.goto(`${base}/`);
   await second.waitForURL(`${base}/#/home/${loungePath}`, PATIENCE);
   await second.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);

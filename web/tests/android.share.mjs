@@ -71,13 +71,20 @@ const attach = async () => {
   await page.addLocatorHandler(
     page.getByText('When should pictures and videos load automatically?'),
     async () => {
-      if (await page.getByTestId('share-accounts').isVisible()) return;
-      // The share screen may come up over it meanwhile (and hide it from the
-      // accessibility tree): then it is answered later.
-      await page
-        .getByRole('button', { name: 'Always', exact: true })
-        .click({ timeout: 3000 })
-        .catch(() => undefined);
+      // The share screen may lie over it (and hide it from the accessibility
+      // tree): then it is answered later. It may lie over the share screen too.
+      const always = page.getByRole('button', { name: 'Always', exact: true });
+      const onTop = await always
+        .evaluate(
+          (button) => {
+            const { left, top, width, height } = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+          },
+          undefined,
+          { timeout: 1000 }
+        )
+        .catch(() => false);
+      if (onTop) await always.click({ timeout: 3000 }).catch(() => undefined);
     },
     { noWaitAfter: true }
   );

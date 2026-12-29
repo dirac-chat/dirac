@@ -14,11 +14,14 @@ import { Seen, ownOf } from './ownPictures';
 import { useCopyIntoPack } from './useCopyIntoPack';
 import { useSeenHidden } from './useSeenHidden';
 import * as css from './ownPack.css';
+import { PicturesAsked } from '../../state/hooks/picturesHeld';
 
 function Face({ mxc, name }: { mxc: string; name: string }) {
   return (
     <span className={css.One}>
-      <PackMedia asked interactive={false} mxc={mxc} size={56} className={css.Face} alt="" />
+      <PicturesAsked>
+        <PackMedia interactive={false} mxc={mxc} size={56} className={css.Face} alt="" />
+      </PicturesAsked>
       <Text as="span" size="T200">
         {name}
       </Text>

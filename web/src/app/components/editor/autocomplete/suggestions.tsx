@@ -11,7 +11,8 @@ import { useKeyDown } from '../../../hooks/useKeyDown';
 import { matchQuery, normalize } from '../../../utils/AsyncSearch';
 import { onTabPress } from '../../../utils/keyboard';
 import type { PieceElement } from '../slate';
-import { moveCursor, replaceWithElement } from '../utils';
+import { endComposing } from '../heldText';
+import { getPrevWorldRange, moveCursor, replaceWithElement } from '../utils';
 import { AutocompleteMenu } from './AutocompleteMenu';
 import type { AutocompleteQuery } from './autocompleteQuery';
 
@@ -78,7 +79,9 @@ export const useTake = ({
 }: Pick<SuggestionsProps, 'editor' | 'query' | 'requestClose'>) =>
   useCallback(
     (piece: PieceElement) => {
-      replaceWithElement(editor, range, piece);
+      // Drawn, the word can stand in another place than it was held for.
+      const word = endComposing(editor) ? getPrevWorldRange(editor) : undefined;
+      replaceWithElement(editor, word ?? range, piece);
       moveCursor(editor, true);
       requestClose();
     },

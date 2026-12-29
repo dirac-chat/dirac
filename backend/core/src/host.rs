@@ -92,10 +92,12 @@ pub type Change = Box<dyn FnOnce(Option<String>) -> Update>;
 /// A write of an account's first screen ([`Host::write_first_screen`]).
 #[derive(Debug, PartialEq, Eq)]
 pub struct FirstScreenWrite {
-    /// Nothing written before stays.
+    /// Nothing written before stays, but the rows of `stay`.
     pub anew: bool,
-    /// What stands beside the rooms, as JSON.
-    pub head: String,
+    /// By room ID, where the row written before says more than there is now.
+    pub stay: Vec<String>,
+    /// What stands beside the rooms, as JSON; none where it is as written.
+    pub head: Option<String>,
     /// The rows that changed, by room ID, as JSON; none for one that went.
     pub rooms: Vec<(String, Option<String>)>,
 }
@@ -1630,7 +1632,7 @@ pub(crate) mod first_screens {
                 return Err("no space left".to_owned());
             }
             if write.anew {
-                kept.rooms.clear();
+                kept.rooms.retain(|room_id, _| write.stay.contains(room_id));
             }
             for (room_id, row) in write.rooms {
                 match row {
@@ -1638,7 +1640,9 @@ pub(crate) mod first_screens {
                     None => _ = kept.rooms.remove(&room_id),
                 }
             }
-            kept.head = write.head;
+            if let Some(head) = write.head {
+                kept.head = head;
+            }
             kept.writes += 1;
             Ok(())
         })

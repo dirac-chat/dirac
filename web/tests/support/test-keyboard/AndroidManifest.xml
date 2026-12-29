@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="chat.dirac.testkeyboard">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:label="Dirac test keyboard" android:usesCleartextTraffic="true">
+    <service
+      android:name=".Keyboard"
+      android:exported="true"
+      android:label="Dirac test keyboard"
+      android:permission="android.permission.BIND_INPUT_METHOD">
+      <intent-filter>
+        <action android:name="android.view.InputMethod" />
+      </intent-filter>
+      <meta-data android:name="android.view.im" android:resource="@xml/method" />
+    </service>
+    <activity
+      android:name=".Page"
+      android:configChanges="orientation|screenSize|keyboard|keyboardHidden|uiMode"
+      android:exported="true"
+      android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+      android:windowSoftInputMode="adjustResize" />
+  </application>
+</manifest>

@@ -7,9 +7,12 @@
 //! the browser). The account's backend alone writes it, and there is one of
 //! those (`Host::fences_store_writers`):
 //! - only a whole list, of an account that is ready;
-//! - at most every [`EVERY`] while something of it changes, and at once when a
-//!   room comes to the list or leaves it, when the pinned rooms or the order of
-//!   the spaces change, and when the last window that could be seen is hidden;
+//! - at most every [`EVERY`] while something of it changes, [`SOON`] after what
+//!   a room shows of unread messages did, and at once when a room comes to the
+//!   list or leaves it, when the pinned rooms or the order of the spaces
+//!   change, and when the last window that could be seen is hidden or goes;
+//! - never a room that is not counted yet (`Unread::uncounted`), as at a start:
+//!   the row kept before says more;
 //! - nothing of a message, of who wrote it, or of any other text the list does
 //!   not show ([`shown`]): what is deleted or taken back is never in it;
 //! - under the version of the protocol, so that no other build reads it.
@@ -22,7 +25,7 @@
 //! arranged lists): nothing is read again for it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
     time::Duration,
@@ -30,8 +33,9 @@ use std::{
 
 use dirac_protocol::{
     Json, PROTOCOL_VERSION,
+    accounts::UnreadTotals,
     accounts::{AccountPhase, AccountSummary},
-    rooms::{ArrangedList, Membership, RoomSummary, SpaceNode},
+    rooms::{ArrangedList, Membership, RoomSummary, SpaceNode, Unread},
     session::{Session, SyncState},
 };
 use matrix_sdk::{ruma::OwnedRoomId, ruma::time::Instant, sleep::sleep};
@@ -46,6 +50,13 @@ use crate::host::{FirstScreenWrite, Host};
 const EVERY: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const EVERY: Duration = Duration::from_millis(1500);
+
+/// The least time between two writes for what is unread: the most seen part of
+/// the list, and a write of a few rows.
+#[cfg(not(test))]
+const SOON: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const SOON: Duration = Duration::from_millis(400);
 
 /// How long the first write of a run waits: the page has its start to do.
 #[cfg(not(test))]
@@ -74,34 +85,96 @@ struct Head<'a> {
 struct Heard {
     /// A whole list came since the start.
     whole: bool,
+    /// There was no record before this run, or it was deleted since: a guess
+    /// says more than none.
+    first: bool,
     /// The rows sent since the last write; none for a room that went.
     rows: HashMap<OwnedRoomId, Option<RoomSummary>>,
     spaces: Option<Vec<SpaceNode>>,
     arranged: HashMap<ArrangedList, Option<Json>>,
-    /// The rows of the record, as this run wrote them: what their lists are
-    /// decided by, and a mark of their text.
-    written: HashMap<OwnedRoomId, (Membership, u64)>,
-    /// Something else than a row is not written yet.
+    /// The rows of the record, as this run wrote them.
+    written: HashMap<OwnedRoomId, Written>,
+    /// The rooms whose rows of an earlier run stayed, as they were not counted
+    /// yet: joined ones, as only those are counted.
+    stayed: HashSet<OwnedRoomId>,
+    /// The mark of the head written last; none before this run's first write.
+    head: Option<u64>,
+    /// Something else than a row may not be written yet.
     beside: bool,
+    /// What a room shows of unread messages changed since the last write.
+    soon: bool,
     /// A room came or went since the last write, or the user arranged a list.
     urgent: bool,
 }
 
+/// A row of the record.
+#[derive(Clone, Copy, PartialEq)]
+struct Written {
+    /// What its lists are decided by.
+    membership: Membership,
+    /// What it shows of unread messages.
+    unread: ShownUnread,
+    /// A mark of its text.
+    mark: u64,
+}
+
+/// What a room's row shows of its unread messages: the figures, the dot, the
+/// user's own mark, and whether any of it shows.
+type ShownUnread = (u32, u32, bool, bool, bool, bool);
+
+fn shown_unread(unread: &Unread) -> ShownUnread {
+    (
+        unread.notifications,
+        unread.mentions,
+        unread.dot,
+        unread.marked_unread,
+        unread.muted,
+        unread.local,
+    )
+}
+
 impl Heard {
     fn take_row(&mut self, room_id: OwnedRoomId, row: Option<RoomSummary>) {
-        let written = self
-            .written
-            .get(&room_id)
-            .map(|(membership, _)| *membership);
         // Before the first write of a run nothing here says what the record
         // has. That write takes every room, a moment after the start.
-        self.urgent |=
-            !self.written.is_empty() && written != row.as_ref().map(|row| row.membership);
+        if self.head.is_some() {
+            self.urgent |= self.kept_as(&room_id) != row.as_ref().map(|row| row.membership);
+            self.soon |= row.as_ref().is_some_and(|row| {
+                let written = self.written.get(&room_id).map(|row| row.unread);
+                !row.unread.uncounted && written != Some(shown_unread(&row.unread))
+            });
+        }
         self.rows.insert(room_id, row);
     }
 
+    /// The membership a room has in the record; none without a row there.
+    fn kept_as(&self, room_id: &OwnedRoomId) -> Option<Membership> {
+        let written = self.written.get(room_id).map(|row| row.membership);
+        written.or_else(|| self.stayed.contains(room_id).then_some(Membership::Joined))
+    }
+
+    /// Whether there is what a write takes.
     fn is_known(&self) -> bool {
         self.whole && self.spaces.is_some() && self.arranged.len() == 2
+    }
+
+    /// Whether something waits for a write.
+    fn changed(&self) -> bool {
+        self.beside
+            || self
+                .rows
+                .iter()
+                .any(|(room_id, row)| self.is_told(room_id, row))
+    }
+
+    /// Whether a row can be written: not one of a room that is not counted yet,
+    /// where the record may say more. It says less where it has no row of the
+    /// room, or one from before the room was joined.
+    fn is_told(&self, room_id: &OwnedRoomId, row: &Option<RoomSummary>) -> bool {
+        let Some(row) = row else { return true };
+        self.first
+            || !row.unread.uncounted
+            || (self.head.is_some() && self.kept_as(room_id) != Some(row.membership))
     }
 }
 
@@ -202,8 +275,11 @@ fn shown(room: &RoomSummary) -> RoomSummary {
             true => heroes.cloned().collect(),
             false => Vec::new(),
         },
-        unread: dirac_protocol::rooms::Unread {
+        unread: Unread {
             provisional: true,
+            // Neither shows: they change with every message, seen or not.
+            listed: 0,
+            told: None,
             ..room.unread
         },
         ..room.clone()
@@ -231,6 +307,8 @@ impl Inner {
         }
         account.sync = SyncState::Idle;
         account.replaced_sign_ins = None;
+        // The page sums up the rooms' own.
+        account.unread = UnreadTotals::default();
         // Nothing is known of the connection, nor of this device's
         // verification, until the next run has read it.
         let session = Session {
@@ -268,10 +346,18 @@ impl Inner {
             return None;
         }
         let head = self.first_screen_head(active, &heard)?;
+        let mark = mark_of(&head);
+        let head = (anew || heard.head != Some(mark)).then_some(head);
         let mut rooms = Vec::with_capacity(heard.rows.len());
         for (room_id, row) in std::mem::take(&mut heard.rows) {
+            if !heard.is_told(&room_id, &row) {
+                heard.rows.insert(room_id, row);
+                continue;
+            }
             let Some(row) = row else {
-                if heard.written.remove(&room_id).is_some() {
+                if heard.kept_as(&room_id).is_some() {
+                    heard.written.remove(&room_id);
+                    heard.stayed.remove(&room_id);
                     rooms.push((room_id.to_string(), None));
                 }
                 continue;
@@ -279,14 +365,34 @@ impl Inner {
             let Ok(text) = serde_json::to_string(&row) else {
                 continue;
             };
-            let now = (row.membership, mark_of(&text));
+            let now = Written {
+                membership: row.membership,
+                unread: shown_unread(&row.unread),
+                mark: mark_of(&text),
+            };
+            heard.stayed.remove(&room_id);
             if heard.written.insert(room_id.clone(), now) != Some(now) {
                 rooms.push((room_id.to_string(), Some(text)));
             }
         }
-        let beside = std::mem::take(&mut heard.beside);
+        heard.beside = false;
         heard.urgent = false;
-        (anew || beside || !rooms.is_empty()).then_some(FirstScreenWrite { anew, head, rooms })
+        heard.soon = false;
+        heard.head = Some(mark);
+        if anew {
+            // The rows of rooms not counted yet stay as they were.
+            heard.stayed = heard.rows.keys().cloned().collect();
+        }
+        let stay = match anew {
+            true => heard.stayed.iter().map(ToString::to_string).collect(),
+            false => Vec::new(),
+        };
+        (head.is_some() || !rooms.is_empty()).then_some(FirstScreenWrite {
+            anew,
+            stay,
+            head,
+            rooms,
+        })
     }
 }
 
@@ -307,16 +413,23 @@ pub(super) async fn keep_task(this: Arc<Inner>, active: Arc<Active>, location: S
     // The rooms the stores hold are all there are once the list was whole in
     // some run, which a record tells of. Before that a list grows part by part.
     if !matches!(host.holds_first_screen(&location).await, Ok(true)) {
+        screen.heard.lock().unwrap().first = true;
         active.whole_list().await;
     }
     let mut anew = true;
     let mut failures = 0u32;
     let mut next = Instant::now() + FIRST_AFTER;
+    // When something unread that changed may be written.
+    let mut soon = next;
     loop {
-        let (urgent, waiting) = {
+        let (urgent, waiting, at) = {
             let heard = screen.heard.lock().unwrap();
-            let changed = anew || heard.beside || !heard.rows.is_empty();
-            (heard.urgent, changed && heard.is_known())
+            let waiting = (anew || heard.changed()) && heard.is_known();
+            (
+                heard.urgent,
+                waiting,
+                if heard.soon { soon.min(next) } else { next },
+            )
         };
         if active.ended.get() {
             // Nobody opens to this account now: the start after shows why.
@@ -327,7 +440,7 @@ pub(super) async fn keep_task(this: Arc<Inner>, active: Arc<Active>, location: S
         let due = async {
             match waiting {
                 true if urgent => {}
-                true => sleep(next.saturating_duration_since(Instant::now())).await,
+                true => sleep(at.saturating_duration_since(Instant::now())).await,
                 false => std::future::pending().await,
             }
         };
@@ -342,7 +455,8 @@ pub(super) async fn keep_task(this: Arc<Inner>, active: Arc<Active>, location: S
             // before it was one does not put the first write off.
             if !hidden {
                 next = Instant::now() + EVERY;
-                screen.heard.lock().unwrap().urgent = false;
+                let mut heard = screen.heard.lock().unwrap();
+                (heard.urgent, heard.soon) = (false, false);
             }
             continue;
         };
@@ -352,6 +466,7 @@ pub(super) async fn keep_task(this: Arc<Inner>, active: Arc<Active>, location: S
                 tracing::debug!(rows, anew, "kept the first screen");
                 (anew, failures) = (false, 0);
                 next = Instant::now() + EVERY;
+                soon = Instant::now() + SOON;
             }
             Err(error) => {
                 tracing::warn!(%error, "could not keep the first screen: the next start does without");
@@ -361,7 +476,9 @@ pub(super) async fn keep_task(this: Arc<Inner>, active: Arc<Active>, location: S
                 {
                     let mut heard = screen.heard.lock().unwrap();
                     heard.written.clear();
-                    heard.urgent = false;
+                    heard.stayed.clear();
+                    heard.first = true;
+                    (heard.head, heard.urgent, heard.soon) = (None, false, false);
                 }
                 sleep((EVERY * (1 << failures.min(8))).min(FAILED_AT_MOST)).await;
                 // The rows went with the write: read again, all of them.
@@ -376,10 +493,10 @@ pub(super) async fn keep_task(this: Arc<Inner>, active: Arc<Active>, location: S
 mod tests {
     use dirac_protocol::{
         UserRef,
-        rooms::{RoomCall, Unread},
+        rooms::RoomCall,
         timeline::{EventBody, EventSummary},
     };
-    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::{RoomId, room_id};
     use serde_json::{Value, json};
 
     use super::*;
@@ -460,12 +577,49 @@ mod tests {
         .unwrap_or_else(|_| panic!("not kept: {:?}", first_screens::of(location)));
     }
 
+    /// A room not counted yet keeps its row as long as that says more: not one
+    /// from before the room was joined, and none is no row. Its count has the
+    /// pace of any other.
+    #[test]
+    fn a_room_not_counted_keeps_only_a_row_of_a_joined_one() {
+        let (stayed, invited, new) = (
+            room_id!("!stayed:example.org"),
+            room_id!("!invited:example.org"),
+            room_id!("!new:example.org"),
+        );
+        let mut heard = Heard {
+            head: Some(1),
+            stayed: HashSet::from([stayed.to_owned()]),
+            ..Default::default()
+        };
+        let written = Written {
+            membership: Membership::Invited,
+            unread: shown_unread(&Unread::default()),
+            mark: 1,
+        };
+        heard.written.insert(invited.to_owned(), written);
+        let row = |id: &RoomId, uncounted| {
+            let mut row = room(id.as_str(), "Pier");
+            row.unread.uncounted = uncounted;
+            Some(row)
+        };
+        heard.take_row(stayed.to_owned(), row(stayed, true));
+        assert!(!heard.urgent && !heard.soon && !heard.changed());
+        heard.take_row(stayed.to_owned(), row(stayed, false));
+        assert!(!heard.urgent && heard.soon && heard.changed());
+        for room_id in [invited, new] {
+            (heard.urgent, heard.rows) = (false, HashMap::new());
+            heard.take_row(room_id.to_owned(), row(room_id, true));
+            assert!(heard.urgent && heard.changed(), "{room_id}");
+        }
+    }
+
     /// The list is kept whole, then what changes of it: rows with the pace,
     /// a room that goes and a hidden page at once. One that cannot be written
     /// is not left as it was.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_list_is_kept_as_it_changes() {
-        const SOON: Duration = Duration::from_millis(700);
+        const AT_ONCE: Duration = Duration::from_millis(700);
         const PATIENCE: Duration = Duration::from_secs(20);
         let (account, active, dir, _log) = signed_in(|_| None).await;
         let location = account
@@ -477,6 +631,9 @@ mod tests {
         first_screens::change(&location, |kept| {
             kept.head = "{}".into();
             kept.rooms.insert("!gone:example.org".into(), "{}".into());
+            for room_id in ["!pier:example.org", "!shed:example.org"] {
+                kept.rooms.insert(room_id.into(), "as before".into());
+            }
         });
         drop(active);
         let (_account, active) = restarted(account, &dir).await;
@@ -485,6 +642,9 @@ mod tests {
             (pier.to_owned(), room(pier.as_str(), "Pier")),
             (quay.to_owned(), room(quay.as_str(), "Quay")),
         ]);
+        rooms.get_mut(pier).unwrap().unread.uncounted = true;
+        let shed = room_id!("!shed:example.org");
+        rooms.insert(shed.to_owned(), rooms[pier].clone());
         let screen = &active.first_screen;
         screen.all_rooms(&rooms);
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -498,7 +658,7 @@ mod tests {
         let kept = first_screens::of(&location).unwrap();
         assert_eq!(
             kept.rooms.keys().map(String::as_str).collect::<Vec<_>>(),
-            [pier.as_str(), quay.as_str()]
+            [pier.as_str(), quay.as_str(), shed.as_str()]
         );
         let head: Value = serde_json::from_str(&kept.head).unwrap();
         assert_eq!(head["protocol"], PROTOCOL_VERSION);
@@ -512,39 +672,80 @@ mod tests {
         );
         assert!(!kept.head.contains("token"), "{}", kept.head);
 
+        // A room not counted yet keeps the row it had.
+        assert_eq!(kept.rooms[pier.as_str()], "as before");
+        // Left before it is counted: its row goes at once.
+        assert_eq!(kept.rooms[shed.as_str()], "as before");
+        rooms.remove(shed);
+        screen.room(&shed.to_owned(), None);
+        until(&location, AT_ONCE, |kept| {
+            !kept.rooms.contains_key(shed.as_str())
+        })
+        .await;
+
+        rooms.get_mut(pier).unwrap().unread.uncounted = false;
+        screen.room(&pier.to_owned(), rooms.get(pier));
+        until(&location, PATIENCE, |kept| {
+            kept.rooms[pier.as_str()].contains(r#""name":"Pier""#)
+        })
+        .await;
+
         // The same list again is no change, a new name waits its turn.
         screen.all_rooms(&rooms);
         rooms.get_mut(pier).unwrap().name = "Long Pier".into();
         screen.room(&pier.to_owned(), rooms.get(pier));
-        tokio::time::sleep(SOON).await;
-        assert_eq!(first_screens::of(&location).unwrap().writes, 1);
+        tokio::time::sleep(AT_ONCE).await;
+        assert_eq!(first_screens::of(&location).unwrap().writes, 3);
         until(&location, PATIENCE, |kept| {
-            kept.writes == 2 && kept.rooms[pier.as_str()].contains("Long Pier")
+            kept.writes == 4 && kept.rooms[pier.as_str()].contains("Long Pier")
         })
         .await;
+
+        // What is unread does not wait so long.
+        rooms.get_mut(pier).unwrap().unread.mentions = 2;
+        screen.room(&pier.to_owned(), rooms.get(pier));
+        until(&location, Duration::from_millis(1100), |kept| {
+            kept.rooms[pier.as_str()].contains(r#""mentions":2"#)
+        })
+        .await;
+        // A count that is not known, as at the next start, is no news.
+        rooms.get_mut(pier).unwrap().unread = Unread {
+            uncounted: true,
+            ..Default::default()
+        };
+        screen.room(&pier.to_owned(), rooms.get(pier));
+        screen.hidden();
+        tokio::time::sleep(AT_ONCE).await;
+        let kept = first_screens::of(&location).unwrap();
+        assert!(kept.rooms[pier.as_str()].contains(r#""mentions":2"#));
+        rooms.get_mut(pier).unwrap().unread = Unread::default();
+        screen.room(&pier.to_owned(), rooms.get(pier));
 
         // Hidden: at once, with what waits.
         rooms.get_mut(quay).unwrap().name = "Long Quay".into();
         screen.room(&quay.to_owned(), rooms.get(quay));
         screen.hidden();
-        until(&location, SOON, |kept| {
+        until(&location, AT_ONCE, |kept| {
             kept.rooms[quay.as_str()].contains("Long Quay")
         })
         .await;
 
         // Unpinned: at once.
         screen.arranged(ArrangedList::PinnedRooms, &Some(json!({ "rooms": [] })));
-        until(&location, SOON, |kept| !kept.head.contains(pier.as_str())).await;
+        until(&location, AT_ONCE, |kept| {
+            !kept.head.contains(pier.as_str())
+        })
+        .await;
 
         // Left: at once.
         rooms.remove(quay);
         screen.room(&quay.to_owned(), None);
-        until(&location, SOON, |kept| kept.rooms.len() == 1).await;
+        until(&location, AT_ONCE, |kept| kept.rooms.len() == 1).await;
         // And so a room that went while no stream was open.
         rooms.remove(pier);
         rooms.insert(quay.to_owned(), room(quay.as_str(), "Quay"));
         screen.all_rooms(&rooms);
-        until(&location, SOON, |kept| {
+        until(&location, AT_ONCE, |kept| {
             kept.rooms.keys().eq([quay.as_str()])
         })
         .await;

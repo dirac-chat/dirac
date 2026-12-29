@@ -10,6 +10,7 @@
 //   a reload, a restart of the app, a copied link. The search then reads its
 //   pages again until that event is among them, and opens there.
 import type { VirtualItem } from '@tanstack/react-virtual';
+import { atShownEntry } from '../../state/historySteps';
 
 /** The address parameter holding the cursor. */
 export const CURSOR_PARAM = 'at';
@@ -141,6 +142,8 @@ export const withCursor = (href: string, eventId: string | undefined): string =>
  * new entry, no navigation, nothing shown again.
  */
 export const writeCursor = (eventId: string | undefined): void => {
+  // On its way elsewhere, the browser would write it into the entry it passes.
+  if (!atShownEntry()) return;
   const next = withCursor(window.location.href, eventId);
   if (next !== window.location.href) window.history.replaceState(window.history.state, '', next);
 };

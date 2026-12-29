@@ -14,8 +14,12 @@ import './index.css';
 import './colors.css';
 import { inQuestionWindow } from './app/host/ways';
 import { installPageStorage } from './backend/pageStorage';
-import { appLoaded, mayReloadOnce } from './bootReload';
 import { showStartWaitNotice } from './startWaitNotice';
+
+/** What index.html loads the page again with, where its host lets that script run. */
+const { diracStart } = window as Window & {
+  diracStart?: { again: () => boolean; loaded: () => void };
+};
 
 const waited = showStartWaitNotice();
 
@@ -56,12 +60,11 @@ const QUESTION_WAITS_MS = 1_500;
   })
   .finally(waited)
   .then(() => (questionWindow ? import('./questionWindow') : import('./index')))
-  .then(appLoaded)
+  .then(() => diracStart?.loaded())
   .catch((error: unknown) => {
     // The app's module did not load: the dev server bundled dependencies
-    // again, or a new deployment replaced it while the page loaded. A load
-    // of the page gets the current one; a second failure is the page's to
-    // show.
-    if (mayReloadOnce()) window.location.reload();
-    else throw error;
+    // again, a new deployment replaced it while the page loaded, or the
+    // network went meanwhile. A load of the page gets the current one, and
+    // some more with pauses follow where that fails too.
+    if (!diracStart?.again()) throw error;
   });

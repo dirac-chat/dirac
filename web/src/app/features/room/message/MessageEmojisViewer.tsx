@@ -10,14 +10,12 @@ export function MessageEmojisViewer({
   emojis,
   sticker,
   adds,
-  roomId,
   requestClose,
 }: {
   emojis: MessageEmoji[];
   sticker?: boolean;
   /** Opened to add the first of them. */
   adds?: boolean;
-  roomId?: string;
   requestClose: () => void;
 }) {
   let title = emojis.length === 1 ? 'Emoji' : 'Emojis';
@@ -35,11 +33,7 @@ export function MessageEmojisViewer({
       <div className={css.Emojis}>
         {emojis.map((emoji, at) => (
           <div key={emoji.mxc} className={css.Emoji}>
-            <EmojiPreview
-              emoji={emoji.mxc}
-              shortcode={sticker ? undefined : emoji.shortcode}
-              roomId={roomId}
-            />
+            <EmojiPreview emoji={emoji.mxc} shortcode={sticker ? undefined : emoji.shortcode} />
             <AddToPack
               seen={{ ...emoji, kind: sticker ? 'sticker' : 'emoji' }}
               opened={adds && at === 0}

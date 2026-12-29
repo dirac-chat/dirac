@@ -212,7 +212,11 @@ const phoneFrame = async () => {
         ) ===
         window.innerWidth - 56
     );
-    assert.equal(await seen('nav-header'), true, 'the list is there once the page is aside');
+    // What is hit at a point can follow the slide a moment later.
+    const until = Date.now() + 5_000;
+    while (!(await seen('nav-header'))) {
+      assert.ok(Date.now() < until, 'the list is there once the page is aside');
+    }
     await page.close();
   }
   // What a page brings along stands beside it, not above it.

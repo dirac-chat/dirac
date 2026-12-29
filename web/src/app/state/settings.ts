@@ -55,7 +55,9 @@ export type Settings = {
   hideNickAvatarEvents: boolean;
   showHiddenEvents: boolean;
   showRedactedContent: boolean;
-  mediaAutoLoad: MediaAutoLoadMode;
+  mediaAutoLoad: Exclude<MediaAutoLoadMode, 'nothing'>;
+  /** False with "never", where pictures of people and rooms do not load either. */
+  mediaAutoLoadProfiles?: false;
   mediaAutoLoadDecided: boolean;
   urlPreview: boolean;
   compactImageAttachmentMessages: boolean;

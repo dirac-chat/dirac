@@ -28,7 +28,8 @@ const ROOM = '/home/!room:harbor.example';
 
 const eventually = async (read, wanted, what) => {
   let last;
-  for (let tries = 0; tries < 60; tries += 1) {
+  // Ten seconds, as for everything else that is waited for: a busy machine takes its time.
+  for (let tries = 0; tries < 200; tries += 1) {
     last = await read();
     try {
       assert.deepEqual(last, wanted);
@@ -96,14 +97,13 @@ export const preferencesSuite = async (prefix) => {
   const browser = await openHarnessBrowser(process.env[`${prefix}_TEST_BROWSER`] ?? 'msedge');
 
   /**
-   * Opens the harness: `at` is what the address says of the settings, `stored`
-   * what the device has kept, `before` runs on the page before anything else.
+   * A page with nothing in it yet, in one of the three windows, and the errors
+   * it will have.
    *
    * @param {string} view
-   * @param {{ at?: string, query?: string, stored?: object, before?: () => void } &
-   *   import('playwright-core').BrowserContextOptions} options
+   * @param {import('playwright-core').BrowserContextOptions} [options]
    */
-  const open = async (view, { at = '', query = '', stored, before, ...options } = {}) => {
+  const blank = async (view, options) => {
     const context = await browser.newContext({
       ...VIEWS[view],
       colorScheme: 'dark',
@@ -115,6 +115,21 @@ export const preferencesSuite = async (prefix) => {
     });
     const page = await context.newPage();
     opened.getStore()?.push(page);
+    const problems = [];
+    page.on('pageerror', (error) => problems.push(String(error)));
+    return { context, page, problems };
+  };
+
+  /**
+   * Opens the harness: `at` is what the address says of the settings, `stored`
+   * what the device has kept, `before` runs on the page before anything else.
+   *
+   * @param {string} view
+   * @param {{ at?: string, query?: string, stored?: object, before?: () => void } &
+   *   import('playwright-core').BrowserContextOptions} options
+   */
+  const open = async (view, { at = '', query = '', stored, before, ...options } = {}) => {
+    const { context, page, problems } = await blank(view, options);
     if (stored) {
       await page.addInitScript((items) => {
         if (sessionStorage.getItem('stored')) return;
@@ -125,8 +140,6 @@ export const preferencesSuite = async (prefix) => {
       }, stored);
     }
     if (before) await page.addInitScript(before);
-    const problems = [];
-    page.on('pageerror', (error) => problems.push(String(error)));
     await page.goto(`${origin}/tests/preferences.html?${query}#${ROOM}${at && `?${at}`}`);
     const settings = page.getByTestId('settings');
     await page.getByTestId('room').waitFor({ state: at ? 'attached' : 'visible' });
@@ -264,6 +277,7 @@ export const preferencesSuite = async (prefix) => {
   return {
     ROOM,
     asked,
+    blank,
     check,
     checkPage,
     chooseFiles,

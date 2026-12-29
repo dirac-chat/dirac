@@ -157,12 +157,24 @@ const pictureRows: Definition<SettingValue<'pictureRows'>> = {
         },
 };
 
+/**
+ * "nothing" is kept as "never", with what it holds back besides under a name
+ * of its own: earlier versions take a word they do not know for "always".
+ */
 const mediaAutoLoad: Definition<SettingValue<'mediaAutoLoad'>> = {
-  ...choice('mediaAutoLoad', same('always', 'unmetered', 'never'), () => 'always'),
-  fromOld: ({ mediaAutoLoad: said }) => {
-    if (said === false) return 'never';
+  ...choice('mediaAutoLoad', same('always', 'unmetered', 'never', 'nothing'), () => 'always'),
+  fromOld: ({ mediaAutoLoad: said, mediaAutoLoadProfiles: profiles }) => {
     if (said === true) return 'always';
-    return said === 'always' || said === 'unmetered' || said === 'never' ? said : undefined;
+    if (said === false || said === 'never') return profiles === false ? 'nothing' : 'never';
+    return said === 'always' || said === 'unmetered' ? said : undefined;
+  },
+  toOld: (value, old) => {
+    if (value === 'nothing') {
+      return { ...old, mediaAutoLoad: 'never', mediaAutoLoadProfiles: false };
+    }
+    const next: OldStore = { ...old, mediaAutoLoad: value };
+    delete next.mediaAutoLoadProfiles;
+    return next;
   },
 };
 

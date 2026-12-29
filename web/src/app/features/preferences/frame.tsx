@@ -251,6 +251,7 @@ export function SettingsPage({
   name,
   whose,
   back,
+  standsIn = false,
   onMenu,
   onClose,
   children,
@@ -259,6 +260,8 @@ export function SettingsPage({
   whose?: ReactNode;
   /** The page whose link led here. */
   back?: { name: string; go: () => void };
+  /** It came by itself, in the place of the page of an account that is gone. */
+  standsIn?: boolean;
   onMenu: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -274,10 +277,25 @@ export function SettingsPage({
     if (top && scroll.current) scroll.current.scrollTop = top;
   }, []);
   // The menu it was chosen from is out of reach under it: a screen reader
-  // goes on from the page's name.
+  // goes on from the page's name. A window that gets narrow later leaves the
+  // focus where it is, as in a field somebody writes in, if it can stay there.
+  const opened = useRef(false);
   useEffect(() => {
-    if (phone) heading.current?.focus({ preventScroll: true });
+    const { activeElement: now, body } = document;
+    const stays = opened.current && !!now && now !== body && !now.closest('[inert]');
+    opened.current = true;
+    if (phone && !stays) heading.current?.focus({ preventScroll: true });
   }, [phone]);
+  // What had the focus went with the other page, and so did the dialog that
+  // would have given it back: that one is over by then.
+  useEffect(() => {
+    if (!standsIn) return undefined;
+    const timer = window.setTimeout(() => {
+      if (document.activeElement !== document.body) return;
+      heading.current?.focus({ preventScroll: true });
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [standsIn]);
 
   return (
     <Page className={rows.Fill}>

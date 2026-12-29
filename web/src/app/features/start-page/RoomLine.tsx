@@ -5,7 +5,7 @@ import { Initial } from '../../components/avatar/Initial';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UnreadBadge, unreadWords } from '../../components/unread-badge';
 import { useSetting, useTimeZone } from '../../state/preferences';
-import { roomAvatarMxc, roomUnread } from '../../state/rooms';
+import { roomAvatarMxc, roomUnread, chatPerson } from '../../state/rooms';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
 import { Face } from '../preferences/faces';
 import * as css from './start.css';
@@ -48,6 +48,7 @@ export function RoomLine({
           <RoomAvatar
             roomId={room.roomId}
             src={roomAvatarMxc(room, room.isDirect)}
+            person={chatPerson(room)}
             alt=""
             renderFallback={() =>
               room.isDirect ? (

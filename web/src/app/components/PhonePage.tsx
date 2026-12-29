@@ -3,8 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import classNames from 'classnames';
 import { Box, Icon, IconButton, IconSrc, Icons, Modal, Text } from 'folds';
 import { Page, PageHeader } from './page';
-import { ModalFullScreen } from '../styles/Modal.css';
-import { Frame } from './FullScreenView.css';
+import { BoxSize, useFrameLook } from './FullScreenView';
 import { useModalHistoryClose } from '../hooks/useModalHistoryClose';
 import { setOverlayBackHandler } from '../pages/client/androidBack';
 import {
@@ -32,6 +31,9 @@ export type PhonePageProps = {
   testId?: string;
   /** Told to the tests, for a page that goes through phases. */
   phase?: string;
+  /** See `FullScreenView`. */
+  boxed?: BoxSize;
+  fits?: boolean;
 };
 
 /**
@@ -50,7 +52,10 @@ export function PhonePage({
   above = false,
   testId,
   phase,
+  boxed,
+  fits,
 }: PhonePageProps) {
+  const look = useFrameLook(boxed, fits);
   const contentRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLElement | null>(null);
   // Before a field of the page asks for the focus.
@@ -119,8 +124,8 @@ export function PhonePage({
             {...{ [DIALOG_FRAME_ATTRIBUTE]: '' }}
             data-testid={testId}
             data-phase={phase}
-            className={classNames(ModalFullScreen, Frame, above && css.Above)}
-            size="500"
+            className={classNames(look.className, above && css.Above)}
+            size={look.size}
             variant="Surface"
           >
             <Page>

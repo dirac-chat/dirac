@@ -4,6 +4,7 @@ import { OverlayCenter } from '../OverlayCenter';
 import { DialogTrap, DialogTrapOptions } from '../DialogTrap';
 
 import { Drawer } from './Drawer';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { FullScreenView } from '../FullScreenView';
@@ -58,7 +59,10 @@ function DrawerOrModalContent({
   drawerMaxWidth,
 }: DrawerOrModalProps) {
   const screenSize = useScreenSizeContext();
-  const useDrawer = forceDrawer || screenSize === ScreenSize.Mobile || mobileOrTablet();
+  const useDrawer = useFrameAsOpened(
+    forceDrawer || screenSize === ScreenSize.Mobile || mobileOrTablet(),
+    open
+  );
 
   if (useDrawer) {
     const escapeOption = focusTrapOptions?.escapeDeactivates;
@@ -70,6 +74,8 @@ function DrawerOrModalContent({
           requestClose={requestClose}
           startAtFrame={startAtFrame}
           escapeCloses={escapeOption ?? stopPropagation}
+          boxed={mobileOrTablet() ? undefined : modalSize}
+          fits={modalFlexHeight}
         >
           {children}
         </FullScreenView>

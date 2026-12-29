@@ -258,7 +258,7 @@ await mainViewSuite((check) => {
       await row.getByText('Tides, berths and planks.').waitFor();
       await view.page.waitForTimeout(200);
       assert.deepEqual(server.asked, [], 'the words come, the picture waits');
-      await row.getByRole('button', { name: 'View image', exact: true }).click();
+      await row.getByRole('button', { name: 'View', exact: true }).click();
       await row.getByRole('button', { name: 'The harbor', exact: true }).waitFor();
       const direct = rowOf(view, 'picture');
       await direct.getByRole('button', { name: 'View image', exact: true }).click();

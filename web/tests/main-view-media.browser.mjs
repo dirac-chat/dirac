@@ -618,6 +618,113 @@ await mainViewSuite((check) => {
     assert.equal(new Set(tops).size, 1, 'side by side');
   });
 
+  const EIGHT = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+  /** Has eight pictures sent one after another, and waits until they stand in a group. */
+  const eightInAGroup = async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    EIGHT.concat('nine').forEach((name) => server.has(name, picture(400, 300)));
+    const sent = (name) => message(name, pictureContent(name, { w: 400, h: 300 }));
+    await say(view, ...EIGHT.map(sent));
+    const group = view.timeline.getByTestId('image-group');
+    await eventually(() => group.locator('[data-image-tile]').count(), 8);
+    return { group, sent };
+  };
+
+  check('a row of pictures is leafed through with its arrows', { at }, async (view) => {
+    const { group, sent } = await eightInAGroup(view);
+    const forward = group.getByRole('button', { name: 'Scroll Forward' });
+    const back = group.getByRole('button', { name: 'Scroll Back' });
+    const arrows = async () => [await back.count(), await forward.count()];
+    /** Which tiles are in the group's own window, whole or in part. */
+    const inWindow = () =>
+      group.evaluate((all) => {
+        const { left, right } = all.getBoundingClientRect();
+        return [...all.querySelectorAll('[data-image-tile]')].flatMap((one, index) => {
+          const box = one.getBoundingClientRect();
+          return box.right > left + 1 && box.left < right - 1 ? index : [];
+        });
+      });
+    await eventually(arrows, [0, 1]);
+    const first = await inWindow();
+    assert.equal(first[0], 0);
+    await forward.click();
+    await eventually(arrows, [1, 1]);
+    // It goes on by less than what is seen: something of it stays.
+    await eventually(async () => (await inWindow())[0] > 0, true);
+    await view.page.waitForTimeout(600);
+    const second = await inWindow();
+    assert.ok(first.includes(second[0]), `${first} and then ${second}`);
+    await eventually(async () => {
+      // It can go as it is pressed: the end is reached then.
+      if ((await forward.count()) > 0)
+        await forward.click({ timeout: 1_000 }).catch(() => undefined);
+      return (await inWindow()).at(-1);
+    }, 7);
+    await eventually(arrows, [1, 0]);
+    // Another one joins it, and what one looks at stays where it is.
+    const seen = await inWindow();
+    await say(view, sent('nine'));
+    await eventually(() => group.locator('[data-image-tile]').count(), 9);
+    await eventually(arrows, [1, 1]);
+    assert.deepEqual(await inWindow(), seen);
+    await eventually(async () => {
+      // It can go as it is pressed: the end is reached then.
+      if ((await back.count()) > 0) await back.click({ timeout: 1_000 }).catch(() => undefined);
+      return (await inWindow())[0];
+    }, 0);
+    await eventually(arrows, [0, 1]);
+  });
+
+  const wrapped = {
+    at,
+    settings: { compactImageAttachmentMessages: true, wrapCompactImageAttachmentMessages: true },
+  };
+  check('in lines they are all in sight, without arrows', wrapped, async (view) => {
+    const { group } = await eightInAGroup(view);
+    const outside = await group.evaluate((all) => {
+      const { left, right } = all.getBoundingClientRect();
+      return [...all.querySelectorAll('[data-image-tile]')].filter((one) => {
+        const box = one.getBoundingClientRect();
+        return box.left < left - 1 || box.right > right + 1;
+      }).length;
+    });
+    assert.equal(outside, 0);
+    assert.equal(await group.getByRole('button', { name: /^Scroll / }).count(), 0);
+  });
+
+  check('a text file has its name above it and its lines numbered', { at }, async (view) => {
+    const { over } = view;
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    const long = `${'A very long name '.repeat(20)}.txt`;
+    const lines = (count) => Array.from({ length: count }, (_, index) => `Tide ${index + 1}`);
+    server.has('few', Buffer.from(lines(9).join('\n')), 'text/plain');
+    server.has('many', Buffer.from(lines(1200).join('\n')), 'text/plain');
+    const file = (name, body) =>
+      message(name, {
+        msgtype: 'm.file',
+        body,
+        url: mxc(name),
+        info: { mimetype: 'text/plain', size: 34 },
+      });
+    await say(view, file('few', 'few.txt'), file('many', long));
+    const text = over.locator('pre');
+    /** The room at the left of the text, in which the numbers stand. */
+    const gutter = () => text.evaluate((one) => parseFloat(getComputedStyle(one).paddingLeft));
+    await rowOf(view, 'few').getByRole('button', { name: 'Open File' }).click();
+    await over.locator('header').getByText('few.txt', { exact: true }).waitFor();
+    const narrow = await gutter();
+    await over.getByRole('button', { name: 'Close', exact: true }).click();
+    await text.waitFor({ state: 'detached' });
+    await rowOf(view, 'many').getByRole('button', { name: 'Open File' }).click();
+    await over.locator('header').getByText(long.trim(), { exact: true }).waitFor();
+    assert.ok((await gutter()) > narrow + 5, 'more room for longer numbers');
+    // Whatever the name, the button beside it stays in the window.
+    await view.sees(over.getByRole('button', { name: 'Copy All', exact: true }));
+    await view.sees(over.getByRole('button', { name: 'Close', exact: true }));
+  });
+
   check('a text file is read in the app', { at }, async (view) => {
     const { over } = view;
     const server = await mediaServer(view.page);

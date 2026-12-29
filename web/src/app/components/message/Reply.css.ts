@@ -10,6 +10,8 @@ export const Line = style([
     gap: config.space.S100,
     minWidth: 0,
     maxWidth: '100%',
+    // A homeserver may be longer than the line itself.
+    overflowX: 'clip',
     minHeight: config.lineHeight.T300,
     marginBottom: toRem(1),
     textAlign: 'start',
@@ -27,16 +29,29 @@ export const Who = style({
 /** On a phone more than half of the window: name and ID need it, the words are cut anyway. */
 const WITH_ID = `min(${toRem(300)}, 54vw)`;
 
-/** With the user ID beside the name. Neither lies over the words of the message. */
+/**
+ * With the user ID beside the name. Neither lies over the words of the
+ * message, which give way where a long homeserver and some of the name need
+ * more.
+ */
 export const WhoWithId = style({
   gap: config.space.S100,
   maxWidth: WITH_ID,
+  minWidth: 'min-content',
   overflow: 'hidden',
 });
 
 export const Name = style({
   minWidth: 0,
-  selectors: { [`${WhoWithId} > &`]: { maxWidth: `calc(0.6 * ${WITH_ID})` } },
+  selectors: {
+    [`${WhoWithId} > &`]: {
+      display: 'grid',
+      // Never without its first letters.
+      gridTemplateColumns: 'minmax(4ch, max-content)',
+      minWidth: 'min-content',
+      maxWidth: `calc(0.6 * ${WITH_ID})`,
+    },
+  },
 });
 
 /**

@@ -36,6 +36,7 @@ import {
 } from './content';
 import { FileHeader } from './FileHeader';
 import { MessageTextBody } from './layout';
+import { usePicturesHeld } from '../../state/hooks/picturesHeld';
 
 const FILE_WIDTH = 300;
 const STICKER_WIDTH = 152;
@@ -105,6 +106,7 @@ function Words({
   const { body: said, formatted_body: formatted } = content as Unknown;
   const customBody = typeof formatted === 'string' ? formatted : undefined;
   const previewed = !!renderUrlsPreview;
+  const held = usePicturesHeld();
 
   // Looking for addresses and emoji reads the whole text, which rarely changes.
   const words = useMemo(() => {
@@ -127,7 +129,9 @@ function Words({
   }, [said, customBody, previewed]);
 
   if (!words) return <Broken />;
-  const { body, urls, spoilered, emojiAlone } = words;
+  const { body, urls, spoilered } = words;
+  // Names are read at the size of the text.
+  const emojiAlone = words.emojiAlone && !(held && customBody?.includes('data-mx-emoticon'));
 
   return (
     <>

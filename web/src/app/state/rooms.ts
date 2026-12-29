@@ -220,6 +220,13 @@ export const roomAvatarMxc = (room: RoomSummary, direct?: boolean): string | und
   return room.avatarUrl;
 };
 
+/** Who a direct chat is with, for the initial in place of a picture (`RoomAvatar`). */
+export const chatPerson = (
+  room: Pick<RoomSummary, 'isDirect' | 'dmPartner' | 'name'> | undefined,
+  direct = room?.isDirect
+): { userId?: string; name: string } | undefined =>
+  room && direct ? { userId: room.dmPartner, name: room.name } : undefined;
+
 /** One line of a space's room list: a heading for a space, or a room in it. */
 export type SpaceListItem = {
   roomId: string;

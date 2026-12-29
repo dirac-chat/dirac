@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useSignIn } from '../../backend/hooks';
-import { useSetting } from '../state/preferences';
+import { picturesHeldNow, usePicturesHeld } from '../state/hooks/picturesHeld';
+import { settings, useSetting } from '../state/preferences';
 import { useMediaClient } from './useMediaClient';
 import { useTheme } from './useTheme';
 import type { MediaClient } from '../utils/media/mediaClient';
@@ -22,7 +23,14 @@ const THUMBNAIL_SIZE = 64;
 /** Pictures read in one idle slice. */
 const BATCH = 6;
 
-type Job = { key: string; signIn: string; mxc: string; mx: MediaClient };
+type Job = {
+  key: string;
+  signIn: string;
+  mxc: string;
+  mx: MediaClient;
+  /** Asked for by a place that was opened for its pictures. */
+  asked: boolean;
+};
 
 const jobKey = (signIn: string, mxc: string) => `${signIn}\n${mxc}`;
 
@@ -73,6 +81,8 @@ const smallestPicture = async (job: Job): Promise<ImageBitmapSource> => {
 
 /** Reads the hue of the job's picture; whether that worked. */
 const readHue = async (job: Job): Promise<boolean> => {
+  // Turned off since it was asked for.
+  if (picturesHeldNow() && !job.asked) return false;
   try {
     const pixels = await decodeSmall(await smallestPicture(job));
     if (!pixels) return false;
@@ -105,12 +115,21 @@ onSignInsChanged(({ ended }) =>
   })
 );
 
+// What waits is asked for anew by who shows it when the user changes what loads.
+let follows = false;
+const followSetting = () => {
+  if (follows) return;
+  follows = true;
+  settings.subscribe('mediaAutoLoad', () => queue.drop(() => true));
+};
+
 const NO_SUBSCRIPTION = () => () => undefined;
 
 /**
  * The hue of the profile picture `mxc`: `null` for one without a usable
  * color, `undefined` until it is known. A picture not read yet is read after
- * paint, and its hue remembered for the sign-in.
+ * paint, and its hue remembered for the sign-in; where pictures wait for a
+ * press, none is loaded for its hue.
  */
 export const usePictureHue = (mxc: string | undefined, enabled = true): NameHue | undefined => {
   // Hues are kept per sign-in: none is read or shown before it is known.
@@ -124,6 +143,7 @@ export const usePictureHue = (mxc: string | undefined, enabled = true): NameHue 
   const hue = useSyncExternalStore(active ? subscribe : NO_SUBSCRIPTION, () =>
     active ? getNameHue(signIn as string, mxc as string) : undefined
   );
+  const held = usePicturesHeld();
   const known = hue !== undefined;
   useEffect(() => {
     if (!active) return;
@@ -133,8 +153,17 @@ export const usePictureHue = (mxc: string | undefined, enabled = true): NameHue 
         touched.add(key);
         touchNameHue(signIn as string, mxc as string);
       }
-    } else queue.request({ key, signIn: signIn as string, mxc: mxc as string, mx });
-  }, [active, known, signIn, mxc, mx]);
+    } else if (!held) {
+      followSetting();
+      queue.request({
+        key,
+        signIn: signIn as string,
+        mxc: mxc as string,
+        mx,
+        asked: picturesHeldNow(),
+      });
+    }
+  }, [active, known, held, signIn, mxc, mx]);
   return hue;
 };
 

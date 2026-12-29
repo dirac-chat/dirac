@@ -45,7 +45,7 @@ export const eventually = async (read, expected, what = 'in the end') => {
 };
 
 /** Everything a check does with one open message box. */
-class TextEditor {
+export class TextEditor {
   constructor(context, page) {
     this.context = context;
     this.page = page;
@@ -79,6 +79,19 @@ class TextEditor {
   /** Waits until the box holds this. */
   async has(expected, what) {
     await eventually(() => this.holds(), expected, what ?? 'what the box holds');
+  }
+
+  /** The words the page shows in the box, whatever the editor holds. */
+  shownText() {
+    return this.field.evaluate((element) =>
+      Array.from(element.querySelectorAll('[data-slate-leaf], [data-slate-void]'))
+        .filter((part) => !part.parentElement.closest('[data-slate-void]'))
+        .filter((part) => !part.querySelector('[data-slate-placeholder]'))
+        .map((part) => part.textContent)
+        .join('')
+        .replaceAll('\uFEFF', '')
+        .trim()
+    );
   }
 
   /** Fills the box, with the caret at `offset` of the text at `path`, or at its end. */

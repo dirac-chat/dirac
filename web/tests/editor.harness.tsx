@@ -15,6 +15,7 @@ import {
 } from '../src/app/components/editor/utils';
 import { AutocompleteMenu } from '../src/app/components/editor/autocomplete/AutocompleteMenu';
 import { FullScreenView } from '../src/app/components/FullScreenView';
+import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 
 installTouchFocusGuard();
@@ -144,4 +145,8 @@ function Harness() {
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing test root');
 document.body.classList.add(configClass, varsClass);
-createRoot(root).render(<Harness />);
+createRoot(root).render(
+  <ScreenSizeProvider value={IS_ANDROID ? ScreenSize.Mobile : ScreenSize.Desktop}>
+    <Harness />
+  </ScreenSizeProvider>
+);

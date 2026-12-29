@@ -225,7 +225,7 @@ const run = async (page) => {
   await back(inRoom);
 
   // Chromium may evict a page that still has a worker connection. Play
-  // the persisted lifecycle event in the real room so the test always
+  // the persisted lifecycle events in the real room so the test always
   // exercises the path that previously reloaded the draft.
   const draft = 'held in the browser document';
   const composer = page.locator('[data-editable-name="RoomInput"]');
@@ -246,6 +246,7 @@ const run = async (page) => {
       new Promise((resolve) => {
         const leaving = () => resolve(false);
         window.addEventListener('beforeunload', leaving, { once: true });
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
         window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {

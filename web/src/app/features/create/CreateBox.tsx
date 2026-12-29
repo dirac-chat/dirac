@@ -3,6 +3,7 @@ import { useAtom } from 'jotai';
 import { useLocation } from 'react-router-dom';
 import { useAccount } from '../../../backend/hooks';
 import { FullScreenView } from '../../components/FullScreenView';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -33,6 +34,7 @@ const pageOf = (pathname: string) => {
 function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: () => void }) {
   const { kind, spaceId, voice } = request;
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const asPage = useFrameAsOpened(phone);
   const space = useRoomSummary(spaceId ?? '');
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const [draft, setDraft] = useState(() => newDraft(kind, !!spaceId, voice));
@@ -82,23 +84,31 @@ function Creating({ request, onClose }: { request: CreateBoxRequest; onClose: ()
     />
   );
   const label = kind === 'space' ? 'Create a space' : 'Create a room';
-  if (!phone) {
+  if (!asPage) {
     return (
-      <BoxWindow label={label} scope={SCOPE} onClose={onClose}>
-        {form}
-      </BoxWindow>
+      <>
+        <BoxWindow label={label} scope={SCOPE} onClose={onClose}>
+          {form}
+        </BoxWindow>
+        {picture.box}
+      </>
     );
   }
   return (
-    <FullScreenView
-      label={label}
-      scope={SCOPE}
-      requestClose={onClose}
-      variant="Surface"
-      escapeCloses={escapeCloses}
-    >
-      {form}
-    </FullScreenView>
+    <>
+      <FullScreenView
+        label={label}
+        scope={SCOPE}
+        requestClose={onClose}
+        variant="Surface"
+        escapeCloses={escapeCloses}
+        boxed="400"
+        fits
+      >
+        {form}
+      </FullScreenView>
+      {picture.box}
+    </>
   );
 }
 

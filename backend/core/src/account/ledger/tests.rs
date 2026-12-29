@@ -15,7 +15,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 
-use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
+use super::{Book, Counting, Driver, Hold, Links, ReadHere, Scope, drive};
 use crate::account::{
     unread::{self, Counts, Rules, Threads, Unknown},
     walks::Walk,
@@ -4572,6 +4572,42 @@ async fn a_notification_is_placed_against_the_receipts_by_the_order_of_events() 
     assert!(super::notification_was_read(&room, &timeline_event(ahead), None).await);
 }
 
+/// A banner is for no message read here, from the moment it is read: the
+/// receipt comes back later, and the count, which drops at once, does not
+/// change then. A read of one thread leaves the others and the room alone,
+/// and one the homeserver refuses is taken back.
+#[tokio::test]
+async fn a_banner_goes_with_a_read_made_here_before_its_receipt_is_back() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let asked = lab.reply("$asked", "$root");
+    let again = lab.reply("$again", "$root");
+    let late = lab.reply("$late", "$root");
+    let main = lab.message("$main");
+    let all = [&asked, &again, &late, &main].map(|event| timeline_event(event.clone()));
+    lab.sync(vec![root, asked, again, late, main], (0, 0)).await;
+    lab.count().await;
+    let room = lab.room();
+    let read = async |lab: &Lab| {
+        let mut read = Vec::new();
+        for event in &all {
+            let links = Links::of_event(event);
+            let id = event.event_id().unwrap();
+            read.push(lab.book.banner_was_read(&room, id, Some(&links), 0).await);
+        }
+        read
+    };
+    assert_eq!(read(&lab).await, [false; 4]);
+    let here = lab.read_here(Scope::Thread(event("$root")), "$again").await;
+    assert_eq!(read(&lab).await, [true, true, false, false]);
+    drop(here);
+    assert_eq!(read(&lab).await, [false; 4], "taken back");
+    let here = lab.read_here(Scope::Main, "$main").await;
+    assert_eq!(read(&lab).await, [false, false, false, true]);
+    here.taken();
+    assert_eq!(read(&lab).await, [false, false, false, true]);
+}
+
 /// A pushed event the device does not hold is placed by the homeserver's
 /// order of the events after it: read where a receipt names one of them,
 /// unread where none does, its time notwithstanding.
@@ -5004,6 +5040,55 @@ async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
     assert!(!lab.book.may_be_marked(&lab.room()));
     lab.marked(&[true]).await;
     assert!(shown(&lab).await);
+}
+
+/// The user marks a room unread again while the clearing of the mark before is
+/// still on its way: the new mark shows, in whichever order the homeserver
+/// takes it, its sync comes and that clearing is given up.
+#[tokio::test]
+async fn a_mark_set_again_outlasts_a_clearing_on_its_way() {
+    const ORDERS: [[&str; 3]; 6] = [
+        ["taken", "sync", "given up"],
+        ["taken", "given up", "sync"],
+        ["sync", "taken", "given up"],
+        ["sync", "given up", "taken"],
+        ["given up", "taken", "sync"],
+        ["given up", "sync", "taken"],
+    ];
+    // Whether the room's info has the mark that is cleared.
+    for known in [true, false] {
+        for order in ORDERS {
+            let mut lab = Lab::new().await;
+            let one = lab.message("$one");
+            lab.sync(vec![one], (0, 0)).await;
+            lab.count().await;
+            let shown = |lab: &Lab| {
+                let counting = lab.book.published(&lab.room_id).expect("counted");
+                super::as_unread(&lab.rules, &lab.room(), &counting).marked_unread
+            };
+            if known {
+                lab.marked(&[true]).await;
+            }
+            let mut clearing = Some(lab.book.cleared_before(&lab.room()));
+            assert!(!shown(&lab));
+            let mut set = lab.book.mark_here(&lab.room(), true);
+            assert!(shown(&lab));
+            for step in order {
+                match step {
+                    "taken" => set.take().unwrap().taken(),
+                    "sync" => lab.marked(&[true]).await,
+                    // Which counts as done.
+                    _ => clearing.take().unwrap().taken(),
+                }
+                lab.count().await;
+                assert!(shown(&lab), "{order:?}, {known}: gone at {step}");
+            }
+            // Nothing is left that would hide another device's word.
+            lab.marked(&[false]).await;
+            lab.count().await;
+            assert!(!shown(&lab), "{order:?}, {known}");
+        }
+    }
 }
 
 /// A mark the homeserver took and whose sync is still to come stays as it

@@ -3,7 +3,7 @@
 // reaches the room behind, that Escape closes it, and that the focus is back
 // where it was.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, LIKE_SAFARI, mainViewSuite, TAB } from './support/mainView.mjs';
 import { openPage, settingsOf } from './support/openSettings.mjs';
 import { enterTwice, placeOf, pressTwice } from './support/pressTwice.mjs';
 
@@ -16,6 +16,11 @@ const DRAFT = 'Half a sentence';
 
 /** The dialog itself has the focus: a key pressed by habit does nothing. */
 const ITSELF = 'the dialog';
+/**
+ * What has the focus once the dialog that a click on a button opened is gone,
+ * if not that button: Safari gives the focus to no button that is clicked.
+ */
+const CLICKED = LIKE_SAFARI ? 'nothing' : undefined;
 const NARROW = { viewport: { width: 700, height: 800 } };
 
 /** What has the focus, as a person would name it. */
@@ -63,7 +68,7 @@ const worked = async (
   const says = (what) => `${name}: ${what}`;
   if (back === 'the message box') {
     await view.composer.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type(DRAFT);
   }
   await open();
@@ -117,20 +122,28 @@ const NO_PAUSE_MS = 800;
  * Types in the message box, which is empty, as `run` says, with no pause that
  * a person would make: a key goes out whether or not the one before was
  * answered. A slow machine can be late with one all the same. That is a pause,
- * and it is all done once more.
+ * and it is all done once more. Where the page is made to stand still,
+ * Playwright's Firefox makes the keys only as it goes on.
  */
-const withoutPause = async (view, goToBox, run) => {
+const withoutPause = async (view, goToBox, run, standsStill = false) => {
   const { page } = view;
   for (let round = 1; round <= 8; round += 1) {
     await view.world('verify', false);
     await page.locator('[data-phase="requested"]').waitFor({ state: 'detached' });
     await goToBox(view);
     await eventually(() => focused(view), 'the message box');
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Delete');
     let last;
     let longest = 0;
     const answered = [];
+    // A slow browser can make a key long after it was sent.
+    await page.evaluate(() => {
+      const kept = /** @type {{ keysMadeAt?: number[] }} */ (/** @type {unknown} */ (window));
+      if (!kept.keysMadeAt)
+        window.addEventListener('keydown', (key) => kept.keysMadeAt?.push(key.timeStamp), true);
+      kept.keysMadeAt = [];
+    });
     await run(async (keys) => {
       for (const key of keys) {
         const now = Date.now();
@@ -141,8 +154,10 @@ const withoutPause = async (view, goToBox, run) => {
       }
     });
     await Promise.all(answered);
+    const madeAt = standsStill ? [] : await page.evaluate(() => Reflect.get(window, 'keysMadeAt'));
+    longest = Math.max(longest, ...madeAt.slice(1).map((at, index) => at - madeAt[index]));
     if (longest < NO_PAUSE_MS) return;
-    console.log(`     typed once more, after a pause of ${longest} ms`);
+    console.log(`     typed once more, after a pause of ${Math.round(longest)} ms`);
   }
   throw new Error('This machine is too slow to type without a pause');
 };
@@ -206,9 +221,16 @@ await mainViewSuite((check) => {
     await view.act(TIDES, 'Delete');
     await page.keyboard.type('Wrong day');
     const reason = over.getByRole('textbox', { name: 'Reason (optional)' });
-    // The first key can come before the dialog is there; none is sent.
-    await eventually(async () => 'Wrong day'.endsWith(await reason.inputValue()), true);
-    await reason.fill('Wrong day');
+    await eventually(() => focused(view), 'field: Reason (optional)');
+    // On a slow page keys come before the dialog is there, and go where the
+    // user was: none is lost, and none is sent.
+    await eventually(async () => {
+      const words = (await view.composer.innerText()) + (await reason.inputValue());
+      return words.replace(/\s/g, '');
+    }, 'Wrongday');
+    // Typed, as an answer before the dialog is drawn counts only from who typed in it.
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Wrong day');
     // Enter gives the main answer.
     await page.keyboard.press('Enter');
     await view.sees(view.message('This message has been deleted. Wrong day'));
@@ -246,7 +268,7 @@ await mainViewSuite((check) => {
         start: 'field: Question',
       },
       'Find a room': {
-        open: () => view.page.keyboard.press('Control+k'),
+        open: () => view.page.keyboard.press('ControlOrMeta+k'),
         shows: 'Harbor Plans',
         start: 'field: Search rooms, direct chats and spaces by name',
         search: true,
@@ -295,7 +317,7 @@ await mainViewSuite((check) => {
       open: () => settings.getByRole('button', { name: 'Log out', exact: true }).first().click(),
       shows: 'Log out of this account?',
       start: ITSELF,
-      back: 'button: Log out',
+      back: CLICKED ?? 'button: Log out',
     });
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'detached' });
@@ -313,17 +335,55 @@ await mainViewSuite((check) => {
       open: () => settings.getByRole('switch', { name: 'Encryption' }).click(),
       shows: 'Turn on encryption?',
       start: ITSELF,
-      back: 'button: Encryption',
+      back: CLICKED ?? 'button: Encryption',
     });
     await openPage(page, 'Advanced', undefined);
     await worked(view, 'Upgrade', {
       open: () => settings.getByRole('button', { name: 'Upgrade this room' }).click(),
       shows: 'Upgrade this room?',
       start: ITSELF,
-      back: 'button: Upgrade this room',
+      back: CLICKED ?? 'button: Upgrade this room',
     });
     assert.equal(await settings.count(), 1);
   });
+
+  // A dialog takes its first focus a moment after it opened, which on a slow
+  // page can be after the user has begun.
+  check(
+    'who left the field of a dialog is not put back as it starts late',
+    { at },
+    async (view) => {
+      const { page, over } = view;
+      await view.message(PIER).waitFor();
+      await view.button('Add a room').click();
+      await over.getByRole('button', { name: 'Join with an address', exact: true }).waitFor();
+      await page.evaluate(() => {
+        const held = [];
+        const { setTimeout } = window;
+        window.addEventListener(
+          'focusin',
+          ({ target }) => {
+            if (!(target instanceof HTMLInputElement) || Reflect.has(window, 'startNow')) return;
+            Reflect.set(window, 'startNow', () => held.splice(0).forEach((run) => run()));
+            Reflect.set(window, 'setTimeout', (run, ms, ...given) => {
+              if (ms) return setTimeout(run, ms, ...given);
+              return held.push(() => run(...given));
+            });
+          },
+          true
+        );
+      });
+      await view.choose('Join with an address');
+      await eventually(() => focused(view), 'field: Address');
+      await page.keyboard.type('xyz');
+      await page.keyboard.press('Escape');
+      await eventually(() => focused(view), ITSELF, 'Escape leaves the field');
+      await page.evaluate(() => Reflect.get(window, 'startNow')());
+      assert.equal(await focused(view), ITSELF, 'and it stays left');
+      await page.keyboard.press('Escape');
+      await over.getByText('Join with Address', { exact: true }).waitFor({ state: 'detached' });
+    }
+  );
 
   check('dialogs to join, make and add rooms start at their field', { at }, async (view) => {
     const { page } = view;
@@ -538,28 +598,33 @@ await mainViewSuite((check) => {
           const { page } = view;
           const verification = page.locator('[data-phase="requested"]');
           await view.message(PIER).waitFor();
-          await withoutPause(view, goToBox, async (type) => {
-            await type('Dear');
-            if (!opensAfter) {
-              await view.world('verify', true);
-              await verification.waitFor();
-            }
-            await page.evaluate((opens) => {
-              const standStill = ({ key }) => {
-                if (key !== ' ') return;
-                window.removeEventListener('keyup', standStill);
-                setTimeout(() => {
-                  const until = performance.now() + 1500;
-                  while (performance.now() < until);
-                  if (opens) /** @type {any} */ (window).world.verify(true);
-                }, 30);
-              };
-              window.addEventListener('keyup', standStill);
-            }, opensAfter);
-            await type(' ');
-            await page.waitForTimeout(300);
-            await type('all');
-          });
+          await withoutPause(
+            view,
+            goToBox,
+            async (type) => {
+              await type('Dear');
+              if (!opensAfter) {
+                await view.world('verify', true);
+                await verification.waitFor();
+              }
+              await page.evaluate((opens) => {
+                const standStill = ({ key }) => {
+                  if (key !== ' ') return;
+                  window.removeEventListener('keyup', standStill);
+                  setTimeout(() => {
+                    const until = performance.now() + 1500;
+                    while (performance.now() < until);
+                    if (opens) /** @type {any} */ (window).world.verify(true);
+                  }, 30);
+                };
+                window.addEventListener('keyup', standStill);
+              }, opensAfter);
+              await type(' ');
+              await page.waitForTimeout(300);
+              await type('all');
+            },
+            true
+          );
           await verification.waitFor();
           await eventually(() => view.composer.innerText(), 'Dear all', 'the words');
           await eventually(() => focused(view), ITSELF, 'at the first pause it has the focus');
@@ -567,6 +632,61 @@ await mainViewSuite((check) => {
       );
     }
   }
+
+  // A machine under load tells the page of keys long after they were made. To
+  // the page that was a pause, and the dialog has the focus.
+  check('what was typed before a dialog took the focus is not lost', { at }, async (view) => {
+    const { page } = view;
+    const verification = page.locator('[data-phase="requested"]');
+    const now = () => page.evaluate(() => performance.now());
+    /** The next keys, all or so many, say that they were made then. */
+    const madeAt = (time, keys = Infinity) =>
+      page.evaluate(
+        ([made, count]) => {
+          const own = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'timeStamp');
+          if (own) Reflect.deleteProperty(KeyboardEvent.prototype, 'timeStamp');
+          if (made === undefined) return;
+          const told = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp');
+          const pressed = new Set();
+          Object.defineProperty(KeyboardEvent.prototype, 'timeStamp', {
+            configurable: true,
+            get() {
+              if (this.type === 'keydown') pressed.add(this);
+              return pressed.size > count ? told?.get?.call(this) : made;
+            },
+          });
+        },
+        [time, keys]
+      );
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await page.keyboard.type('Dear a');
+    let before = await now();
+    await view.world('verify', true);
+    await verification.waitFor();
+    await eventually(() => focused(view), ITSELF, 'at the pause it has the focus');
+    // In one go: nothing asked in between makes a pause of its own.
+    await madeAt(before, 'll of'.length);
+    await page.keyboard.type('ll of you');
+    before = await now();
+    await madeAt();
+    await eventually(() => view.composer.innerText(), 'Dear all of you', 'late keys, then others');
+    await eventually(() => focused(view), ITSELF, 'at the next pause it has the focus again');
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    assert.ok(await verification.isVisible(), 'no key answers it');
+    assert.equal(await view.composer.innerText(), 'Dear all of you', 'made for the dialog');
+    assert.deepEqual(await view.asked('timeline.send'), []);
+    // Escape made then asked for no more than the focus.
+    await madeAt(before);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    assert.ok(await verification.isVisible(), 'a late Escape does not close it');
+    await madeAt();
+    await view.world('verify', false);
+    await verification.waitFor({ state: 'detached' });
+    await eventually(() => focused(view), 'the message box');
+  });
 
   check('a press answers a request to verify also while writing', { at }, async (view) => {
     const { page } = view;
@@ -659,7 +779,7 @@ await mainViewSuite((check) => {
         await opener.focus();
         for (let step = 0; menu && step < 14; step += 1) {
           if ((await focused(view)) === `button: ${menu}`) break;
-          await keyboard.press('Tab');
+          await keyboard.press(TAB);
         }
         if (byKey) await view.menuByKey();
         else await keyboard.press('Enter');

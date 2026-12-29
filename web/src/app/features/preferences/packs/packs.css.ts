@@ -1,5 +1,6 @@
 import { style } from '@vanilla-extract/css';
 import { config, toRem } from 'folds';
+import { NARROW_PAGE } from '../../../utils/textScale';
 import { hairline } from '../tints';
 
 export const Strip = style({
@@ -32,4 +33,5 @@ export const Fields = style({
   '@media': {
     'screen and (max-width: 750px)': { gridTemplateColumns: 'minmax(0, 1fr)', paddingLeft: 0 },
   },
+  selectors: { [`.${NARROW_PAGE} &`]: { gridTemplateColumns: 'minmax(0, 1fr)', paddingLeft: 0 } },
 });

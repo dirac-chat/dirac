@@ -88,12 +88,17 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>) => {
     }
   }, [media, uploader, askLimit]);
 
+  const start = useCallback(
+    (file: File) => {
+      upload.current = { file };
+      return go();
+    },
+    [go]
+  );
   const choose = useCallback(async () => {
     const file = await selectFile('image/*');
-    if (!file) return;
-    upload.current = { file };
-    await go();
-  }, [go]);
+    if (file) await start(file);
+  }, [start]);
   const cancel = useCallback(() => {
     running.current?.abort();
     upload.current = undefined;
@@ -105,7 +110,10 @@ export const usePictureUpload = (save: (mxc: string) => Promise<unknown>) => {
     /** What is being done now, in words. */
     step,
     problem,
+    /** Asks for a file and takes it whole. */
     choose,
+    /** Takes a file that is there already. */
+    start,
     /** Goes on where it failed. */
     retry: go,
     cancel,

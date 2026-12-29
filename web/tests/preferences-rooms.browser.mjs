@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { pasted } from './support/pasted.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { MIKA, preferencesSuite } from './support/preferencesSuite.mjs';
+import { takeCut } from './support/takeCut.mjs';
 
 const {
   asked,
@@ -180,6 +181,7 @@ check('a photo for a room or a role does not say where it was taken', async (vie
     settings.getByRole('button', { name: 'Change the picture of the room' }),
     photo
   );
+  await takeCut(page);
   await settings.getByRole('button', { name: 'Remove the picture of the room' }).waitFor();
   if (view === 'phone') await settings.getByRole('button', { name: 'All settings' }).click();
   await settings.getByRole('button', { name: 'Permissions', exact: true }).click();
@@ -354,6 +356,7 @@ check('Overview: another picture, and none', async (view) => {
     settings.getByRole('button', { name: 'Change the picture of the room' }),
     'tests/fixtures/pack-media/small.png'
   );
+  await takeCut(page);
   // The size was the old picture's.
   await eventually(() => state(page, ASTRO, 'm.room.avatar'), {
     url: 'mxc://harbor.example/new-picture',
@@ -1027,6 +1030,73 @@ check('Roles: names, colors and icons, and nothing else of the event', async (vi
   );
   await settings.getByRole('button', { name: 'Back to Permissions' }).click();
   await settings.getByRole('button', { name: /^Ban: / }).waitFor();
+  await done();
+});
+
+check('Roles: a color is chosen in a box of its own', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'roles') });
+  const { page, settings, done } = at_;
+  await settings.getByRole('button', { name: 'Name, color and icon of Curator' }).click();
+  const color = settings.getByRole('button', {
+    name: 'Color of Curator',
+    // On a phone the box is a sheet over the settings.
+    includeHidden: true,
+  });
+  const field = page.getByRole('slider', { name: 'Color' });
+  const before = await color.innerText();
+  const closed = async (how) => {
+    await how();
+    await field.waitFor({ state: 'detached' });
+    assert.equal(await settings.isVisible(), true);
+  };
+  await color.click();
+  await field.waitFor();
+  assert.equal(await color.getAttribute('aria-expanded'), 'true');
+  // It stays while one tries colors, and the role takes each at once.
+  const box = await field.boundingBox();
+  await field.click({ position: { x: box.width * 0.8, y: box.height * 0.2 } });
+  await eventually(async () => (await color.innerText()) !== before, true);
+  const first = await color.innerText();
+  assert.match(first, /^#[0-9a-f]{6}$/i);
+  await field.click({ position: { x: box.width * 0.3, y: box.height * 0.7 } });
+  await eventually(async () => (await color.innerText()) !== first, true);
+  assert.equal(await field.isVisible(), true);
+  await closed(() => page.keyboard.press('Escape'));
+  assert.equal(await color.getAttribute('aria-expanded'), 'false');
+  await color.click();
+  await field.waitFor();
+  // Taken away, the color is, and so is the way to take it away.
+  const remove = page.getByRole('button', { name: 'Remove', exact: true });
+  await remove.click();
+  await eventually(() => color.innerText(), 'Choose');
+  await remove.waitFor({ state: 'detached' });
+  await closed(() => page.mouse.click(4, 4));
+  await done();
+});
+
+check('Roles: the box of a color stays as the window passes the width of a phone', async (view) => {
+  const at_ = await open(view, { at: at(ASTRO, 'roles') });
+  const { page, settings, done } = at_;
+  const first = page.viewportSize();
+  const then = view === 'phone' ? { width: 1200, height: 900 } : { width: 700, height: 900 };
+  await settings.getByRole('button', { name: 'Name, color and icon of Curator' }).click();
+  const color = settings.getByRole('button', { name: 'Color of Curator', includeHidden: true });
+  const field = page.getByRole('slider', { name: 'Color' });
+  await color.click();
+  await field.waitFor();
+  const { width, height } = await field.boundingBox();
+  await field.click({ position: { x: width * 0.8, y: height * 0.2 } });
+  const chosen = await color.innerText();
+  for (const size of [then, first]) {
+    await page.setViewportSize(size);
+    await page.waitForTimeout(600);
+    assert.equal(await field.isVisible(), true, `${size.width} px`);
+    assert.equal(await color.innerText(), chosen);
+    assert.equal(await color.getAttribute('aria-expanded'), 'true');
+  }
+  await page.keyboard.press('Escape');
+  await field.waitFor({ state: 'detached' });
+  assert.equal(await settings.isVisible(), true);
   await done();
 });
 

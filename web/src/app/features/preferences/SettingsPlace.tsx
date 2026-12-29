@@ -297,6 +297,7 @@ export function SettingsPlace({ address }: { address: SettingsAddress }) {
               name={pageName(info.id, platform)}
               whose={whose}
               back={back}
+              standsIn={account !== undefined && account !== who.account}
               onMenu={place.toMenu}
               onClose={place.close}
             >

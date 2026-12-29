@@ -1060,6 +1060,20 @@ check('a change of a pack takes nothing off the screen', {}, async (board, page)
     })
   );
   await board.button('Spoons').waitFor();
+  // One that is written anew keeps the pictures it still has.
+  await board.search.fill('');
+  const ladle = await board.item('ladle').elementHandle();
+  await page.evaluate(() =>
+    window.emojiBoard.setRoomPack('!club:example.org', 'new', {
+      pack: { display_name: 'Spoons' },
+      images: {
+        ladle: { url: 'mxc://example.org/ladle' },
+        whisk: { url: 'mxc://example.org/whisk' },
+      },
+    })
+  );
+  await board.item('whisk').waitFor();
+  assert.equal(await ladle.evaluate((one) => one.isConnected), true, 'it is not drawn anew');
 });
 
 check('the search box waits for a tap on a phone and a tablet', { open: false }, async () => {
@@ -1155,7 +1169,10 @@ check(
     // A load that fails leaves the reader without it, and the next one loads.
     const code = /\/emoji-catalog(-[^/]*\.js|\.ts)/;
     await page.route(code, (route) => route.abort());
+    const refused = page.waitForEvent('requestfailed', (request) => code.test(request.url()));
     await page.getByRole('button', { name: 'Enable' }).click();
+    // Whoever asks while it still loads shares that load.
+    await refused;
     await page.waitForTimeout(100);
     assert.equal(await loaded(), false);
     await page.getByText('none', { exact: true }).waitFor();

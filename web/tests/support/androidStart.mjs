@@ -1,10 +1,10 @@
 // The Android app's start in each theme: from the first frame that is no
 // longer the launcher, every frame is in the theme the page then shows (the
 // system splash, the window behind the page, the page), whatever the
-// system's theme and the user's choice, and the system bars' icons are drawn
-// for it. The screen is recorded on the device (screenrecord) and its frames
-// decoded with ffmpeg, which must be on the PATH; without it the step says
-// so and is skipped.
+// system's theme and the user's choice, none is black, and the system bars'
+// icons are drawn for it. The screen is recorded on the device (screenrecord)
+// and its frames decoded with ffmpeg, which must be on the PATH; without it
+// the step says so and is skipped.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -23,6 +23,9 @@ export const START_CASES = [
 ];
 
 const WIDTH = 270;
+
+/** Darker than this in each color is black: the dark theme's background is #1C1C1C. */
+const BLACK = 12;
 const RECORDED = '/data/local/tmp/dirac-start.mp4';
 
 const hasFfmpeg = () => {
@@ -182,11 +185,25 @@ const decode = (file) => {
   return frames;
 };
 
-/** Light, dark and launcher pixels of a frame, against the launcher's last frame. */
-const judge = (frame, launcher) => {
+const luminance = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+/** How much of its brightest part a pixel's darkest one lacks where it is no gray. */
+const COLORED = 0.2;
+
+/**
+ * Light, dark and launcher pixels of a frame, against the launcher's last
+ * frame, and how many of all are black. With `coming`, the theme of a window
+ * that Android fades in over the launcher, a pixel of the other theme that
+ * the launcher explains (what it had there, or on the way from that to
+ * `coming`) counts as the launcher's. So does a colored one: the app's windows
+ * are gray in either theme, and where one slides, Android's wallpaper shows
+ * without the icons that hid some of it in the launcher's frame.
+ */
+const judge = (frame, launcher, coming) => {
   let light = 0;
   let dark = 0;
   let same = 0;
+  let black = 0;
   for (let at = 0; at < frame.rgb.length; at += 3 * 3) {
     const r = frame.rgb[at];
     const g = frame.rgb[at + 1];
@@ -195,11 +212,68 @@ const judge = (frame, launcher) => {
       Math.abs(r - launcher.rgb[at]) +
       Math.abs(g - launcher.rgb[at + 1]) +
       Math.abs(b - launcher.rgb[at + 2]);
+    const bright = luminance(r, g, b);
+    const behind = () => luminance(launcher.rgb[at], launcher.rgb[at + 1], launcher.rgb[at + 2]);
+    const most = Math.max(r, g, b);
+    const colored = most - Math.min(r, g, b) > most * COLORED;
     if (difference < 10) same += 1;
-    else if (0.2126 * r + 0.7152 * g + 0.0722 * b >= 128) light += 1;
+    else if (bright >= 128) {
+      if (coming === 'dark' && (colored || bright < behind() + 6)) same += 1;
+      else light += 1;
+    } else if (coming === 'light' && (colored || bright > behind() - 6)) same += 1;
     else dark += 1;
+    if (most < BLACK) black += 1;
   }
-  return { light, dark, undrawn: same };
+  return { light, dark, undrawn: same, black };
+};
+
+/**
+ * What a recording with Android's animations shows of the app: from the
+ * first frame it has a quarter of. The launcher, or its wallpaper, is seen
+ * through and around a window that is coming, and between two windows of a
+ * restart: that is no theme of the app's (`judge`, `coming`). Nor is a frame
+ * the app has less than a quarter of: the launcher's own icons and search
+ * bar come and go within that, and a window comes in larger. `covered` is
+ * false if no window ever covered the launcher; `launcherAgain` counts the
+ * frames that show it after one did.
+ */
+export const comingRecording = (frames, expected) => {
+  const [launcher] = frames;
+  const judged = frames.map((frame) => {
+    const { light, dark, undrawn, black } = judge(frame, launcher, expected);
+    const all = light + dark + undrawn;
+    return light + dark > all * 0.25
+      ? { ...frame, light, dark, undrawn, black }
+      : { ...frame, light: 0, dark: 0, undrawn: all, black };
+  });
+  const share = (f) => f.undrawn / (f.light + f.dark + f.undrawn);
+  const first = judged.findIndex((f) => share(f) < 1);
+  const over = judged.findIndex((f) => share(f) < 0.3);
+  if (first < 0) return { covered: false, launcherAgain: 0, frames: [] };
+  const from = judged[first].t;
+  return {
+    covered: over > 0,
+    launcherAgain: over < 0 ? 0 : judged.slice(over).filter((f) => share(f) > 0.5).length,
+    mappedAfter: from - launcher.t,
+    frames: judged.slice(first).map((f) => ({ ...f, t: f.t - from })),
+  };
+};
+
+/**
+ * That the screen never was black: for a moment it had none of the app's
+ * windows, nor a picture Android shows for one. In a dark theme such a frame
+ * is not of the other theme, but darker than anything the app draws there.
+ */
+export const assertNeverBlack = (recording, name) => {
+  const black = recording.frames.filter((f) => f.black > (f.light + f.dark + f.undrawn) * 0.75);
+  assert.equal(
+    black.length,
+    0,
+    black.length &&
+      `${name}: the screen was black in ${black.length} frames, ${black[0].t} to ${
+        black.at(-1).t
+      } ms after the app's first frame`
+  );
 };
 
 /** Whether the system bars' icons are dark (for a light theme), from the window's flags. */
@@ -325,7 +399,9 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
       }
       if (!record) {
         const wrong = wrongFrames(recording, expected);
-        if (wrong.length && shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
+        if (shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
+        assertNeverBlack(recording, start.name);
+        if (!wrong.length && shots) rmSync(join(shots, `start-${start.name}.mp4`));
         assert.equal(
           wrong.length,
           0,
@@ -421,7 +497,11 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
  * Records the screen from the launcher while `launch` opens the app over an
  * activity it still has (android.lifecycle.mjs): from the first frame that
  * is no longer the launcher, every frame must be in the theme `expected`,
- * as in a cold start, and the new window's system bars drawn for it.
+ * as in a cold start, none black, and the new window's system bars drawn for
+ * it. Android's animations are on, as on a user's device: the app's window
+ * fades in over the launcher (`comingRecording`). With them off, Android 12
+ * and 13 on a busy device at times take one window of the restart away
+ * before they show the next, which is a black frame or a few.
  * Without ffmpeg it says so and returns.
  */
 export const checkRecreatedActivity = async ({
@@ -444,27 +524,22 @@ export const checkRecreatedActivity = async ({
   ];
   const kept = scales.map((setting) => adb('shell', 'settings', 'get', 'global', setting).trim());
   const work = mkdtempSync(join(tmpdir(), 'dirac-recreate-'));
-  scales.forEach((setting) => adb('shell', 'settings', 'put', 'global', setting, '0'));
+  scales.forEach((setting) => adb('shell', 'settings', 'put', 'global', setting, '1'));
   try {
     const file = join(work, `${name}.mp4`);
+    // Its way back Home is animated too.
+    await launcherSettled(adb);
     await recordScreen({ adb, serial, file, launch });
     const frames = decode(file);
     assert.ok(frames.length > 2, `${name}: nothing recorded`);
-    const launcher = frames[0];
-    const judged = frames.map((frame) => ({ ...frame, ...judge(frame, launcher) }));
-    const first = judged.findIndex((f) => f.undrawn < (f.light + f.dark + f.undrawn) * 0.3);
-    if (first <= 0 && shots) copyFileSync(file, join(shots, `${name}.mp4`));
-    assert.ok(first > 0, `${name}: the app never covered the launcher`);
-    const from = judged[first].t;
-    const recording = {
-      mappedAfter: from - launcher.t,
-      frames: judged.slice(first).map((f) => ({ ...f, t: f.t - from, undrawn: 0 })),
-    };
+    const recording = comingRecording(frames, expected);
+    if (shots) copyFileSync(file, join(shots, `${name}.mp4`));
+    assert.ok(recording.frames.length, `${name}: the app never came over the launcher`);
     const bars = barsForLight(adb, pkg);
     console.log(
-      `${name}: ${describeRecording(recording, expected)}; system bars ${
-        bars ? bars.raw || 'for dark' : 'not found'
-      }`
+      `${name}: ${describeRecording(recording, expected)}; the launcher again in ${
+        recording.launcherAgain
+      }; system bars ${bars ? bars.raw || 'for dark' : 'not found'}`
     );
     if (shots) {
       const { png, times } = frameStrip(recording);
@@ -472,7 +547,7 @@ export const checkRecreatedActivity = async ({
       writeFileSync(join(shots, `${name}.json`), JSON.stringify({ expected, times }));
     }
     const wrong = wrongFrames(recording, expected);
-    if (wrong.length && shots) copyFileSync(file, join(shots, `${name}.mp4`));
+    assertNeverBlack(recording, name);
     assert.equal(
       wrong.length,
       0,
@@ -481,6 +556,8 @@ export const checkRecreatedActivity = async ({
           wrong.at(-1).t
         } ms after the app's first frame`
     );
+    assert.ok(recording.covered, `${name}: the app never covered the launcher`);
+    if (shots) rmSync(join(shots, `${name}.mp4`));
     assert.ok(bars, `${name}: the app's window is not in the window list`);
     assert.equal(bars.status, expected === 'light', `${name}: status bar icons for ${expected}`);
     assert.equal(

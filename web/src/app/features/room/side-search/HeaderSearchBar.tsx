@@ -24,6 +24,7 @@ import {
   toRem,
 } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useRoomScale } from '../../../hooks/useRoomScale';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -431,7 +432,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     </Chip>
   );
 
-  const chipsShown = chipsFitting(barWidth);
+  const chipsShown = chipsFitting(barWidth / useRoomScale());
 
   return (
     <Box

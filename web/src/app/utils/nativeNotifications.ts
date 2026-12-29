@@ -15,6 +15,8 @@ export type NotifierSettings = {
   sound: boolean;
   /** Whether a notification shows what the message says. */
   content: boolean;
+  /** Whether it shows people's and rooms' pictures, which the app fetches for it. */
+  pictures: boolean;
 };
 
 /** Hands over the switches, and the accounts that stay quiet on this device. */

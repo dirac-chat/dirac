@@ -62,8 +62,19 @@ const takes = (view, id, place) =>
     `${id} at the top of the list`
   );
 
+/** From now on the page's clock takes ten seconds for one. */
+const slowClock = (page) =>
+  page.evaluate(() => {
+    const { now } = Date;
+    const from = now();
+    const slow = () => from + Math.round((now() - from) / 10);
+    window.Date = new Proxy(Date, {
+      get: (target, key) => (key === 'now' ? slow : Reflect.get(target, key)),
+    });
+  });
+
 /** The search is asked once more; its rows stay until the answer, and what is new shows at the top. */
-const asksAgain = async (view, field, id, count) => {
+const asksAgain = async (view, field, id, count, wait = 0) => {
   const before = await rows(view);
   const asked = await asks(view);
   await say(view, id);
@@ -73,6 +84,7 @@ const asksAgain = async (view, field, id, count) => {
   assert.deepEqual(await rows(view), before, 'the rows stay while it is asked');
   await counts(view, count - 1);
   const place = await firstPlace(view);
+  if (wait) await view.page.waitForTimeout(wait);
   await view.world('releaseSearches');
   await counts(view, count);
   await takes(view, id, place);
@@ -156,6 +168,8 @@ await mainViewSuite((check) => {
         await say(view, 'newest');
         await view.world('holdSearches');
         const asked = await asks(view);
+        // What comes soon does so by the page's clock, also on a slow machine.
+        if (!wait) await slowClock(page);
         await bar(view).click();
         await bar(view).press('Enter');
         await eventually(() => asks(view), asked + 2, 'both asked');
@@ -189,7 +203,8 @@ await mainViewSuite((check) => {
       await search(view, bar(view));
       await counts(view, 11);
       await asksAgain(view, bar(view), 'first', 12);
-      await asksAgain(view, bar(view), 'second', 13);
+      // Also from a slow homeserver the first answer shows from its top.
+      await asksAgain(view, bar(view), 'second', 13, 2_500);
     });
 
     check(`${who}: closed and searched again, it asks anew`, { at, world }, async (view) => {

@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { RecipeVariants, recipe } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config } from 'folds';
+import { NARROW_PAGE } from '../../utils/textScale';
 
 export const TimelineFloat = recipe({
   base: [
@@ -47,6 +48,8 @@ globalStyle(`${TimelineScroll}::-webkit-scrollbar`, {
     },
   },
 });
+globalStyle(`.${NARROW_PAGE} ${TimelineScroll}`, { scrollbarWidth: 'none' });
+globalStyle(`.${NARROW_PAGE} ${TimelineScroll}::-webkit-scrollbar`, { display: 'none' });
 
 export const TimelineHandoff = style({
   position: 'absolute',

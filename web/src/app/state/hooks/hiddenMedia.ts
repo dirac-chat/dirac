@@ -16,6 +16,7 @@ import {
   mediaHideReasonTooltip,
   resolveMediaVisibility,
 } from '../mediaVisibility';
+import { messageMediaLoads } from '../pictureLoading';
 import { useSetting } from '../preferences';
 import { useMeteredConnection } from './meteredConnection';
 
@@ -117,8 +118,7 @@ export const useRoomMediaAutoLoad = (roomId: string): boolean => {
   const [mediaAutoLoad] = useSetting('mediaAutoLoad');
   const metered = useMeteredConnection();
   const roomAutoLoadOff = useIsMediaHidden(hiddenRoomMediaKey(roomId));
-  const autoLoad = mediaAutoLoad === 'always' || (mediaAutoLoad === 'unmetered' && !metered);
-  return autoLoad && !roomAutoLoadOff;
+  return messageMediaLoads(mediaAutoLoad, metered) && !roomAutoLoadOff;
 };
 
 /**

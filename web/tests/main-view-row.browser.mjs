@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { drawnPicture } from './support/drawnPicture.mjs';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, mainViewSuite, TAB } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ADA = '@ada:example.org';
@@ -108,7 +108,7 @@ const places = (view) =>
 const tabTo = async (view, name) => {
   for (let step = 0; step < 14; step += 1) {
     if ((await focused(view)) === name) return;
-    await view.page.keyboard.press('Tab');
+    await view.page.keyboard.press(TAB);
   }
   assert.fail(`no ${name} with Tab`);
 };
@@ -604,6 +604,58 @@ await mainViewSuite((check) => {
     assert.equal((await redrawn(view)).gone, 0, 'a thread');
   });
 
+  check('rows that scroll by under a resting mouse are drawn once', {}, async (view) => {
+    const { page } = view;
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.pointAt(view.message('Trail note 260'));
+    const { y, height } = await view.message('Trail note 260').boundingBox();
+    const middle = y + height / 2;
+    const bars = view.timeline.locator('[data-item-id] > [data-copy="skip"]');
+    await eventually(() => bars.count(), 1);
+
+    // A machine that is busy can leave a pause between two steps, and the
+    // rows are still then: such a run tells nothing.
+    let run = { more: 0, pause: 0, moved: 0 };
+    await eventually(async () => {
+      run = await page.evaluate(async () => {
+        const timeline = document.querySelector('[data-testid="timeline"]');
+        const drawn = () => timeline.querySelectorAll('[data-item-id] > [data-copy="skip"]').length;
+        const frame = () => new Promise(requestAnimationFrame);
+        timeline.scrollBy(0, -40);
+        const before = drawn();
+        let pause = 0;
+        let then = performance.now();
+        const from = timeline.scrollTop;
+        for (let step = 0; step < 24; step += 1) {
+          timeline.scrollBy(0, -40);
+          await frame();
+          pause = Math.max(pause, performance.now() - then);
+          then = performance.now();
+        }
+        return { more: drawn() - before, pause, moved: from - timeline.scrollTop };
+      });
+      if (run.pause >= 100) await page.waitForTimeout(300);
+      return run.pause < 100;
+    }, true);
+    assert.ok(run.moved > 500, `moved by ${run.moved}`);
+    assert.equal(run.more, 0, 'no row got a bar on the way');
+
+    // The one that stays under the mouse gets its own.
+    await eventually(
+      () =>
+        bars.evaluateAll(
+          (all, y) =>
+            all.some((bar) => {
+              const { top, bottom } = bar.parentElement.getBoundingClientRect();
+              return top <= y && bottom >= y && getComputedStyle(bar).visibility === 'visible';
+            }),
+          middle
+        ),
+      true
+    );
+  });
+
   check('a selection stays while the room goes on', { at }, async (view) => {
     const { page } = view;
     await view.sees(view.message(TIDES));
@@ -623,6 +675,43 @@ await mainViewSuite((check) => {
     await page.waitForTimeout(150);
     assert.equal(await view.button('Copy Text').count(), 0);
   });
+
+  check(
+    'a right click that selects the words under it, as on a Mac, opens the menu',
+    { at },
+    async (view) => {
+      const { page } = view;
+      await view.sees(view.message(TIDES));
+      const selection = () => page.evaluate(() => String(window.getSelection()));
+      // What Safari and Chrome do there between the press and the menu, but in text already selected.
+      await page.evaluate(() =>
+        window.addEventListener('mousedown', ({ button, target, clientX, clientY }) => {
+          const chosen = window.getSelection();
+          const inChosen =
+            !chosen.isCollapsed &&
+            Array.from(chosen.getRangeAt(0).getClientRects()).some(
+              ({ left, right, top, bottom }) =>
+                clientX >= left && clientX <= right && clientY >= top && clientY <= bottom
+            );
+          if (button === 2 && !inChosen && target instanceof Node) chosen.selectAllChildren(target);
+        })
+      );
+      for (const text of [TIDES, PIER]) {
+        await view.message(text).click({ button: 'right', position: { x: 20, y: 8 } });
+        await view.button('Copy Text').waitFor();
+        assert.equal(await selection(), '', 'the words are not left selected');
+        await page.keyboard.press('Escape');
+        await view.button('Copy Text').waitFor({ state: 'detached' });
+      }
+      // What the user selected keeps the menu of the browser, which copies it.
+      const chosen = await selectStart(view, TIDES);
+      assert.ok(chosen.length > 5, chosen);
+      await view.message(TIDES).click({ button: 'right', position: { x: 20, y: 8 } });
+      await page.waitForTimeout(150);
+      assert.equal(await view.button('Copy Text').count(), 0);
+      assert.equal(await selection(), chosen);
+    }
+  );
 
   // --- With the keyboard alone ----------------------------------------------
 

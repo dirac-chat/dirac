@@ -1,272 +1,255 @@
-import { atom, createStore, getDefaultStore, Getter, PrimitiveAtom } from 'jotai';
-import { atomWithStorage, createJSONStorage } from 'jotai/utils';
+import {
+  atom,
+  createStore,
+  getDefaultStore,
+  type Atom,
+  type Getter,
+  type PrimitiveAtom,
+  type Setter,
+  type SetStateAction,
+  type WritableAtom,
+} from 'jotai';
 import { atomFamily } from 'jotai-family';
-import { Descendant } from 'slate';
-import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import type { EventRelation, Mentions } from '../../../types/matrix/events';
-import { createUploadAtomFamily, UploadStatus } from '../upload';
-import { TUploadContent } from '../../utils/matrix';
-import { createListAtom } from '../list';
-import { onSignInRecovered, onSignInsChanged, signInEndedOnDevice } from '../signIns';
+import type { Descendant } from 'slate';
+import type { EventRelation } from '../../../types/matrix/events';
+import { createListAtom, type TListAtom } from '../list';
+import { isSignInRetired, onSignInRecovered, onSignInsChanged } from '../signIns';
+import { draftKey, draftPlaceOf, signInOfDraft } from './draftKey';
 import {
-  AnimatedImageInspection,
-  AnimatedThumbnailPrepResult,
-} from '../../utils/media/animatedThumbnailTypes';
-import {
-  CompressionAction,
-  CompressionCategory,
-  ImageClassification,
-  TransparentMode,
-} from '../../utils/media/compression/types';
+  isStoredElsewhere,
+  isUnwritten,
+  readStoredDraft,
+  removeStoredDraft,
+  storedDraftKeys,
+  storedElsewhere,
+  writeStoredDraft,
+  type DraftKind,
+} from './draftStorage';
+import type { TUploadItem } from './uploadItem';
 
-export type TUploadMetadata = {
-  markedAsSpoiler: boolean;
-};
+export { draftKey, signInOfDraft } from './draftKey';
+export type * from './uploadItem';
 
-export type TUploadCompressionStatus = 'pending' | 'compressing' | 'ready' | 'failed';
-
-// Per-image compression state for flagged uploads (Ask/Auto zones). Skip-zone
-// and non-image uploads carry no `compression` field and use the fast path.
-export type TUploadCompression = {
-  classification: ImageClassification;
-  category: CompressionCategory;
-  zone: 'ask' | 'auto';
-  status: TUploadCompressionStatus;
-  // While held, the upload card must not auto-start the upload (awaiting the
-  // trial result and/or the user's decision).
-  held: boolean;
-  // Which variant is currently staged as `item.file`.
-  variant: 'original' | 'compressed';
-  // Unencrypted source blobs for each variant (the original is geo-stripped).
-  originalBlob: File;
-  compressedBlob?: File;
-  originalSize: number;
-  compressedSize?: number;
-  action?: CompressionAction;
-  // Whether the trial result cleared the gain-gate (compressed variant worth it).
-  gainOk?: boolean;
-  // The compressed variant is available to toggle to/from until the message is
-  // posted (per-image Undo).
-  undoable: boolean;
-  failedReason?: string;
-  // Transparent-only: which shrink lever produced `compressedBlob` (dialog
-  // opt-ins beyond the default downscale-to-PNG).
-  transparentMode?: TransparentMode;
-};
-
-// The composer text that travels with an attachment. When set, this becomes the
-// media event's `body`/`formatted_body` caption (MSC2530), and any reply/mention
-// metadata for the message rides on the same event — so "a message with an image
-// attached" is a single event, not a separate text + image pair. Bound to an item
-// (not a transient ref) so it survives upload retries and stays with its file.
-export type TUploadCaption = {
-  body: string;
-  formattedBody?: string;
-  mentions?: Mentions;
-};
-
-export type TUploadItem = {
-  id: string;
-  file: TUploadContent;
-  originalFile: TUploadContent;
-  metadata: TUploadMetadata;
-  encInfo: EncryptedAttachmentInfo | undefined;
-  animatedImage?: AnimatedImageInspection;
-  animatedThumbnail: AnimatedThumbnailPrepResult;
-  compression?: TUploadCompression;
-  caption?: TUploadCaption;
-};
-
-export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;
-
-const accountDraftPrefix = (account: string): string => `${JSON.stringify(account)} `;
-
-/**
- * What the drafts below are kept by: a room's main timeline, or one thread
- * of it, of one account and one sign-in of it. Each has a draft of its own
- * (text, the message it answers, staged files), so what was written for one
- * is never sent to another when the user moves between them, and what a
- * sign-in wrote is never offered to another, of the same user or not. The
- * account comes first, so that all of an account's drafts can be found
- * (`clearRoomInputDrafts`).
- */
-export const draftKey = (
-  account: string,
-  roomId: string,
-  threadRootId?: string,
-  signIn?: string
-): string =>
-  `${accountDraftPrefix(account)}${JSON.stringify([roomId, threadRootId ?? null, signIn ?? null])}`;
-
-/** The sign-in a draft key names (`draftKey`), if any. */
-export const signInOfDraft = (key: string): string | undefined => {
-  try {
-    const parts: unknown = JSON.parse(key.slice(key.indexOf(' [') + 1));
-    return Array.isArray(parts) && typeof parts[2] === 'string' ? parts[2] : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(createListAtom);
-
-/**
- * Files handed to a draft from outside its composer (a share), waiting for
- * the composer to take them in as if they were picked there: a HEIC becomes
- * a JPEG, a picture loses its location, a large one may be compressed.
- */
-export const roomIdToHandedFilesAtomFamily = atomFamily<string, PrimitiveAtom<File[]>>(() =>
-  atom<File[]>([])
-);
-
-/** Whether files wait in any draft to be sent. Unlike its words they are only in memory. */
-export const anyFilesWaiting = (store: ReturnType<typeof createStore>): boolean =>
-  Array.from(roomIdToUploadItemsAtomFamily.getParams()).some(
-    (key) => store.get(roomIdToUploadItemsAtomFamily(key)).length > 0
-  ) ||
-  Array.from(roomIdToHandedFilesAtomFamily.getParams()).some(
-    (key) => store.get(roomIdToHandedFilesAtomFamily(key)).length > 0
-  );
-
-export const roomUploadAtomFamily = createUploadAtomFamily();
-
-export type RoomIdToMsgAction =
-  | {
-      type: 'PUT';
-      roomId: string;
-      msg: Descendant[];
-    }
-  | {
-      type: 'DELETE';
-      roomId: string;
-    };
-
-const textDraftPrefix = 'dirac.draft.text:';
-const replyDraftPrefix = 'dirac.draft.reply:';
-const editDraftPrefix = 'dirac.draft.edit:';
-const draftPrefixes = [textDraftPrefix, replyDraftPrefix, editDraftPrefix];
-
-const draftStorage = <T>(key: string) =>
-  createJSONStorage<T>(() => {
-    try {
-      const storage = window.localStorage;
-      return {
-        getItem: (name) => storage.getItem(name),
-        setItem: (name, value) => {
-          if (!signInEndedOnDevice(signInOfDraft(key))) storage.setItem(name, value);
-        },
-        removeItem: (name) => storage.removeItem(name),
-      };
-    } catch {
-      return {
-        getItem: () => null,
-        setItem: () => undefined,
-        removeItem: () => undefined,
-      };
-    }
-  });
-
-const createMsgDraftAtom = (key: string) =>
-  atomWithStorage<Descendant[]>(`${textDraftPrefix}${key}`, [], draftStorage<Descendant[]>(key), {
-    getOnInit: true,
-  });
-export type TMsgDraftAtom = ReturnType<typeof createMsgDraftAtom>;
-export const roomIdToMsgDraftAtomFamily = atomFamily<string, TMsgDraftAtom>(createMsgDraftAtom);
-
-/**
- * Writes down what a composer on screen holds for the draft `key`, for a
- * process that ends without the composer putting it away. Only a start reads
- * it: the atom stays the empty hand-off it is while the composer is there.
- */
-export const keepLiveMsgDraft = (key: string, text: Descendant[]): void => {
-  const storage = draftStorage<Descendant[]>(key);
-  if (text.length === 0) storage.removeItem(`${textDraftPrefix}${key}`);
-  else storage.setItem(`${textDraftPrefix}${key}`, text);
-};
-
+/** The message that is answered. The outbox writes it down as well: its fields keep their names. */
 export type IReplyDraft = {
-  /** Older outbox records can supply the target before its sender is loaded. */
+  /** Missing where only the event is known. */
   userId?: string;
   eventId: string;
   body: string;
-  formattedBody?: string | undefined;
-  relation?: EventRelation | undefined;
-  /**
-   * The reply's destination, including when it was picked in the room's
-   * main timeline. The draft itself stays with its composer view.
-   */
-  threadRoot?: string | undefined;
+  formattedBody?: string;
+  /** How older versions named the thread. */
+  relation?: EventRelation;
+  /** The thread the answer goes into. */
+  threadRoot?: string;
 };
-const createReplyDraftAtom = (key: string) =>
-  atomWithStorage<IReplyDraft | undefined>(
-    `${replyDraftPrefix}${key}`,
-    undefined,
-    draftStorage<IReplyDraft | undefined>(key),
-    {
-      getOnInit: true,
-    }
-  );
-export type TReplyDraftAtom = ReturnType<typeof createReplyDraftAtom>;
-export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
-  createReplyDraftAtom
-);
 
-/** A message being edited when its view was left, with the words written so far. */
+/** An edit that was left open: of a message by its event, or by its transaction while on its way. */
 export type IEditDraft = {
   eventId?: string;
-  /** Names a message that was still on its way. */
   txnId?: string;
-  /** What the message said when the edit began (`editedTextOf`). */
+  /** The message as it was when the edit began. */
   before: string;
   text: Descendant[];
 };
-const createEditDraftsAtom = (key: string) =>
-  atomWithStorage<IEditDraft[]>(`${editDraftPrefix}${key}`, [], draftStorage<IEditDraft[]>(key), {
-    getOnInit: true,
-  });
-/** The edits left open in the view of the draft key, the last one left at the end. */
-export const roomIdToEditDraftsAtomFamily = atomFamily<
-  string,
-  ReturnType<typeof createEditDraftsAtom>
->(createEditDraftsAtom);
 
-/** Writes down an edit on screen, as `keepLiveMsgDraft` does the words of a composer. */
-export const keepLiveEditDrafts = (key: string, edits: IEditDraft[]): void => {
-  const storage = draftStorage<IEditDraft[]>(key);
-  if (edits.length === 0) storage.removeItem(`${editDraftPrefix}${key}`);
-  else storage.setItem(`${editDraftPrefix}${key}`, edits);
+/** A file whose details are still being read: what stands in its place on the board until then. */
+export type FileBeingRead = { id: string; file: File; spoiler: boolean };
+
+type Store = ReturnType<typeof createStore>;
+type DraftAtom<T> = WritableAtom<T, [SetStateAction<T>], void>;
+export type TMsgDraftAtom = DraftAtom<Descendant[]>;
+
+// --- What is written down ---------------------------------------------------------
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Drafts of one kind, each with its place's name. What the device has of one is
+ * there the first time it is asked for, and each change is written down. Other
+ * pages change them too: `now` says what there is of one at this moment, and
+ * `refresh` has the page go by that. `join` puts together what another page
+ * wrote and what only this one has.
+ */
+const storedDrafts = <T>(
+  kind: DraftKind,
+  empty: T,
+  read: (stored: unknown) => T,
+  join: (stored: T, held: T) => T
+) => {
+  const heldBy = new WeakMap<DraftAtom<T>, PrimitiveAtom<T>>();
+  const family = atomFamily<string, DraftAtom<T>>((key) => {
+    const held = atom<T>(read(readStoredDraft(kind, key)));
+    const draft: DraftAtom<T> = atom(
+      (get) => get(held),
+      (get, set, update) => {
+        const given = typeof update === 'function' ? (update as (now: T) => T)(get(held)) : update;
+        const next = isSignInRetired(signInOfDraft(key)) ? empty : given;
+        set(held, next);
+        writeStoredDraft(kind, key, next);
+      }
+    );
+    heldBy.set(draft, held);
+    return draft;
+  });
+
+  const now = (get: Getter, key: string): T => {
+    const held = get(family(key));
+    if (isSignInRetired(signInOfDraft(key)) || !isStoredElsewhere(kind, key)) return held;
+    const stored = read(storedElsewhere(kind, key));
+    return isUnwritten(kind, key) ? join(stored, held) : stored;
+  };
+  const refresh = (get: Getter, set: Setter, key: string): void => {
+    const draft = family(key);
+    const held = heldBy.get(draft);
+    if (!held || !isStoredElsewhere(kind, key)) return;
+    const current = now(get, key);
+    readStoredDraft(kind, key);
+    if (isUnwritten(kind, key)) set(draft, current);
+    else set(held, current);
+  };
+  return { family, now, refresh };
 };
 
-/**
- * Whether anything waits in the draft `key`: words, a reply, or files. The
- * words of the composer on screen are in its editor, and not here.
- */
-export const draftHoldsSomething = (get: Getter, key: string): boolean =>
-  get(roomIdToMsgDraftAtomFamily(key)).length > 0 ||
-  !!get(roomIdToReplyDraftAtomFamily(key)) ||
-  get(roomIdToUploadItemsAtomFamily(key)).length > 0 ||
-  get(roomIdToHandedFilesAtomFamily(key)).length > 0;
+const NO_WORDS: Descendant[] = [];
+const NO_EDITS: IEditDraft[] = [];
+
+const readWords = (stored: unknown): Descendant[] =>
+  Array.isArray(stored) && stored.every(isRecord) ? (stored as Descendant[]) : NO_WORDS;
+const wordDrafts = storedDrafts<Descendant[]>('text', NO_WORDS, readWords, (stored, held) => [
+  ...stored,
+  ...held,
+]);
+/** The words that wait in a place, while its message box is not there to hold them. */
+export const roomIdToMsgDraftAtomFamily = wordDrafts.family;
+
+const replyDrafts = storedDrafts<IReplyDraft | undefined>(
+  'reply',
+  undefined,
+  (stored) =>
+    isRecord(stored) && typeof stored.eventId === 'string' && typeof stored.body === 'string'
+      ? (stored as IReplyDraft)
+      : undefined,
+  (stored, held) => held ?? stored
+);
+export const roomIdToReplyDraftAtomFamily = replyDrafts.family;
+
+const editDrafts = storedDrafts<IEditDraft[]>(
+  'edit',
+  NO_EDITS,
+  (stored) =>
+    Array.isArray(stored)
+      ? stored.filter((one) => isRecord(one) && Array.isArray(one.text))
+      : NO_EDITS,
+  (stored, held) => [
+    ...stored.filter(
+      (one) => !held.some(({ eventId, txnId }) => eventId === one.eventId && txnId === one.txnId)
+    ),
+    ...held,
+  ]
+);
+/** The edits left open in a place, the last one at the end. */
+export const roomIdToEditDraftsAtomFamily = editDrafts.family;
+
+/** The words that wait in a place at this moment, whichever page left them there. */
+export const waitingWords = ({ get }: Pick<Store, 'get'>, key: string): Descendant[] =>
+  wordDrafts.now(get, key);
+
+/** Has the page go by what the device has of a place's words, before it adds to them. */
+export const refreshWordsAtom = atom(null, (get, set, key: string): void =>
+  wordDrafts.refresh(get, set, key)
+);
+/** The same for all that waits in a place, as it is opened. */
+export const refreshDraftsAtom = atom(null, (get, set, key: string): void => {
+  wordDrafts.refresh(get, set, key);
+  replyDrafts.refresh(get, set, key);
+  editDrafts.refresh(get, set, key);
+});
+
+/** What another page put away in a place while this one has it open. */
+const wordsFromElsewhere = (key: string): Descendant[] => readWords(storedElsewhere('text', key));
 
 /**
- * Puts the words of a command that failed back into a parked draft without
- * words or files. A reply there stays: the command had not taken it.
+ * Writes the words of an open message box down, which keeps them itself. What
+ * another page put there stays: the box adds its own as it leaves the place.
  */
+export const keepLiveMsgDraft = (key: string, text: Descendant[]): void => {
+  if (wordsFromElsewhere(key).length === 0) writeStoredDraft('text', key, text);
+};
+/** Writes them down as the page ends: with that, as this may be the last of the box. */
+export const keepLastMsgDraft = (key: string, text: Descendant[]): void =>
+  writeStoredDraft('text', key, [...wordsFromElsewhere(key), ...text]);
+/** What became of them, if the page comes back after all; undefined if they were not written. */
+export const lastMsgDraft = (key: string): Descendant[] | undefined =>
+  isUnwritten('text', key) ? undefined : readWords(readStoredDraft('text', key));
+
+/** Writes the edits of a place down, of which one is open. */
+export const keepLiveEditDrafts = (key: string, edits: IEditDraft[]): void =>
+  writeStoredDraft('edit', key, edits);
+
+// --- What is only in memory -------------------------------------------------------
+
+/** The files on a place's board, in the order in which they go out. */
+export const roomIdToUploadItemsAtomFamily = atomFamily<string, TListAtom<TUploadItem>>(() =>
+  createListAtom<TUploadItem>()
+);
+
+/** Files given to a place that has yet to take them in: shared, or given while it was opening. */
+export const roomIdToHandedFilesAtomFamily = atomFamily<string, DraftAtom<File[]>>((key) => {
+  const held = atom<File[]>([]);
+  return atom(
+    (get) => get(held),
+    (get, set, update) => {
+      const files = typeof update === 'function' ? update(get(held)) : update;
+      set(held, isSignInRetired(signInOfDraft(key)) ? [] : files);
+    }
+  );
+});
+
+export const filesBeingReadAtomFamily = atomFamily<string, PrimitiveAtom<FileBeingRead[]>>(() =>
+  atom<FileBeingRead[]>([])
+);
+
+/** Whether the message box that shows a place holds words or an edit itself. */
+export const boxInUseAtomFamily = atomFamily<string, PrimitiveAtom<boolean>>(() => atom(false));
+
+type FileFamily = {
+  (key: string): Atom<readonly unknown[]>;
+  getParams: () => Iterable<string>;
+  remove: (key: string) => void;
+};
+const fileFamilies: FileFamily[] = [
+  roomIdToUploadItemsAtomFamily,
+  roomIdToHandedFilesAtomFamily,
+  filesBeingReadAtomFamily,
+];
+
+/** Whether files wait anywhere that would be lost with the page. */
+export const anyFilesWaiting = (store: Pick<Store, 'get'>): boolean =>
+  fileFamilies.some((family) =>
+    Array.from(family.getParams()).some((key) => store.get(family(key)).length > 0)
+  );
+
+/** Whether a place has words or files that were not sent. */
+const holdsWordsOrFiles = (get: Getter, key: string): boolean =>
+  get(boxInUseAtomFamily(key)) ||
+  wordDrafts.now(get, key).length > 0 ||
+  fileFamilies.some((family) => get(family(key)).length > 0);
+
+export const draftHoldsSomething = (get: Getter, key: string): boolean =>
+  holdsWordsOrFiles(get, key) || replyDrafts.now(get, key) !== undefined;
+
+/** Puts words back where they were written, but never over other words or files. */
 export const restoreDraftWordsAtom = atom(
   null,
   (get, set, key: string, text: Descendant[]): boolean => {
-    if (
-      get(roomIdToMsgDraftAtomFamily(key)).length > 0 ||
-      get(roomIdToUploadItemsAtomFamily(key)).length > 0 ||
-      get(roomIdToHandedFilesAtomFamily(key)).length > 0
-    ) {
-      return false;
-    }
+    if (isSignInRetired(signInOfDraft(key)) || holdsWordsOrFiles(get, key)) return false;
     set(roomIdToMsgDraftAtomFamily(key), text);
     return true;
   }
 );
 
-/** Restore a canceled submission only to a completely empty parked draft. */
+/** Puts a message back where it was written, if there is nothing else. */
 export const restoreRoomInputDraftAtom = atom(
   null,
   (
@@ -275,138 +258,116 @@ export const restoreRoomInputDraftAtom = atom(
     key: string,
     text: Descendant[],
     reply?: IReplyDraft,
-    files: TUploadItem[] = []
+    files?: TUploadItem[]
   ): boolean => {
-    if (draftHoldsSomething(get, key)) return false;
-    set(roomIdToReplyDraftAtomFamily(key), reply);
+    if (isSignInRetired(signInOfDraft(key)) || draftHoldsSomething(get, key)) return false;
     set(roomIdToMsgDraftAtomFamily(key), text);
-    if (files.length > 0) set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: files });
+    set(roomIdToReplyDraftAtomFamily(key), reply);
+    if (files?.length) set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: files });
     return true;
   }
 );
 
-/** Discard an account's drafts when its session is removed. */
-export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, account: string) => {
-  const prefix = accountDraftPrefix(account);
-  const owned = (keys: Iterable<string>) =>
-    Array.from(keys).filter((key) => key.startsWith(prefix));
-  owned(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
-    const itemsAtom = roomIdToUploadItemsAtomFamily(key);
-    const items = store.get(itemsAtom);
-    items.forEach(({ file }) => {
-      const upload = store.get(roomUploadAtomFamily(file));
-      if (upload.status === UploadStatus.Loading) upload.task.cancel();
-      roomUploadAtomFamily.remove(file);
-    });
-    store.set(itemsAtom, { type: 'DELETE', item: items });
-    roomIdToUploadItemsAtomFamily.remove(key);
-  });
-  owned(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
-    store.set(roomIdToHandedFilesAtomFamily(key), []);
-    roomIdToHandedFilesAtomFamily.remove(key);
-  });
-  owned(roomIdToMsgDraftAtomFamily.getParams()).forEach((key) => {
-    store.set(roomIdToMsgDraftAtomFamily(key), []);
-    roomIdToMsgDraftAtomFamily.remove(key);
-  });
-  owned(roomIdToReplyDraftAtomFamily.getParams()).forEach((key) => {
-    store.set(roomIdToReplyDraftAtomFamily(key), undefined);
-    roomIdToReplyDraftAtomFamily.remove(key);
-  });
-  owned(roomIdToEditDraftsAtomFamily.getParams()).forEach((key) => {
-    store.set(roomIdToEditDraftsAtomFamily(key), []);
-    roomIdToEditDraftsAtomFamily.remove(key);
+// --- When a sign-in ends or is recovered --------------------------------------------
+
+const DRAFT_KINDS: DraftKind[] = ['text', 'reply', 'edit'];
+
+/** Every place of which the page or the device has something. */
+const knownKeys = (): Set<string> =>
+  new Set([
+    ...roomIdToMsgDraftAtomFamily.getParams(),
+    ...roomIdToReplyDraftAtomFamily.getParams(),
+    ...roomIdToEditDraftsAtomFamily.getParams(),
+    ...fileFamilies.flatMap((family) => Array.from(family.getParams())),
+    ...DRAFT_KINDS.flatMap(storedDraftKeys),
+  ]);
+
+const emptyPlace = (store: Pick<Store, 'get' | 'set'>, key: string): void => {
+  store.set(roomIdToMsgDraftAtomFamily(key), NO_WORDS);
+  store.set(roomIdToReplyDraftAtomFamily(key), undefined);
+  store.set(roomIdToEditDraftsAtomFamily(key), NO_EDITS);
+  const items = roomIdToUploadItemsAtomFamily(key);
+  store.set(items, { type: 'DELETE', item: store.get(items) });
+  store.set(roomIdToHandedFilesAtomFamily(key), []);
+  store.set(filesBeingReadAtomFamily(key), []);
+};
+
+/** Drops all that an account has waiting, as it is removed from the device. */
+export const clearRoomInputDrafts = (store: Store, account: string): void => {
+  knownKeys().forEach((key) => {
+    if (draftPlaceOf(key)?.account === account) emptyPlace(store, key);
   });
 };
 
-/**
- * Forgets the drafts, replies and picked files of the sign-in `signIn`, which
- * ended, and those no sign-in owns. A view still showing them is mounted
- * afresh for the next sign-in, which reads its own.
- */
+/** Drops the drafts of a sign-in that ended, and those that say of none whose they are. */
 export const forgetDrafts = (signIn: string | undefined): void => {
-  const families = [
-    roomIdToMsgDraftAtomFamily,
-    roomIdToReplyDraftAtomFamily,
-    roomIdToEditDraftsAtomFamily,
-    roomIdToUploadItemsAtomFamily,
-    roomIdToHandedFilesAtomFamily,
-  ] as const;
-  families.forEach((family) => {
-    Array.from(family.getParams())
-      .filter((key) => {
-        const owner = signInOfDraft(key);
-        return owner === undefined || owner === signIn;
-      })
-      .forEach((key) => family.remove(key));
+  const store = getDefaultStore();
+  knownKeys().forEach((key) => {
+    const of = signInOfDraft(key);
+    if (of !== undefined && of !== signIn) return;
+    emptyPlace(store, key);
+    DRAFT_KINDS.forEach((kind) => removeStoredDraft(kind, key));
+    // Whoever still holds one of these has the last of it: the next is a new one.
+    roomIdToMsgDraftAtomFamily.remove(key);
+    roomIdToReplyDraftAtomFamily.remove(key);
+    roomIdToEditDraftsAtomFamily.remove(key);
+    fileFamilies.forEach((family) => family.remove(key));
   });
 };
 
-const prefixOf = (storageKey: string): string | undefined =>
-  draftPrefixes.find((prefix) => storageKey.startsWith(prefix));
+/** Gives the drafts of one sign-in to another of the same account, which keeps what it has. */
+const moveDrafts = (from: string, to: string): void => {
+  const store = getDefaultStore();
+  store.set(refreshDraftsAtom, from);
+  store.set(refreshDraftsAtom, to);
+  const [words, newWords] = [roomIdToMsgDraftAtomFamily(from), roomIdToMsgDraftAtomFamily(to)];
+  if (store.get(newWords).length === 0) store.set(newWords, store.get(words));
+  const [reply, newReply] = [roomIdToReplyDraftAtomFamily(from), roomIdToReplyDraftAtomFamily(to)];
+  if (store.get(newReply) === undefined) store.set(newReply, store.get(reply));
+  const [edits, newEdits] = [roomIdToEditDraftsAtomFamily(from), roomIdToEditDraftsAtomFamily(to)];
+  if (store.get(newEdits).length === 0) store.set(newEdits, store.get(edits));
 
-const storedDrafts = (): string[] => {
-  try {
-    return Object.keys(window.localStorage).filter((key) => prefixOf(key) !== undefined);
-  } catch {
-    return [];
+  const [items, newItems] = [
+    roomIdToUploadItemsAtomFamily(from),
+    roomIdToUploadItemsAtomFamily(to),
+  ];
+  if (store.get(newItems).length === 0) {
+    store.set(newItems, { type: 'PUT', item: store.get(items) });
   }
+  // Files still being read are read anew for the place they now wait in.
+  const waiting = [
+    ...store.get(filesBeingReadAtomFamily(from)).map(({ file }) => file),
+    ...store.get(roomIdToHandedFilesAtomFamily(from)),
+  ];
+  const handed = roomIdToHandedFilesAtomFamily(to);
+  if (waiting.length > 0) store.set(handed, [...store.get(handed), ...waiting]);
+  emptyPlace(store, from);
+};
+
+/** The sign-in that has what the one before it had, by the ID of that. */
+const recoveredAs = new Map<string, string>();
+
+/** The name a place has now: its sign-in may have been recovered since `key` was made. */
+export const draftKeyNow = (key: string): string => {
+  const place = draftPlaceOf(key);
+  let signIn = place?.signIn;
+  if (!place || signIn === undefined || !recoveredAs.has(signIn)) return key;
+  while (recoveredAs.has(signIn)) signIn = recoveredAs.get(signIn) as string;
+  return draftKey(place.account, place.roomId, place.threadRootId, signIn);
 };
 
 onSignInRecovered(({ account, signIn, previous }) => {
-  const accountPrefix = accountDraftPrefix(account);
-  const targetKey = (old: string): string | undefined => {
-    if (!old.startsWith(accountPrefix)) return undefined;
-    const owner = signInOfDraft(old);
-    if (!owner || !previous.includes(owner)) return undefined;
-    const [room, thread] = JSON.parse(old.slice(accountPrefix.length)) as [string, string | null];
-    return draftKey(account, room, thread ?? undefined, signIn);
-  };
-  storedDrafts().forEach((storageKey) => {
-    const prefix = prefixOf(storageKey) ?? '';
-    const next = targetKey(storageKey.slice(prefix.length));
-    if (!next) return;
-    try {
-      const value = window.localStorage.getItem(storageKey);
-      if (value !== null && window.localStorage.getItem(prefix + next) === null) {
-        window.localStorage.setItem(prefix + next, value);
-      }
-      if (value !== null) window.localStorage.removeItem(storageKey);
-    } catch {
-      // The in-memory upload draft can still be transferred.
-    }
+  previous.forEach((before) => {
+    if (before !== signIn) recoveredAs.set(before, signIn);
   });
-  const store = getDefaultStore();
-  Array.from(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
-    const next = targetKey(key);
-    if (!next) return;
-    const items = store.get(roomIdToUploadItemsAtomFamily(key));
-    const target = roomIdToUploadItemsAtomFamily(next);
-    if (items.length && !store.get(target).length) store.set(target, { type: 'PUT', item: items });
-  });
-  Array.from(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
-    const next = targetKey(key);
-    if (!next) return;
-    const files = store.get(roomIdToHandedFilesAtomFamily(key));
-    if (!files.length) return;
-    const target = roomIdToHandedFilesAtomFamily(next);
-    store.set(target, [...store.get(target), ...files]);
-    store.set(roomIdToHandedFilesAtomFamily(key), []);
+  const places = Array.from(knownKeys(), (key) => ({ key, place: draftPlaceOf(key) }));
+  // The last of the sign-ins before it comes first, and so has its drafts taken.
+  previous.forEach((before) => {
+    places.forEach(({ key, place }) => {
+      if (place?.account !== account || place.signIn !== before) return;
+      moveDrafts(key, draftKey(account, place.roomId, place.threadRootId, signIn));
+    });
   });
 });
 
-// In every view: a sign-in that ended takes what it was writing along.
-onSignInsChanged(({ ended }) =>
-  ended.forEach(({ signIn }) => {
-    forgetDrafts(signIn);
-    storedDrafts().forEach((key) => {
-      const prefix = prefixOf(key) ?? '';
-      if (signInOfDraft(key.slice(prefix.length)) !== signIn) return;
-      try {
-        window.localStorage.removeItem(key);
-      } catch {
-        // An unavailable storage area cannot be cleared here.
-      }
-    });
-  })
-);
+onSignInsChanged(({ ended }) => ended.forEach(({ signIn }) => forgetDrafts(signIn)));

@@ -14,6 +14,7 @@ import { PackMedia } from '../PackMedia';
 import { pieceWords } from './pieces';
 import type { CommandElement, EmoticonElement, PieceElement, MentionElement } from './slate';
 import { findBeginCommand } from './utils';
+import { usePictureHeld } from '../../state/hooks/picturesHeld';
 
 /** Whether a press on a mention or an emoji gives the box the focus. */
 export const PressFocusContext = createContext(true);
@@ -111,19 +112,19 @@ function Mention({ attributes, element, children }: PieceProps<MentionElement>) 
 }
 
 function Emoticon({ attributes, element, children }: PieceProps<EmoticonElement>) {
+  const held = usePictureHeld(element.key);
   const look = css.Emoticon({ focus: useMarked() });
   // It is itself what cannot be edited, and nothing around it is: Chromium's
   // word keys would otherwise go to the start of the line.
   const emoji = (
     <span ref={useCaretBehind(element)} className={look} contentEditable={false}>
-      {element.key?.startsWith('mxc://') ? (
+      {element.key?.startsWith('mxc://') && !held ? (
         <PackMedia
           className={css.EmoticonImg}
           mxc={element.key}
           size={64}
           alt={element.shortcode}
           draggable={false}
-          asked
         />
       ) : (
         pieceWords(element)

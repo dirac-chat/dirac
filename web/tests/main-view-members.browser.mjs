@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { mediaServer, mxc, picture } from './support/mediaFiles.mjs';
+import { fingerOn, inChromium, touchesIn } from './support/touch.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -632,6 +633,373 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('a change of presence moves nobody one points at', { at }, async (view) => {
+    const there = { [ROBIN]: 'online', [ADA]: 'online', [CLEO]: 'online', [DOV]: 'offline' };
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    await away(view);
+    await view.world('setPresence', { ...there, [BRAM]: 'online' });
+    const offline = ['Offline — 1', 'Dov Ashby'];
+    const all = ['5 Members', 'Joined', 'A to Z', ...STAFF];
+    const before = [...all, 'Member — 2', 'Bram Tenfold', 'Cleo Marsh', ...offline];
+    await reads(view, before);
+    await view.pointAt(row(view, 'Cleo Marsh'));
+    await view.world('setPresence', { ...there, [BRAM]: 'offline' });
+    // It shows at once on the row, which stays.
+    await eventually(() => row(view, 'Bram Tenfold').getAttribute('aria-description'), 'Offline');
+    await view.page.waitForTimeout(1300);
+    assert.deepEqual(await view.beside(), before, 'under the pointer');
+    await away(view);
+    const after = ['Member — 1', 'Cleo Marsh', 'Offline — 2', 'Bram Tenfold', 'Dov Ashby'];
+    await reads(view, [...all, ...after], 'once it is let go');
+  });
+
+  check(
+    'without presence nobody is said to be offline, and nothing is asked',
+    { at, settings: { showPresence: false } },
+    async (view) => {
+      await view.world('setPresence', { [ROBIN]: 'online', [DOV]: 'offline' });
+      await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+      await view.page.waitForTimeout(500);
+      await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+      assert.equal(await row(view, 'Dov Ashby').getAttribute('aria-description'), null);
+    }
+  );
+
+  check('nobody is asked about first while the list shows nobody', { at }, async (view) => {
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    const asked = async () => (await view.world('presenceAsked')).sort();
+    const all = [ADA, BRAM, CLEO, DOV, ROBIN];
+    await eventually(asked, all, 'those in view');
+    await view.button('Filter: Joined').click();
+    await view.choose('Banned');
+    await view.page.getByText('No "Banned" Members').waitFor();
+    await eventually(asked, [], 'nobody is in view');
+    await view.button('Filter: Banned').click();
+    await view.choose('Joined');
+    await eventually(asked, all, 'and they are again');
+  });
+
+  check(
+    'a member is found by their ID too, the closest first, in what is shown',
+    { at },
+    async (view) => {
+      const { page } = view;
+      const field = page.getByPlaceholder('Type name...');
+      await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+      await view.world('changeMember', HARBOR, '@quay:example.org', { displayName: 'Ivy' });
+      await view.world('changeMember', HARBOR, '@x-1:example.org', { displayName: 'Ivyleaf' });
+      await view.world('changeMember', HARBOR, '@x-2:example.org', { displayName: 'Arivya' });
+      await view.button('Find a member').click();
+      // The name in their ID, though they go by another.
+      await field.fill('QUAY');
+      await reads(view, ['1 Result', 'Joined', 'A to Z', 'Member — 1', 'Ivy']);
+      // The homeserver counts once an ID is meant.
+      await field.fill('example');
+      await eventually(async () => (await view.beside()).includes('No Results'), true, 'no server');
+      await field.fill('@x-');
+      await reads(view, ['2 Results', 'Joined', 'A to Z', 'Member — 2', 'Arivya', 'Ivyleaf']);
+      // The whole name, then how one begins, then the rest.
+      await field.fill('ivy');
+      const found = ['Member — 3', 'Ivy', 'Ivyleaf', 'Arivya'];
+      await reads(view, ['3 Results', 'Joined', 'A to Z', ...found]);
+      // Among those invited there is none.
+      await view.button('Filter: Joined').click();
+      await view.choose('Invited');
+      await reads(view, ['No Results', 'Invited', 'A to Z']);
+      assert.equal(await field.inputValue(), 'ivy');
+      await field.fill('edda');
+      await reads(view, ['1 Result', 'Invited', 'A to Z', 'Member — 1', 'Edda Finch']);
+    }
+  );
+
+  check('a last name is found as a word, and a name without its spaces', { at }, async (view) => {
+    const field = view.page.getByPlaceholder('Type name...');
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    await view.world('changeMember', HARBOR, '@x-1:example.org', { displayName: 'Marshall' });
+    await view.world('changeMember', HARBOR, '@x-2:example.org', { displayName: 'Ina Cleomarsh' });
+    await view.button('Find a member').click();
+    await field.fill('marsh');
+    const found = ['Member — 3', 'Cleo Marsh', 'Marshall', 'Ina Cleomarsh'];
+    await reads(view, ['3 Results', 'Joined', 'A to Z', ...found]);
+    // Whose name has the words with a space between them comes after the others.
+    await field.fill('cleomarsh');
+    const without = ['Member — 2', 'Ina Cleomarsh', 'Cleo Marsh'];
+    await reads(view, ['2 Results', 'Joined', 'A to Z', ...without]);
+    await field.fill('cleo mar sh');
+    await reads(view, [
+      '2 Results',
+      'Joined',
+      'A to Z',
+      'Member — 2',
+      'Cleo Marsh',
+      'Ina Cleomarsh',
+    ]);
+  });
+
+  check('namesakes are told apart by a screen reader as well', { at }, async (view) => {
+    const sam = { displayName: 'Sam', nameAmbiguous: true };
+    await view.world('changeMember', HARBOR, '@sam-1:example.org', sam);
+    await view.world('changeMember', HARBOR, '@sam-2:example.org', sam);
+    await row(view, 'Sam (@sam-1:example.org)').waitFor();
+    await row(view, 'Sam (@sam-2:example.org)').waitFor();
+    assert.equal(await row(view, 'Sam').count(), 0);
+    assert.equal(await row(view, 'Cleo Marsh').count(), 1, 'a name of its own is enough');
+  });
+
+  check(
+    'a finger on the list holds it until a moment after it was lifted',
+    { at, screen: { hasTouch: true } },
+    async (view) => {
+      const { page } = view;
+      const there = { [ROBIN]: 'online', [ADA]: 'online', [CLEO]: 'online', [DOV]: 'offline' };
+      const top = ['5 Members', 'Joined', 'A to Z', ...STAFF];
+      await reads(view, [...top, ...REST]);
+      await view.world('setPresence', { ...there, [BRAM]: 'online' });
+      const offline = ['Offline — 1', 'Dov Ashby'];
+      const before = [...top, 'Member — 2', 'Bram Tenfold', 'Cleo Marsh', ...offline];
+      await reads(view, before);
+      const touch = await fingerOn(page);
+      const { x, y } = await view.atRest(row(view, 'Cleo Marsh'));
+      await touch('touchStart', [x + 40, y + 20]);
+      await view.world('setPresence', { ...there, [BRAM]: 'offline' });
+      await eventually(() => row(view, 'Bram Tenfold').getAttribute('aria-description'), 'Offline');
+      await page.waitForTimeout(150);
+      assert.deepEqual(await view.beside(), before, 'under the finger');
+      await touch('touchEnd');
+      if (inChromium(page)) {
+        await view.over.getByText(CLEO, { exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+      } else assert.deepEqual(await view.beside(), before, 'just lifted');
+      const after = ['Member — 1', 'Cleo Marsh', 'Offline — 2', 'Bram Tenfold', 'Dov Ashby'];
+      await reads(view, [...top, ...after], 'once it is let go');
+    }
+  );
+
+  check(
+    'a finger whose end the browser never reported holds the list until the next touch',
+    { at, screen: { hasTouch: true } },
+    async (view) => {
+      const { page } = view;
+      const there = { [ROBIN]: 'online', [ADA]: 'online', [CLEO]: 'online', [DOV]: 'offline' };
+      const top = ['5 Members', 'Joined', 'A to Z', ...STAFF];
+      await reads(view, [...top, ...REST]);
+      await view.world('setPresence', { ...there, [BRAM]: 'online' });
+      const offline = ['Offline — 1', 'Dov Ashby'];
+      const before = [...top, 'Member — 2', 'Bram Tenfold', 'Cleo Marsh', ...offline];
+      await reads(view, before);
+      await touchesIn(page);
+      // One finger alone, which comes down on `target`.
+      const comesDown = (target, id) =>
+        target.evaluate((element, finger) => {
+          const { x, y } = element.getBoundingClientRect();
+          const touches = window.touchList([
+            window.makeTouch({ target: element, x: x + 4, y: y + 4, id: finger }),
+          ]);
+          element.dispatchEvent(
+            new TouchEvent('touchstart', {
+              bubbles: true,
+              composed: true,
+              touches,
+              targetTouches: touches,
+              changedTouches: touches,
+            })
+          );
+        }, id);
+      await comesDown(row(view, 'Cleo Marsh'), 1);
+      await view.world('setPresence', { ...there, [BRAM]: 'offline' });
+      await eventually(() => row(view, 'Bram Tenfold').getAttribute('aria-description'), 'Offline');
+      await page.waitForTimeout(1200);
+      assert.deepEqual(await view.beside(), before, 'as if it were still down');
+      await comesDown(page.locator('body'), 2);
+      const after = ['Member — 1', 'Cleo Marsh', 'Offline — 2', 'Bram Tenfold', 'Dov Ashby'];
+      await reads(view, [...top, ...after], 'after the next touch');
+    }
+  );
+
+  check(
+    'a finger need not hit the small button that finds a member exactly',
+    { at, chromium: 'a coarse pointer', screen: { hasTouch: true, isMobile: true } },
+    async (view) => {
+      const find = view.button('Find a member');
+      await view.sees(find);
+      const above = await find.evaluate((one) => {
+        const { left, top, width } = one.getBoundingClientRect();
+        return one.contains(document.elementFromPoint(left + width / 2, top - 7));
+      });
+      assert.ok(above, 'a little above it');
+    }
+  );
+
+  check(
+    'the name field left with Escape leaves the list as it is scrolled',
+    { at: `/home/${ATTIC}` },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      await view.world('crowd', ATTIC, 300);
+      await view.sees(row(view, 'Guest 0003'));
+      const { x, y } = await view.atRest(row(view, 'Guest 0003'));
+      await view.button('Find a member').click();
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.wheel(0, 4000);
+      await view.sees(row(view, 'Guest 0103'));
+      const there = await view.atRest(row(view, 'Guest 0103'));
+      await page.keyboard.press('Escape');
+      const find = view.button('Find a member');
+      await eventually(() => find.evaluate((one) => one === document.activeElement), true, 'focus');
+      const { y: now } = await view.atRest(row(view, 'Guest 0103'));
+      // The count is a little lower than the field was.
+      assert.ok(Math.abs(now - there.y) < 10, `${there.y} to ${now}`);
+    }
+  );
+
+  check('the order lasts, the filter and a search do not', { at }, async (view) => {
+    const { page } = view;
+    await view.button('Sort: A to Z').click();
+    await view.choose('Z to A');
+    await view.button('Filter: Joined').click();
+    await view.choose('Banned');
+    await view.button('Find a member').click();
+    await page.keyboard.type('ash');
+    await view.button('No Results').waitFor();
+    await view.openRoom('Attic');
+    await view.message('Boxes are upstairs').waitFor();
+    await view.button('Find a member').waitFor();
+    await view.button('Filter: Joined').waitFor();
+    await view.button('Sort: Z to A').waitFor();
+    await page.reload();
+    await view.button('Sort: Z to A').waitFor();
+    await view.button('Filter: Joined').waitFor();
+  });
+
+  check('the two menus are worked with keys, and say what is chosen', { at }, async (view) => {
+    const { page, over } = view;
+    const { keyboard } = page;
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    const focused = () => page.evaluate(() => document.activeElement?.textContent);
+    for (const [opener, chosen, second] of [
+      ['Filter: Joined', 'Joined', 'Invited'],
+      ['Sort: A to Z', 'A to Z', 'Z to A'],
+    ]) {
+      const button = view.button(opener);
+      await button.focus();
+      await keyboard.press('Enter');
+      const item = over.getByRole('button', { name: chosen, exact: true });
+      await item.waitFor();
+      assert.equal(await button.getAttribute('aria-expanded'), 'true');
+      assert.deepEqual(
+        await over
+          .locator('[aria-pressed="true"]')
+          .evaluateAll((all) => all.map((one) => one.textContent)),
+        [chosen]
+      );
+      await keyboard.press('ArrowDown');
+      await eventually(focused, chosen);
+      await keyboard.press('ArrowDown');
+      await eventually(focused, second);
+      // Escape leaves it as it was, and the room unread.
+      await keyboard.press('Escape');
+      await item.waitFor({ state: 'detached' });
+      await eventually(() => button.evaluate((one) => one === document.activeElement), true);
+    }
+    await reads(view, ['5 Members', 'Joined', 'A to Z', ...STAFF, ...REST]);
+    assert.deepEqual(await view.asked('room.markRead'), []);
+  });
+
+  check('large numbers are short', { at: `/home/${ATTIC}` }, async (view) => {
+    const { page } = view;
+    await view.message('Boxes are upstairs').waitFor();
+    const { length } = await members(view).locator('[data-user-id]').all();
+    await view.world('crowd', ATTIC, 1200 - length);
+    const count = members(view).getByRole('heading', { name: '1.2K Members', exact: true });
+    await eventually(() => count.getAttribute('title'), '1200 Members', 'beside the room');
+    await page.setViewportSize({ width: 900, height: 800 });
+    await view.button('Members').click();
+    const title = members(view).getByRole('heading', { name: '1.2K Members', exact: true });
+    await eventually(() => title.getAttribute('title'), '1200 Members', 'in full on pointing');
+  });
+
+  check(
+    'over the room a long list is scrolled to its very end',
+    { at: `/home/${ATTIC}`, screen: { viewport: { width: 900, height: 800 } } },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      await view.world('crowd', ATTIC, 60);
+      await view.button('Members').click();
+      const { x, y } = await view.atRest(row(view, 'Guest 0003'));
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.wheel(0, 20_000);
+      await view.sees(row(view, 'Guest 0060'));
+      await view.atRest(row(view, 'Guest 0060'));
+      // All of it, down to its lower edge.
+      const whole = await row(view, 'Guest 0060').evaluate((one) => {
+        const { left, bottom } = one.getBoundingClientRect();
+        return one.contains(document.elementFromPoint(left + 60, bottom - 2));
+      });
+      assert.ok(whole, 'nothing of the last row is cut off');
+    }
+  );
+
+  check('somebody alone in a room is one member', { at }, async (view) => {
+    const { page } = view;
+    const title = members(view).getByRole('heading', { level: 2 });
+    await eventually(() => title.innerText(), '5 Members');
+    await view.world('setMembers', HARBOR, [{ userId: ROBIN, powerLevel: 100 }]);
+    await eventually(() => title.innerText(), '1 Member');
+    await page.setViewportSize({ width: 900, height: 800 });
+    await view.button('Members').click();
+    await eventually(() => title.innerText(), '1 Member');
+    assert.equal(await title.getAttribute('title'), '1 Member');
+  });
+
+  check('a row is marked while its profile is open', { at }, async (view) => {
+    const { page } = view;
+    const marked = () =>
+      members(view)
+        .locator('[data-user-id][aria-pressed="true"]')
+        .evaluateAll((all) => all.map((one) => one.textContent));
+    await row(view, 'Cleo Marsh').click();
+    await eventually(marked, ['Cleo Marsh']);
+    // It stays hers wherever her row goes.
+    await view.world('changeMember', HARBOR, CLEO, { displayName: 'Zoe', powerLevel: 50 });
+    await eventually(marked, ['Zoe']);
+    await page.keyboard.press('Escape');
+    await eventually(marked, []);
+  });
+
+  check(
+    'over the room the name field stands ready, and Escape or another room closes the list',
+    { screen: { viewport: { width: 900, height: 800 } } },
+    async (view) => {
+      const { page } = view;
+      await view.openRoom('Harbor Plans');
+      await view.message(PIER).waitFor();
+      await view.openRoom('Attic');
+      await view.message('Boxes are upstairs').waitFor();
+      const button = view.button('Members');
+      const open = async () => {
+        await button.focus();
+        await page.keyboard.press('Enter');
+        await members(view).getByPlaceholder('Type name...').waitFor();
+      };
+      await open();
+      const { y } = await members(view).getByPlaceholder('Type name...').boundingBox();
+      const filter = await view.button('Filter: Joined').boundingBox();
+      assert.ok(filter.y < y, 'the filter stands above the field');
+      assert.equal(await view.button('Find a member').count(), 0);
+      await page.keyboard.press('Escape');
+      await members(view).waitFor({ state: 'detached' });
+      await eventually(() => button.evaluate((one) => one === document.activeElement), true);
+      assert.deepEqual(await view.asked('room.markRead'), [], 'the room is not read for it');
+
+      await open();
+      await page.goBack();
+      await view.message(PIER).waitFor();
+      await members(view).waitFor({ state: 'detached' });
+    }
+  );
+
   check(
     'on a phone the list and a profile are left with Back',
     { at, phone: true },
@@ -791,6 +1159,28 @@ await mainViewSuite((check) => {
       assert.equal(await height(), before, 'as high as before');
       await view.button('Scroll to Top').click();
       await view.sees(page.getByText('Guest 001', { exact: true }));
+    }
+  );
+
+  check(
+    'a screen reader is told how long the list is, and where in it somebody stands',
+    { at: `/home/${ATTIC}` },
+    async (view) => {
+      const { page } = view;
+      await view.message('Boxes are upstairs').waitFor();
+      const { length } = await members(view).locator('[data-user-id]').all();
+      await view.world('crowd', ATTIC, 300);
+      const place = (name) =>
+        members(view)
+          .getByRole('listitem')
+          .filter({ has: page.getByRole('button', { name, exact: true }) })
+          .evaluate((one) => [one.ariaPosInSet, one.ariaSetSize].map(Number));
+      const all = length + 300;
+      await eventually(() => place('Guest 0003'), [length + 3, all]);
+      const { x, y } = await view.atRest(row(view, 'Guest 0003'));
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.wheel(0, 40_000);
+      await eventually(() => place('Guest 0300'), [all, all]);
     }
   );
 });

@@ -2,7 +2,7 @@
 // The Suites workflow (.github/workflows/suites.yml): what its jobs run, and
 // what became of it.
 //
-//   node scripts/suites.mjs plan <commit>            # SUITES_KIND, SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT
+//   node scripts/suites.mjs plan <commit>            # SUITES_KIND, SUITES_BROWSERS, SUITES_SYSTEM, SUITES_NAMES, SUITES_REPEAT
 //   node scripts/suites.mjs summary <results folder> # SUITES_MATRIX
 //
 // `plan` prints the workflow's outputs, `summary` a report in Markdown, which it
@@ -18,6 +18,8 @@ import { namesIn, secondsOf } from '../web/tests/support/suiteParts.mjs';
 /** `slow` is Chromium with its pages slowed down; only harness suites run in it. */
 const BROWSERS = ['chromium', 'firefox', 'webkit', 'slow'];
 const KINDS = ['harness', 'live'];
+/** On a Mac each browser has one job, and one such job runs at a time. */
+const SYSTEMS = ['linux', 'macos'];
 /** Jobs of one browser, and jobs at once in all runs together. */
 export const JOBS = 12;
 /** The seconds of suites worth a job of its own, which takes a minute to set up. */
@@ -26,11 +28,14 @@ const JOB_SECONDS = 180;
 const MOST_SECONDS = 3000;
 
 /** The jobs that run the asked suites, and the Playwright they need. */
-export function plan({ kind, browsers, names, repeat, runNumber }, read) {
+export function plan({ kind, browsers, system = 'linux', names, repeat, runNumber }, read) {
   if (!KINDS.includes(kind)) throw new Error(`Not a kind of suites: ${kind}`);
+  if (!SYSTEMS.includes(system)) throw new Error(`Not a system here: ${system}`);
+  const mac = system === 'macos';
+  if (mac && kind !== 'harness') throw new Error('On a Mac there are only the harness suites');
   // Commits from before it cannot slow a page down.
-  const canSlow = kind === 'harness' && read('web/tests/support/slowPage.mjs') !== undefined;
-  if (browsers === 'slow' && !canSlow) throw new Error('This kind of suites, or this commit, has no slow browser');
+  const canSlow = kind === 'harness' && !mac && read('web/tests/support/slowPage.mjs') !== undefined;
+  if (browsers === 'slow' && !canSlow) throw new Error('This kind of suites, this commit or this system has no slow browser');
   const asked = browsers === 'all' ? BROWSERS.filter((browser) => browser !== 'slow' || canSlow) : [browsers];
   if (!asked.every((browser) => BROWSERS.includes(browser))) {
     throw new Error(`Not a browser here: ${browsers}`);
@@ -54,10 +59,10 @@ export function plan({ kind, browsers, names, repeat, runNumber }, read) {
   const jobs = asked.flatMap((browser) => {
     const all = suites.length > 0 ? suites : Object.keys(measured.chromium);
     const seconds = Number(repeat) * all.reduce((sum, suite) => sum + secondsOf(suite, browser, measured), 0);
-    if (seconds > JOBS * MOST_SECONDS) {
+    if (seconds > (mac ? 1 : JOBS) * MOST_SECONDS) {
       throw new Error(`${repeat} times is too much for one run in ${browser}: ask for fewer suites or times`);
     }
-    const parts = Math.min(JOBS, Math.ceil(seconds / JOB_SECONDS), Number(repeat) * all.length);
+    const parts = mac ? 1 : Math.min(JOBS, Math.ceil(seconds / JOB_SECONDS), Number(repeat) * all.length);
     return Array.from({ length: parts }, (_, index) => ({ browser, part: index + 1, parts }));
   });
   // Each job waits for a machine of its number; small runs begin at different ones.
@@ -139,12 +144,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         return undefined;
       }
     };
-    const { SUITES_KIND, SUITES_BROWSERS, SUITES_NAMES, SUITES_REPEAT, GITHUB_RUN_NUMBER } = process.env;
+    const { SUITES_KIND, SUITES_BROWSERS, SUITES_SYSTEM, SUITES_NAMES, SUITES_REPEAT, GITHUB_RUN_NUMBER } = process.env;
     try {
       const outputs = plan(
         {
           kind: SUITES_KIND,
           browsers: SUITES_BROWSERS,
+          system: SUITES_SYSTEM,
           names: SUITES_NAMES,
           repeat: SUITES_REPEAT,
           runNumber: GITHUB_RUN_NUMBER ?? 0,

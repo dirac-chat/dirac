@@ -8,7 +8,9 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { unevenButtons } from './support/unevenButtons.mjs';
+import { drawnPicture } from './support/drawnPicture.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { takeCut } from './support/takeCut.mjs';
 
 const origin = process.env.CREATE_ROOM_TEST_URL ?? 'http://127.0.0.1:8098';
 const browser = await openHarnessBrowser(process.env.CREATE_ROOM_TEST_BROWSER ?? 'msedge');
@@ -25,10 +27,7 @@ const MADE = '!made1:harbor.example';
 const ENCRYPTED =
   'Only the people in the room can read them, not the servers. This cannot be turned off later.';
 const NOT_BEFORE = 'People who join without an invitation can’t read earlier messages.';
-const PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DwHwyBNBgAAEnuB/kZfnDCAAAAAElFTkSuQmCC',
-  'base64'
-);
+const PNG = drawnPicture(2, 2, (x) => (x < 0.5 ? [255, 0, 0] : [0, 0, 255]));
 
 /**
  * Opens the start page, or the page of the space with `inSpace`.
@@ -483,6 +482,7 @@ const choosePicture = async (at) => {
   const chooser = at.page.waitForEvent('filechooser');
   await at.box.getByRole('button', { name: /^(Add a|Change the) picture$/ }).click();
   await (await chooser).setFiles({ name: 'owl.png', mimeType: 'image/png', buffer: PNG });
+  await takeCut(at.page);
   await at.box.getByRole('button', { name: 'Remove the picture' }).waitFor();
 };
 

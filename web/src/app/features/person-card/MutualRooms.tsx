@@ -8,6 +8,7 @@ import { useRooms } from '../../hooks/useRooms';
 import { OwnDirection } from '../../styles/Text.css';
 import { inListOrder } from './rules';
 import * as css from './card.css';
+import { chatPerson } from '../../state/rooms';
 
 /** The rooms one shares with a person, as a line that opens into a list. */
 export function MutualRooms({
@@ -75,6 +76,7 @@ export function MutualRooms({
                 <RoomAvatar
                   roomId={room.roomId}
                   src={room.avatarUrl ?? (room.isDirect ? picture : undefined)}
+                  person={chatPerson(room)}
                   alt=""
                   renderFallback={() => (
                     <RoomIcon size="50" joinRule={room.joinRule} roomType={room.roomType} filled />

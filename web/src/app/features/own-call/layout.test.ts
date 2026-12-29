@@ -68,6 +68,9 @@ test('of two, the other fills the stage and one’s own lies in its corner', () 
   const [other, own] = pairOf(374, 640).rects;
   assert.deepEqual(other, { left: 0, top: 0, width: 374, height: 640 });
   assert.ok(own.left + own.width < 374 && own.top + own.height < 640);
+  // Above a keyboard it lies sideways where it has no room upright.
+  const [, low] = pairOf(337, 173, false).rects;
+  assert.ok(low.width > low.height && low.top >= 0 && low.top + low.height <= 173);
 });
 
 test('a stage that has no size yet has no tiles', () => {

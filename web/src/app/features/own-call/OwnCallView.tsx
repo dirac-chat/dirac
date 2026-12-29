@@ -6,6 +6,7 @@ import { Announced } from '../../components/Announced';
 import { SequenceCard } from '../../components/sequence-card';
 import { useCallEmbed, useCallState } from '../../hooks/useCallEmbed';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { isPhoneTouchScreen } from '../../hooks/useScreenSize';
 import type { OwnCall } from '../../plugins/own-call/OwnCall';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { BeforeCall } from '../call/BeforeCall';
@@ -148,7 +149,12 @@ export function OwnCallView({ details, direct }: CallViewProps) {
   const canCall = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
   const running = useCallEmbed();
   return (
-    <Box className={classNames(ContainerColor({ variant: 'Surface' }), css.Call)} grow="Yes">
+    <Box
+      className={classNames(ContainerColor({ variant: 'Surface' }), css.Call, {
+        [css.OnPhone]: isPhoneTouchScreen(),
+      })}
+      grow="Yes"
+    >
       {running?.roomId === roomId ? (
         <Running call={ownCall(running)} />
       ) : (

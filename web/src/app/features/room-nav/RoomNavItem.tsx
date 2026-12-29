@@ -30,6 +30,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
+import { useGoTo } from '../../hooks/useGoTo';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { memberNameWithId, useMembersOf } from '../../hooks/useMembers';
 import { useRoomNotificationOverride } from '../../hooks/useNotificationSettings';
@@ -46,7 +47,7 @@ import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { useSetting } from '../../state/preferences';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { isCallRoom, roomAvatarMxc, chatPerson } from '../../state/rooms';
 import { nameInitials } from '../../utils/common';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { getMouseEventCords } from '../../utils/dom';
@@ -226,6 +227,7 @@ function RoomRow({
   useHandOver(rowRef);
   useWarmRoom(roomId, near && !selected);
   const pressRef = useRef<Press>(undefined);
+  const goTo = useGoTo();
   const people = room.call?.participants ?? [];
 
   const handleContextMenu: MouseEventHandler<HTMLElement> = (evt) => {
@@ -233,7 +235,14 @@ function RoomRow({
     setCords(getMouseEventCords(evt.nativeEvent));
   };
   const handlePress = (evt: MouseEvent) => {
-    if (phone || !pressRef.current) return;
+    if (phone || !pressRef.current) {
+      // The open room, as when one of its threads is left: at once. Until it is
+      // drawn, what is typed goes to the thread. Another room is a link's work.
+      if (!selected || evt.ctrlKey || evt.metaKey || evt.shiftKey || evt.altKey) return;
+      evt.preventDefault();
+      goTo(linkPath, { flushSync: true, ...(phone && roomIsOpen && { replace: true }) });
+      return;
+    }
     // A double click means the one thing it is made on: its first press opens the room.
     if (evt.detail > 1) return;
     evt.preventDefault();
@@ -246,6 +255,7 @@ function RoomRow({
         <RoomAvatar
           roomId={roomId}
           src={roomAvatarMxc(room, direct)}
+          person={chatPerson(room, direct)}
           alt=""
           renderFallback={() => (
             <Text as="span" size="H6">

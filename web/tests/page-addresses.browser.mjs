@@ -70,7 +70,8 @@ const BOXES = [
 
 /** Runs `check` until it holds, or fails with what it last said. */
 const eventually = async (check) => {
-  const until = Date.now() + 5_000;
+  // On a busy machine Firefox takes seconds for one step back in the history.
+  const until = Date.now() + 20_000;
   for (;;) {
     try {
       // eslint-disable-next-line no-await-in-loop

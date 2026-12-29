@@ -5,6 +5,18 @@ export const LiveChipText = style({
   color: color.Critical.Main,
 });
 
+/**
+ * A call's bar and what is said above it, below the whole layout. The layouts have it keep clear of
+ * the window's edges in their place (`WideLayout.css.ts`, `MobileLayout.css.ts`).
+ */
+export const CallFoot = style({
+  display: 'flex',
+  flexDirection: 'column',
+  flexShrink: 0,
+  backgroundColor: color.Background.Container,
+  color: color.Background.OnContainer,
+});
+
 export const CallStatus = style([
   {
     padding: `${toRem(6)} ${config.space.S200}`,

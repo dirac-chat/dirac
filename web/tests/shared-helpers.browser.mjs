@@ -383,6 +383,58 @@ check('a video is given at its first frame, still and silent, to draw', async (p
   });
 });
 
+check(
+  'the still of a video waits until the video draws, and is made at once then',
+  async (page) => {
+    await serve(page, 'video/webm', VIDEOS.red);
+    const seen = await page.evaluate(async (other) => {
+      const { videoStill } = window.sharedHelperTests;
+      const url = URL.createObjectURL(await (await fetch(`${other}/open`)).blob());
+      const { drawImage } = CanvasRenderingContext2D.prototype;
+      let blankUntil = 0;
+      // Nor is a frame reported before it can be drawn.
+      const { requestVideoFrameCallback } = HTMLVideoElement.prototype;
+      HTMLVideoElement.prototype.requestVideoFrameCallback = function report(told) {
+        return Reflect.apply(requestVideoFrameCallback, this, [
+          (/** @type {any[]} */ ...given) =>
+            setTimeout(() => Reflect.apply(told, this, given), blankUntil - performance.now()),
+        ]);
+      };
+      /** @type {any} */ (CanvasRenderingContext2D.prototype).drawImage = function draw(
+        /** @type {any} */ source,
+        /** @type {any[]} */ ...rest
+      ) {
+        // As Android does for a moment: the data is there, and nothing is drawn.
+        if (source instanceof HTMLVideoElement && performance.now() < blankUntil) return;
+        /** @type {any} */ (drawImage).call(this, source, ...rest);
+      };
+      const look = async (/** @type {number} */ blankMs) => {
+        const from = performance.now();
+        blankUntil = from + blankMs;
+        const still = await videoStill(url);
+        const took = performance.now() - from;
+        const context = document.createElement('canvas').getContext('2d');
+        context?.drawImage(await createImageBitmap(still), 0, 0);
+        const [red = 0, green = 255] = context?.getImageData(16, 12, 1, 1).data ?? [];
+        return {
+          red: red > 200 && green < 60,
+          took,
+          left: document.querySelectorAll('video').length,
+        };
+      };
+      return { late: await look(1500), ready: await look(0) };
+    }, OTHER);
+    assert.equal(seen.late.red, true, 'a frame that came late');
+    assert.equal(seen.ready.red, true, 'a frame that was there');
+    assert.ok(seen.late.took >= 1500 && seen.late.took < 3500, `late: ${seen.late.took} ms`);
+    assert.ok(seen.ready.took < 2000, `ready: ${seen.ready.took} ms`);
+    assert.deepEqual([seen.late.left, seen.ready.left], [0, 0], 'videos left in the page');
+    console.log(
+      `stills: late ${Math.round(seen.late.took)} ms, ready ${Math.round(seen.ready.took)} ms`
+    );
+  }
+);
+
 check('a thumbnail has the size and type asked for, JPEG unless told', async (page) => {
   const made = await page.evaluate(async () => {
     const { loadImageElement, getThumbnail } = window.sharedHelperTests.dom;
@@ -1190,6 +1242,19 @@ checkTransparent(
     assert.ok(took < 2000, `took ${took} ms`);
   }
 );
+
+checkTransparent('the still of a transparent video is made without a long wait', async (page) => {
+  const { took, size } = await page.evaluate(async () => {
+    const { videoStill, makeVideo } = window.sharedHelperTests;
+    const url = URL.createObjectURL(await makeVideo('nothing'));
+    const start = performance.now();
+    const still = await videoStill(url);
+    return { took: performance.now() - start, size: still.size };
+  });
+  assert.ok(size > 0, 'a card is not left without its picture');
+  assert.ok(took < 2500, `took ${took} ms`);
+  console.log(`still of a transparent video: ${Math.round(took)} ms`);
+});
 
 check('a video is in the page, unseen, only while its picture is taken', async (page) => {
   const seen = await page.evaluate(async () => {

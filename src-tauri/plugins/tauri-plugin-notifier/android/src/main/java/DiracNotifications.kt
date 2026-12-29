@@ -15,6 +15,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.annotation.SuppressLint
 import android.service.notification.StatusBarNotification
@@ -440,6 +441,20 @@ object DiracNotifications {
     style.messages.addAll(updated)
   }
 
+  /** Gives every message in `style` that has a picture the initial of who said it, drawn anew as in [pictured]. */
+  private fun withoutPictures(context: Context, account: String, style: NotificationCompat.MessagingStyle) {
+    val plain = style.messages.map { before ->
+      val by = before.person?.takeIf { before.extras.getString(EXTRA_PICTURE) != null } ?: return@map before
+      val icon = NotificationArtwork.initial(context, account, by.name?.toString().orEmpty())
+      NotificationCompat.MessagingStyle.Message(before.text, before.timestamp + 1, by.toBuilder().setIcon(icon).build()).also {
+        it.extras.putAll(before.extras)
+        it.extras.remove(EXTRA_PICTURE)
+      }
+    }
+    style.messages.clear()
+    style.messages.addAll(plain)
+  }
+
   /** Tells the sender's picture in `request` from another. */
   private fun mark(request: JSONObject) = request.optString("senderIcon").hashCode().toString()
 
@@ -636,16 +651,23 @@ object DiracNotifications {
   }
 
   /**
-   * Starts the app anew: its launch activity in a new task, and this process
-   * ends, backend included. For a window whose way to the backend stopped
-   * answering (the webview's looper let go of it, which only a new process
-   * mends); the user asked for it.
+   * Starts the app anew: this process ends, backend included, and the app's
+   * `Restart` (scripts/prepare-android-backend.mjs), in a process of its own,
+   * starts the launch activity in a new task once this one is gone. For a
+   * window whose way to the backend stopped answering (the webview's looper
+   * let go of it, which only a new process mends); the user asked for it.
    */
   @JvmStatic
   fun restartApp(context: Context) {
     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
     val component = launch.component ?: return
-    context.startActivity(Intent.makeRestartActivityTask(component))
+    context.startActivity(
+      Intent()
+        .setClassName(context, "chat.dirac.backend.Restart")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        .putExtra("chat.dirac.restart.NEXT", Intent.makeRestartActivityTask(component))
+        .putExtra("chat.dirac.restart.PID", Process.myPid())
+    )
     Runtime.getRuntime().exit(0)
   }
 
@@ -781,6 +803,9 @@ object DiracNotifications {
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
     val senderPicture = NotificationArtwork.picture(request.optString("senderIcon"))
+    // Where the user wants no pictures, those of messages shown before go too.
+    val pictures = request.optBoolean("pictures", true)
+    if (!pictures) withoutPictures(context, account, style)
     // Until the picture comes, what the sender's messages show already.
     val earlier = style.messages.lastOrNull { it.person?.key == request.optString("sender") }
     val senderIcon = senderPicture
@@ -836,7 +861,7 @@ object DiracNotifications {
         else conversation(context, account, room, title, conversationIcon, sender.takeIf { direct }),
       )
       .setLargeIcon(
-        if (older) previous?.notification?.getLargeIcon() else conversationIcon.toIcon(context),
+        if (older && pictures) previous?.notification?.getLargeIcon() else conversationIcon.toIcon(context),
       )
       .setContentTitle(title)
       .setContentText(text)

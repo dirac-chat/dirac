@@ -10,8 +10,10 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useSetting } from '../../state/preferences';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
-import { useClosedLobbyCategoriesAtom } from '../../state/hooks/closedLobbyCategories';
-import { makeLobbyCategoryId } from '../../state/closedLobbyCategories';
+import {
+  makeLobbyCategoryId,
+  useClosedLobbyCategoriesAtom,
+} from '../../state/closedLobbyCategories';
 import { useOpenCreateBox } from '../../state/createBox';
 import { Page, PageHeader } from '../../components/page';
 import { PanelErrorBoundary } from '../../components/error-boundary';

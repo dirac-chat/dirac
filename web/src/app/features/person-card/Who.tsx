@@ -62,6 +62,7 @@ export function Who({
   verified,
   nameId,
   sameName,
+  onShow,
 }: {
   userId: string;
   name: string;
@@ -72,6 +73,8 @@ export function Who({
   nameId: string;
   /** Who else here has the name. */
   sameName?: ReactNode;
+  /** Loads the picture, where it is held back. */
+  onShow?: () => void;
 }) {
   const [viewed, setViewed] = useState(false);
   const color = useNameColor(undefined, picture);
@@ -92,8 +95,8 @@ export function Who({
           <button
             type="button"
             className={css.Picture}
-            aria-label={`Picture of ${name}, larger`}
-            onClick={() => setViewed(true)}
+            aria-label={onShow ? 'Show pictures' : `Picture of ${name}, larger`}
+            onClick={onShow ?? (() => setViewed(true))}
           >
             {face}
           </button>

@@ -4,12 +4,28 @@
 // few places that have neither are found by their test ID, here only.
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { webkit } from 'playwright-core';
 import { listen } from './controls.mjs';
-import { isChromium, openHarnessBrowser } from './harnessBrowser.mjs';
+import { isChromium, openHarnessBrowser, openProfile } from './harnessBrowser.mjs';
 import { sound } from './mediaFiles.mjs';
 
 /** When the world of the main view takes place: a Wednesday afternoon. */
 export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
+
+const ON_MAC = process.platform === 'darwin';
+/** Whether the suite runs in WebKit on a Mac, where a button is used as in Safari. */
+export const LIKE_SAFARI = ON_MAC && process.env.MAIN_VIEW_TEST_BROWSER === 'webkit';
+/**
+ * The key that goes on to the next control, whatever it is. Safari stops with
+ * Tab alone only in text fields, unless the system's keyboard navigation is on;
+ * with Option it stops at buttons too.
+ */
+export const TAB = LIKE_SAFARI ? 'Alt+Tab' : 'Tab';
+/** The key to the end of a line. On a Mac, End scrolls and leaves the caret where it is. */
+export const LINE_END = ON_MAC ? 'Meta+ArrowRight' : 'End';
 
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
 const PHONE = {
@@ -47,6 +63,38 @@ const keepCopies = () => {
   };
 };
 
+/**
+ * The largest gap from top to bottom, in pixels, in which the outermost dialog
+ * frame around `locator` shows no words, field, picture or button.
+ */
+export const largestGap = (locator) =>
+  locator.evaluate((element) => {
+    let frame = element;
+    for (let near = element; near; near = near.parentElement)
+      if (near.matches('[data-dialog-frame], [data-mobile-fullscreen]')) frame = near;
+    const { top, bottom } = frame.getBoundingClientRect();
+    const boxes = [...frame.querySelectorAll('button, input, textarea, svg, img')].map((one) =>
+      one.getBoundingClientRect()
+    );
+    const words = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+    while (words.nextNode()) {
+      if (!words.currentNode.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(words.currentNode);
+      boxes.push(...range.getClientRects());
+    }
+    const shown = boxes
+      // The title for screen readers is one pixel high.
+      .filter((one) => one.height > 2 && one.bottom > top && one.top < bottom)
+      .sort((one, other) => one.top - other.top);
+    let [end, gap] = [top, 0];
+    shown.forEach((one) => {
+      gap = Math.max(gap, one.top - end);
+      end = Math.max(end, one.bottom);
+    });
+    return Math.round(Math.max(gap, bottom - end));
+  });
+
 /** Waits until `read` gives a value that `expected` deep-equals. */
 export const eventually = async (read, expected, what = 'in the end') => {
   const until = Date.now() + 15_000;
@@ -74,6 +122,8 @@ class MainView {
     this.pictures = {};
     /** Those the app asked it for, each with how large. */
     this.fetched = [];
+    /** The browser ends and starts again, with what the last page wrote for the next. */
+    this.startAgain = async (_carry) => /** @type {MainView} */ (this);
     page.on('pageerror', (error) => this.errors.push(error.message));
     /** The open room's messages, and what stands between them. */
     this.timeline = page.getByTestId('timeline');
@@ -431,6 +481,44 @@ const playsSound = async (browser) => {
   return plays;
 };
 
+/** The page of the Mac app, which hears of nothing when the app quits. */
+export const inMacApp = ({ context }) =>
+  context.addInitScript(() => {
+    Object.assign(window, { __TAURI__: {} });
+    Object.defineProperty(navigator, 'userAgent', {
+      value:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+    });
+    window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
+  });
+
+/**
+ * Lets the page put off what React draws only when there is time, as one does
+ * that is busy with what is typed: `window.busy(true)` until `busy(false)`.
+ */
+export const keepsBusy = ({ context }) =>
+  context.addInitScript(() => {
+    const Real = window.MessageChannel;
+    const later = [];
+    let busy = false;
+    window.busy = (now) => {
+      busy = now;
+      if (!busy) later.splice(0).forEach((post) => post());
+    };
+    // React asks for its next turn through one of these.
+    window.MessageChannel = class extends Real {
+      constructor() {
+        super();
+        const { port2 } = this;
+        const post = port2.postMessage.bind(port2);
+        port2.postMessage = (...args) => {
+          if (busy) later.push(() => post(...args));
+          else post(...args);
+        };
+      }
+    };
+  });
+
 /**
  * Runs a suite's checks one after another, each in a new app, and closes the
  * browser. The suite fails if one of them does, after the others ran too.
@@ -444,7 +532,8 @@ export async function mainViewSuite(define) {
   const base = process.env.MAIN_VIEW_TEST_URL ?? 'http://127.0.0.1:8099';
   const only = process.env.MAIN_VIEW_ONLY;
   const screenshot = process.env.MAIN_VIEW_SCREENSHOT;
-  const browser = await openHarnessBrowser(process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge');
+  const browserName = process.env.MAIN_VIEW_TEST_BROWSER ?? 'msedge';
+  const browser = await openHarnessBrowser(browserName);
   const checks = [];
   define((name, options, run) => checks.push({ name, options, run }));
   const failed = [];
@@ -474,60 +563,91 @@ export async function mainViewSuite(define) {
         pictures = {},
         query = '',
         world = [],
+        // The browser is to keep files over a reload. WebKit does only with a
+        // profile on disk: one of Playwright's contexts is a private session.
+        // `'over a new start'`: in every browser, for `view.startAgain`.
+        files = false,
       } = options;
-      const context = await browser.newContext({
+      const opening = {
         ...(phone ? PHONE : DESKTOP),
         // Firefox has no such mode, only the size and the touches.
         ...(phone && browser.browserType().name() === 'firefox' ? { isMobile: undefined } : {}),
         locale: 'en-US',
         timezoneId: 'UTC',
         ...screen,
-      });
-      context.setDefaultTimeout(20_000);
-      context.setDefaultNavigationTimeout(40_000);
-      await context.addInitScript(startClock, now);
-      await context.addInitScript(keepCopies);
-      await context.addInitScript((world) => {
-        window.worldStart = world;
-      }, start);
-      await context.addInitScript((stored) => {
-        // A blank page between two apps stores nothing.
-        if (window.location.origin === 'null') return;
-        // A player in a frame of its own has no storage.
-        if (window !== window.top) return;
-        // Only a new app gets them: a reload finds what the last one stored.
-        if (localStorage.getItem('settings') === null) {
-          localStorage.setItem('settings', JSON.stringify(stored));
+      };
+      const profile = files === 'over a new start' && (await mkdtemp(join(tmpdir(), 'main-view-')));
+      const engine = browser.browserType();
+      const open = () => {
+        if (profile) return openProfile(browser, profile, opening, browserName);
+        return files && engine.name() === 'webkit'
+          ? webkit.launchPersistentContext('', opening)
+          : browser.newContext(opening);
+      };
+      /** A window of the app, not yet at its address. */
+      const newView = async () => {
+        const context = await open();
+        context.setDefaultTimeout(20_000);
+        context.setDefaultNavigationTimeout(40_000);
+        await context.addInitScript(startClock, now);
+        await context.addInitScript(keepCopies);
+        await context.addInitScript((world) => {
+          window.worldStart = world;
+        }, start);
+        await context.addInitScript((stored) => {
+          // A blank page between two apps stores nothing.
+          if (window.location.origin === 'null') return;
+          // A player in a frame of its own has no storage.
+          if (window !== window.top) return;
+          // Only a new app gets them: a reload finds what the last one stored.
+          if (localStorage.getItem('settings') === null) {
+            localStorage.setItem('settings', JSON.stringify(stored));
+          }
+        }, settings);
+        await context.addInitScript((changes) => {
+          window.worldAtStart = changes;
+        }, world);
+        const page = await context.newPage();
+        const view = new MainView(context, page);
+        // A suite with a server of its own for media asks that.
+        if (!start.homeserver) {
+          await context.route('**/_matrix/client/v1/media/**', (route) => {
+            const { pathname, search } = new URL(route.request().url());
+            const id = pathname.split('/').at(-1);
+            view.fetched.push(id + search);
+            const body = view.pictures[id];
+            return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
+          });
         }
-      }, settings);
-      await context.addInitScript((changes) => {
-        window.worldAtStart = changes;
-      }, world);
-      const page = await context.newPage();
-      const view = new MainView(context, page);
-      // A suite with a server of its own for media asks that.
-      if (!start.homeserver) {
-        await context.route('**/_matrix/client/v1/media/**', (route) => {
-          const { pathname, search } = new URL(route.request().url());
-          const id = pathname.split('/').at(-1);
-          view.fetched.push(id + search);
-          const body = view.pictures[id];
-          return body ? route.fulfill({ body }) : route.fulfill({ status: 404, body: '{}' });
-        });
-      }
-      view.pictures = { ...pictures };
+        view.pictures = { ...pictures };
+        return view;
+      };
+      const address = `${base}/tests/${file}.html${query}#${at}`;
+      let view = await newView();
+      view.startAgain = async (carry) => {
+        await view.context.close();
+        view = await newView();
+        await view.page.addInitScript((text) => {
+          if (sessionStorage.getItem('test:started')) return;
+          sessionStorage.setItem('test:started', '1');
+          sessionStorage.setItem('dirac.updateCarry', text);
+        }, carry);
+        await view.page.goto(address);
+        return view;
+      };
       const started = Date.now();
       try {
         await options.before?.(view);
-        await page.goto(`${base}/tests/${file}.html${query}#${at}`);
+        await view.page.goto(address);
         await run(view);
         await view.finish();
       } catch (error) {
         failed.push(name);
         console.error(`FAIL ${name}`, error);
-        if (screenshot) await page.screenshot({ path: screenshot });
+        if (screenshot) await view.page.screenshot({ path: screenshot });
       }
-      await context.close();
+      await view.context.close();
+      if (profile) await rm(profile, { recursive: true, force: true });
       if (failed.at(-1) !== name) console.log(`PASS ${name} (${Date.now() - started} ms)`);
     }
   } finally {

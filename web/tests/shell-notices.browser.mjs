@@ -172,6 +172,17 @@ await mainViewSuite((define) => {
     assert.equal((await heard(page)).length, 2);
   });
 
+  check('one that is read together with an older one goes', {}, async (view) => {
+    const { page } = view;
+    await away(view);
+    await shell(page, 'tell', RAIN);
+    await eventually(async () => (await noticed(page)).length, 1);
+    await shell(page, 'tell', { ...RAIN, eventId: '$sun', text: 'And sun tomorrow' });
+    await eventually(() => noticed(page), ['Garden Club: Ada Quill: And sun tomorrow']);
+    await shell(page, 'goneTogether', GARDEN, ['$sun', RAIN.eventId]);
+    await eventually(() => noticed(page), []);
+  });
+
   check('nothing is told twice, not even after a reload', {}, async (view) => {
     const { page } = view;
     await away(view);
@@ -234,6 +245,12 @@ await mainViewSuite((define) => {
     await page.goBack();
     await view.sees(view.message('Boxes are upstairs'));
     await view.sees(view.row('Garden Club'));
+    // The history keeps both, whatever a page did to its address meanwhile.
+    await page.goForward();
+    await eventually(() => view.title.innerText(), 'Mill Lane');
+    await view.seesNot(view.link('Attic'));
+    await page.goBack();
+    await view.sees(view.message('Boxes are upstairs'));
   });
 
   check('the notification of an account that is gone goes too', { world: [wren] }, async (view) => {

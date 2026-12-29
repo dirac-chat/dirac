@@ -24,6 +24,7 @@ import {
 } from '../../../components/drawer/focusTrap';
 import { PopOut } from '../../../components/popout';
 import { useAlive } from '../../../hooks/useAlive';
+import { useFrameAsOpened } from '../../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting, useTimeZone } from '../../../state/preferences';
 import { DIALOG_START } from '../../../utils/dialogFocus';
@@ -237,7 +238,7 @@ function JumpToTimeForm({
 export function JumpToTime(props: JumpToTimeProps) {
   const { onCancel } = props;
   const titleId = useId();
-  const sheet = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const sheet = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet());
   const form = <JumpToTimeForm {...props} titleId={titleId} />;
   return (
     <DrawerOrModal

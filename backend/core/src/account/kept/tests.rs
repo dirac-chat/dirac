@@ -222,6 +222,14 @@ impl Lab {
             .unwrap_or_else(|| self.room().is_marked_unread())
     }
 
+    /// The same as a list of rooms has it, also before the room is counted or
+    /// its record is in.
+    async fn listed_marked(&self) -> bool {
+        let (book, rules) = (&self.active.book, self.active.rules());
+        let counting = book.shown(&self.room(), &rules).await;
+        ledger::as_unread(&rules, &self.room(), &counting).marked_unread
+    }
+
     /// Does something that waits for the homeserver, until it failed once.
     async fn starts<F>(&self, act: impl FnOnce(Arc<Active>) -> F)
     where
@@ -443,6 +451,118 @@ async fn a_mark_set_by_hand_wins_over_an_older_kept_read() {
     assert!(lab.server.taken("/read_markers").is_empty());
     assert!(lab.marked());
     lab.ends().await;
+}
+
+/// A room marked unread, and read before a sync brought that mark back, while
+/// the homeserver does not take the read until the app is closed: the next
+/// start shows the room read, also as the mark comes, and has it cleared. Not
+/// where another device cleared it meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_that_had_not_come_back_is_cleared_at_the_next_start() {
+    let marked = |unread: bool| {
+        let data = json!([{ "type": "m.marked_unread", "content": { "unread": unread } }]);
+        json!({
+            "rooms": {},
+            "extensions": { "account_data": { "global": [], "rooms": { ROOM: data } } },
+        })
+    };
+    // What the first sync brings of it, and how often it is to be cleared.
+    for (news, clears) in [(Some(true), 1), (None, 1), (Some(false), 0)] {
+        let lab = Lab::new(false).await;
+        let mark = SetAccountDataParams {
+            room_id: Some(ROOM.to_owned()),
+            event_type: "m.marked_unread".to_owned(),
+            content: json!({ "unread": true }),
+        };
+        lab.active.set_account_data(mark).await.unwrap();
+        assert!(lab.marked());
+        assert!(!lab.room().is_marked_unread(), "it did not come back");
+        lab.away(&["/read_markers", "/m.marked_unread"]);
+        lab.reads().await;
+        eventually("read here", || !lab.marked()).await;
+
+        let lab = lab.restart_with(news.map(marked)).await;
+        let stays_read = async |lab: &Lab| {
+            let mut shown = lab.active.book.changes();
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                assert!(
+                    !lab.listed_marked().await,
+                    "the mark shows again ({news:?})"
+                );
+                let _ = timeout(shown.recv(), Duration::from_millis(20)).await;
+            }
+        };
+        stays_read(&lab).await;
+        lab.server.is_back();
+        lab.nothing_left().await;
+        // The one that set it is the first.
+        let written = lab.server.taken("/m.marked_unread");
+        assert_eq!(written.len(), 1 + clears, "{news:?}");
+        if clears > 0 {
+            assert_eq!(written[1].1, json!({ "unread": false }));
+        }
+        // The mark comes only now: it is older than the read.
+        if news.is_none() {
+            *lab.server.news.lock().unwrap() = Some(marked(true));
+            stays_read(&lab).await;
+        }
+        lab.ends().await;
+    }
+}
+
+/// The user marks the room unread again while the clearing of the mark before
+/// still waits after a start: the new mark shows from then on, also as it
+/// comes back, and is not cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_set_while_a_kept_clearing_waits_shows() {
+    let set = || SetAccountDataParams {
+        room_id: Some(ROOM.to_owned()),
+        event_type: "m.marked_unread".to_owned(),
+        content: json!({ "unread": true }),
+    };
+    // Whether the room's info had the mark before.
+    for known in [true, false] {
+        let lab = Lab::new(known).await;
+        if !known {
+            lab.active.set_account_data(set()).await.unwrap();
+        }
+        assert_eq!(lab.room().is_marked_unread(), known);
+        lab.away(&["/read_markers", "/m.marked_unread"]);
+        lab.reads().await;
+        eventually("read here", || !lab.marked()).await;
+
+        // The clearing waits for the first sync, which does not come yet.
+        lab.server.out_of_reach.store(true, Ordering::SeqCst);
+        let lab = lab.restart().await;
+        assert!(!lab.listed_marked().await);
+        lab.server.is_back();
+        lab.active.set_account_data(set()).await.unwrap();
+        let stays_marked = async |lab: &Lab| {
+            let mut shown = lab.active.book.changes();
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                assert!(lab.listed_marked().await, "the mark is gone ({known})");
+                let _ = timeout(shown.recv(), Duration::from_millis(20)).await;
+            }
+        };
+        stays_marked(&lab).await;
+
+        let data = json!([{ "type": "m.marked_unread", "content": { "unread": true } }]);
+        *lab.server.news.lock().unwrap() = Some(json!({
+            "rooms": {},
+            "extensions": { "account_data": { "global": [], "rooms": { ROOM: data } } },
+        }));
+        lab.server.out_of_reach.store(false, Ordering::SeqCst);
+        lab.nothing_left().await;
+        stays_marked(&lab).await;
+        let written = lab.server.taken("/m.marked_unread");
+        assert!(
+            written.iter().all(|(_, body)| body["unread"] == true),
+            "{written:?}"
+        );
+        lab.ends().await;
+    }
 }
 
 /// Another device read further while the app was closed: the kept read is

@@ -74,7 +74,6 @@ export function MessageViewerRenderer() {
           emojis={viewer.emojis}
           sticker={viewer.sticker}
           adds={viewer.sticker}
-          roomId={viewer.roomId}
           requestClose={close}
         />
       </DrawerOrModal>

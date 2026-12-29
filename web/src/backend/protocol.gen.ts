@@ -3786,6 +3786,14 @@ listed: number,
  */
 provisional: boolean,
 /**
+ * The room is not counted yet: for a moment at a start, until its record
+ * from the last run is read or, where the first sync came before that or
+ * there is none, until this run counts it. The rest of this is empty
+ * then, or a guess, and no answer: a page that shows a count of the room
+ * already goes on with it.
+ */
+uncounted?: boolean,
+/**
  * The highest `seq` of the room's notifications (`Notification::seq`)
  * that this state takes in: read here, every one of them is read.
  */

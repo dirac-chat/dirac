@@ -28,7 +28,6 @@ test('isolates text, replies, files, and incoming shares across accounts and vie
     id: 'draft-file',
     file,
     originalFile: file,
-    encInfo: undefined,
     metadata: { markedAsSpoiler: false },
     animatedThumbnail: { status: 'idle' },
   };
@@ -65,7 +64,6 @@ test('a canceled message goes back only to a draft with nothing in it', () => {
     id: 'draft-file',
     file,
     originalFile: file,
-    encInfo: undefined,
     metadata: { markedAsSpoiler: false },
     animatedThumbnail: { status: 'idle' },
   };

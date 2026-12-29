@@ -143,6 +143,14 @@ pub(super) async fn shared_room(
     })
     .await;
     ui.unsubscribe(rooms);
+    // The writer can send there only once their own sync has the room.
+    let rooms = there.subscribe::<p::Rooms>(Some(writer), Empty {}).await;
+    there
+        .wait(rooms, "the writer's own room", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    there.unsubscribe(rooms);
     room_id
 }
 

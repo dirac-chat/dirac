@@ -17,7 +17,11 @@ import * as css from './card.css';
 /** For how long after a press the card's height is taken to change because of it. */
 const ACT_MS = 400;
 
-const windowSize = () => ({ width: window.innerWidth, height: window.innerHeight });
+/** Not `innerWidth`: on a tablet that turns it is another one for a moment. */
+const windowSize = () => {
+  const { clientWidth: width, clientHeight: height } = document.documentElement;
+  return { width, height };
+};
 
 /** Keeps the card beside what was pressed, and all of it in the window. */
 const usePlace = (opened: OpenPersonCard, frame: RefObject<HTMLDivElement | null>) => {

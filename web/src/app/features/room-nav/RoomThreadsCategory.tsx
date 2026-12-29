@@ -5,7 +5,7 @@ import { MoreThreads, useMoreRoomThreads, useRoomThreads } from '../../hooks/use
 import { RoomNavCategoryButton } from './RoomNavCategoryButton';
 import { ThreadNavItem } from './ThreadNavItem';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { useMembersOf } from '../../hooks/useMembers';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
 
 type RoomThreadsCategoryProps = {
   roomId: string | undefined;
@@ -134,6 +134,7 @@ function RoomThreads({
           selected={selectedThreadId === item.threadRootId}
           unread={item.unread}
           latestSenderId={latestSenderId}
+          latestSenderName={latestSenderId && memberName(memberOf(latestSenderId), latestSenderId)}
           latestSenderAvatarSrc={latestSenderAvatarSrc}
           onClick={() => onThreadClick(item.threadRootId)}
         />

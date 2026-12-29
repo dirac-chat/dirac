@@ -9,6 +9,7 @@ import React, {
 import { useSetAtom } from 'jotai';
 import { sessionsKeptBy } from '../../host/ways';
 import { TopBanner, TopBannerPlace } from '../../components/TopBanner';
+import { RestartQuestion } from '../../components/RestartQuestion';
 import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import { useAccount, useReplica, useSignIn, useStreamValue } from '../../../backend/hooks';
 import { unreachableText } from './unreachable';
@@ -17,7 +18,7 @@ import { useAppRestart } from '../../state/appRestart';
 import { useServerLost } from '../../state/serverConnection';
 import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../backend/pageStorage';
 import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
-import { carryOverAndRestart } from '../../state/updateCarry';
+import { carryOverAndRestart, type RestartLoses } from '../../state/updateCarry';
 import { isAndroid } from '../../utils/user-agent';
 import {
   droppedHereAtom,
@@ -76,23 +77,40 @@ export function useDownForAWhile(down: boolean, waited = false, hideAfter = 0): 
 /** Also available while startup is waiting for the first accounts snapshot. */
 export function BridgeStatus() {
   const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
+  const [question, setQuestion] = useState<{
+    loses: RestartLoses;
+    answer: (goOn: boolean) => void;
+  }>();
+  const askGoOn = (loses: RestartLoses) =>
+    new Promise<boolean>((resolve) => {
+      setQuestion({
+        loses,
+        answer: (goOn) => {
+          setQuestion(undefined);
+          resolve(goOn);
+        },
+      });
+    });
   return (
-    <TopBannerPlace>
-      {fault ? (
-        <TopBanner
-          variant="Critical"
-          data-testid="bridge-stopped"
-          action={{
-            label: 'Restart',
-            onClick: () => {
-              carryOverAndRestart(isAndroid() || fault === 'nothing');
-            },
-          }}
-        >
-          Dirac is waiting for a reply. Retrying automatically…
-        </TopBanner>
-      ) : null}
-    </TopBannerPlace>
+    <>
+      <TopBannerPlace>
+        {fault ? (
+          <TopBanner
+            variant="Critical"
+            data-testid="bridge-stopped"
+            action={{
+              label: 'Restart',
+              onClick: () => {
+                carryOverAndRestart(isAndroid() || fault === 'nothing', askGoOn);
+              },
+            }}
+          >
+            Dirac is waiting for a reply. Retrying automatically…
+          </TopBanner>
+        ) : null}
+      </TopBannerPlace>
+      {question && <RestartQuestion {...question} />}
+    </>
   );
 }
 

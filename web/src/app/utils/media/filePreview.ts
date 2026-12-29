@@ -5,6 +5,8 @@
 
 import { isHeicMimeType, sniffIsHeicFile } from './codecs/heicCodec';
 import { fitWithin } from './codecs/downscaleRgba';
+import { frameReady, inPage } from '../dom';
+import { isWebKit } from '../user-agent';
 import { startsAfterMetadata } from './videoLoop';
 
 /**
@@ -76,70 +78,89 @@ const crossOriginFor = (url: string): string | null =>
  * A small JPEG of a frame near a video's start, or a rejection when the webview
  * can't give one soon.
  */
-export const videoStill = (url: string, maxSize = PREVIEW_SIZE): Promise<Blob> =>
-  new Promise<Blob>((resolve, reject) => {
-    const video = document.createElement('video');
-    let settled = false;
-    let timer = 0;
-    const finish = (blob?: Blob, error?: Error) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      video.removeAttribute('src');
-      video.load();
-      if (blob) resolve(blob);
-      else reject(error ?? new Error('no still frame'));
-    };
-    timer = window.setTimeout(
-      () => finish(undefined, new Error('the still frame took too long')),
-      STILL_TIMEOUT_MS
-    );
-    video.muted = true;
-    video.playsInline = true;
-    // Where it must, only the metadata (see `startsAfterMetadata`): the seek
-    // below still loads the frame.
-    video.preload = startsAfterMetadata() ? 'metadata' : 'auto';
-    const crossOrigin = crossOriginFor(url);
-    if (crossOrigin) video.crossOrigin = crossOrigin;
-    video.addEventListener('error', () => finish(undefined, new Error('the video did not load')));
-    let asked = false;
-    video.addEventListener('loadedmetadata', () => {
-      asked = true;
-      // A frame a little in: the very first is often black. Android loads no
-      // frame of a video that neither plays nor is moved, whatever `preload`
-      // says, so one whose length is not known is played (muted) for its first.
-      const at = Number.isFinite(video.duration) ? Math.min(0.5, video.duration / 2) : 0;
-      if (at > 0) video.currentTime = at;
-      else video.play().catch(() => undefined);
-    });
-    const draw = () => {
-      if (settled || !asked || video.seeking) return;
-      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
-      const { videoWidth, videoHeight } = video;
-      if (!videoWidth || !videoHeight) {
-        finish(undefined, new Error('the video has no picture'));
-        return;
-      }
-      const { width, height } = fitWithin(videoWidth, videoHeight, maxSize);
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        finish(undefined, new Error('no canvas'));
-        return;
-      }
-      try {
+export const videoStill = (url: string, maxSize = PREVIEW_SIZE): Promise<Blob> => {
+  const video = document.createElement('video');
+  const still = () =>
+    new Promise<Blob>((resolve, reject) => {
+      let settled = false;
+      let timer = 0;
+      const finish = (blob?: Blob, error?: Error) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        video.removeAttribute('src');
+        video.load();
+        if (blob) resolve(blob);
+        else reject(error ?? new Error('no still frame'));
+      };
+      timer = window.setTimeout(
+        () => finish(undefined, new Error('the still frame took too long')),
+        STILL_TIMEOUT_MS
+      );
+      video.muted = true;
+      video.playsInline = true;
+      // Where it must, only the metadata (see `startsAfterMetadata`): the seek
+      // below still loads the frame.
+      video.preload = startsAfterMetadata() ? 'metadata' : 'auto';
+      const crossOrigin = crossOriginFor(url);
+      if (crossOrigin) video.crossOrigin = crossOrigin;
+      video.addEventListener('error', () => finish(undefined, new Error('the video did not load')));
+      let asked = false;
+      let told: () => void = () => undefined;
+      const shown = new Promise<void>((seen) => {
+        told = seen;
+      });
+      video.addEventListener('loadedmetadata', () => {
+        asked = true;
+        // Told of the frame moved to; one shown before that is soon followed by it.
+        if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(told);
+        // A frame a little in: the very first is often black. Android loads no
+        // frame of a video that neither plays nor is moved, whatever `preload`
+        // says, so one whose length is not known is played (muted) for its first.
+        const at = Number.isFinite(video.duration) ? Math.min(0.5, video.duration / 2) : 0;
+        if (at > 0) video.currentTime = at;
+        else video.play().catch(() => undefined);
+      });
+      const draw = () => {
+        if (settled) return;
+        const { videoWidth, videoHeight } = video;
+        const { width, height } = fitWithin(videoWidth, videoHeight, maxSize);
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish(undefined, new Error('no canvas'));
+          return;
+        }
         ctx.drawImage(video, 0, 0, width, height);
         canvas.toBlob(
           (blob) => finish(blob ?? undefined, new Error('the frame could not be kept')),
           'image/jpeg',
           0.85
         );
-      } catch (error) {
-        finish(undefined, error instanceof Error ? error : new Error(String(error)));
-      }
-    };
-    ['loadeddata', 'seeked', 'canplay'].forEach((name) => video.addEventListener(name, draw));
-    video.src = url;
-  });
+      };
+      let begun = false;
+      const begin = () => {
+        if (settled || begun || !asked || video.seeking) return;
+        if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+        if (!video.videoWidth || !video.videoHeight) {
+          finish(undefined, new Error('the video has no picture'));
+          return;
+        }
+        begun = true;
+        // Android says that the data is there up to a tenth of a second before the
+        // video draws it.
+        frameReady(video, shown)
+          .then(draw)
+          .catch((error) =>
+            finish(undefined, error instanceof Error ? error : new Error(String(error)))
+          );
+      };
+      ['loadeddata', 'seeked', 'canplay'].forEach((name) => video.addEventListener(name, begin));
+      video.src = url;
+    });
+  // Only WebKit needs the video in the page to draw it. Unseen there, Android
+  // does not load it.
+  return isWebKit() ? inPage(video, still) : still();
+};

@@ -66,10 +66,19 @@ const isAskedFirst = (entry) =>
 const sendsFrom = (from) => proxy.log.slice(from).filter(isSend);
 const wentOut = (from) => sendsFrom(from).find((entry) => entry.status === 200);
 
-/** The event is on the homeserver once. */
+/**
+ * The event is on the homeserver once. Synapse lists it only some tenths of a
+ * second after it answered the one who sent it, when it is busy; and one sent
+ * twice would be listed by a moment later.
+ */
 const thereOnce = async (body) => {
-  const { chunk } = await me.get(`/rooms/${encodeURIComponent(room)}/messages?dir=b&limit=30`);
-  assert.equal(chunk.filter((event) => event.content?.body === body).length, 1, body);
+  const times = async () => {
+    const { chunk } = await me.get(`/rooms/${encodeURIComponent(room)}/messages?dir=b&limit=30`);
+    return chunk.filter((event) => event.content?.body === body).length;
+  };
+  await eventually(times, { timeout: 5_000, every: 100 });
+  await sleep(1_000);
+  assert.equal(await times(), 1, body);
 };
 
 /**

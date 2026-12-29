@@ -210,6 +210,7 @@ console.log(typeof answer === 'string' ? answer : JSON.stringify(answer));
     writeFileSync(join(dir, file), file);
     writeFileSync(join(dir, 'index.html'), dir === prior ? '<p>Previous</p>' : '<p>Current</p>');
   }
+  writeFileSync(join(dist, '_headers'), '/web-build.json\n  Cache-Control: no-store\n');
   writeFileSync(join(dist, 'web-build.json'), JSON.stringify({
     commit, version: tag.slice(1), protocol: 45, builtAt: buildId,
   }));
@@ -229,8 +230,11 @@ globalThis.fetch = async (url, options) => {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   }
-  assert.equal(url.pathname, '/${oldChunk}');
   assert.equal(options.method, 'HEAD');
+  if (url.pathname === '/static/missing-${buildId}.js') {
+    return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+  assert.equal(url.pathname, '/${oldChunk}');
   assert.equal(readFileSync(join(process.env.FIXTURE_DEPLOYED, url.pathname), 'utf8'), '${oldChunk}');
   return new Response(null, { status: 200 });
 };

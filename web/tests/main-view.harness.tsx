@@ -18,6 +18,7 @@ import {
 import '@fontsource/inter/variable.css';
 import 'folds/dist/style.css';
 import '../src/index.css';
+import { setBridgeFault } from '../src/backend/bridgeHealth';
 import { BackendProvider } from '../src/backend/hooks';
 import { AppBackendProvider } from '../src/app/components/BackendLoader';
 import { AppErrorBoundary } from '../src/app/components/error-boundary';
@@ -26,17 +27,26 @@ import { ClientConfig, ClientConfigProvider } from '../src/app/hooks/useClientCo
 import { useCompositionEndTracking } from '../src/app/hooks/useComposingCheck';
 import { ScreenSizeProvider, useScreenSize } from '../src/app/hooks/useScreenSize';
 import { createRouter } from '../src/app/pages/Router';
+import { BridgeStatus } from '../src/app/pages/client/SyncStatus';
 import { queryClient } from '../src/app/state/queryClient';
+import { carryOverAndReload, restoreCarriedOver } from '../src/app/state/updateCarry';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
 import { openMenusUnderPointer } from '../src/app/utils/menuUnderPointer';
+import { shareText } from './support/composerFixtures';
 import { exposeMockBackend } from './support/mockBackend';
 import { CallControl, CallWorld, callControlOf } from './support/callWorld';
-import { World, WorldControl, controlOf } from './support/world';
+import { ME, World, WorldControl, controlOf } from './support/world';
 
 declare global {
   interface Window {
     world: WorldControl;
+    /** Takes an update, as its button does. */
+    takeUpdate: () => void;
     calls: CallControl;
+    /** Hands a room what another app shared to it: words, and files named so. */
+    share: (roomId: string, text: string, files?: string[]) => void;
+    /** The app's way to its backend stopped answering, or answers again. */
+    bridgeFault: typeof setBridgeFault;
   }
 }
 
@@ -48,11 +58,22 @@ const config: ClientConfig = {
 const world = new World(window.worldStart);
 exposeMockBackend(world.backend);
 window.world = controlOf(world);
+window.bridgeFault = setBridgeFault;
+window.takeUpdate = () => carryOverAndReload();
+// As the app does as it starts, before it mounts.
+restoreCarriedOver();
 // `?calls` gives the homeserver a call server and the world a voice room;
 // `?calls=none` the room alone, and with `?calls=unreachable` nobody can say.
 window.calls = callControlOf(
   new CallWorld(world, new URLSearchParams(window.location.search).get('calls'))
 );
+window.share = (roomId, text, files = []) =>
+  shareText(
+    ME,
+    roomId,
+    text,
+    files.map((name) => new File([`What ${name} says`], name, { type: 'text/plain' }))
+  );
 // What a suite changes before the app starts, on every load of the page.
 window.worldAtStart?.forEach(([method, ...given]) => {
   (window.world[method] as (...all: unknown[]) => unknown)(...given);
@@ -73,6 +94,7 @@ function MainView() {
             <ClientConfigProvider value={config}>
               <QueryClientProvider client={queryClient}>
                 <JotaiProvider store={getDefaultStore()}>
+                  <BridgeStatus />
                   <BelowTopBanner>
                     <AppBackendProvider value={world.backend.app}>
                       <BackendProvider replica={world.backend.replica}>

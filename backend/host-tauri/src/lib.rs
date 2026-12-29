@@ -571,6 +571,20 @@ impl HostState {
         Ok(path)
     }
 
+    /// Names the copies of shared files that still wait to be sent for the
+    /// next start of the app, which deletes all others (`ShareTargetPlugin.kt`).
+    fn keep_shares(&self, shares: &[String]) -> std::io::Result<()> {
+        let Some(list) = self.shares.as_ref().and_then(|dir| dir.parent()) else {
+            return Ok(());
+        };
+        let kept: Vec<_> = shares
+            .iter()
+            .filter(|share| self.share_path(share).is_ok())
+            .map(String::as_str)
+            .collect();
+        std::fs::write(list.join("shares-kept"), kept.join("\n"))
+    }
+
     /// Hands the backend the copy of a shared file, which it deletes once
     /// it has read it.
     fn stage_share(&self, share: &str) -> Result<FileRef, String> {
@@ -744,15 +758,20 @@ fn carry_file<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
 }
 
 /// Restarts the app for a window whose way to the backend stopped
-/// answering, keeping `carry` (the page's drafts and open views) for the
-/// next start. Asked of the app only: on Android the call reaches it while
+/// answering, keeping `carry` (the page's drafts and open views) and the
+/// copies of the files `shares` names for the next start. Asked of the app only: on Android the call reaches it while
 /// nothing reaches the page any more, and the restart goes to Android
 /// directly, not through the looper the page's answers stopped on.
 #[tauri::command]
 async fn restart<R: Runtime>(
     app: tauri::AppHandle<R>,
+    state: State<'_, HostState>,
     carry: Option<String>,
+    shares: Option<Vec<String>>,
 ) -> Result<(), String> {
+    if let Err(error) = state.keep_shares(&shares.unwrap_or_default()) {
+        tracing::warn!(%error, "the shared files could not be kept across the restart");
+    }
     if let (Some(carry), Some(file)) = (carry, carry_file(&app)) {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -2147,6 +2166,27 @@ mod tests {
             state.host.take_file(&staged.id).await.as_deref(),
             Some(&b"a seam of a \0\0\0\0\0"[..])
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_copies_a_restart_keeps_are_named_for_the_next_start() {
+        let (state, dir) = state();
+        let shares = dir.join("shares");
+        std::fs::create_dir_all(&shares).unwrap();
+        std::fs::write(shares.join("4f0c-film"), b"a film").unwrap();
+        std::fs::write(shares.join("4f0c-photo"), b"a photo").unwrap();
+        let named = |ids: &[&str]| {
+            let ids: Vec<_> = ids.iter().map(|id| (*id).to_owned()).collect();
+            state.keep_shares(&ids).unwrap();
+            std::fs::read_to_string(dir.join("shares-kept")).unwrap()
+        };
+        // Only copies the share target made, and only those still there.
+        assert_eq!(
+            named(&["4f0c-film", "../keys", "4f0c-sent", "4f0c-photo"]),
+            "4f0c-film\n4f0c-photo"
+        );
+        assert_eq!(named(&[]), "");
         let _ = std::fs::remove_dir_all(dir);
     }
 

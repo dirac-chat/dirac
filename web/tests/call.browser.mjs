@@ -113,6 +113,21 @@ const signIn = async (account, userId, index) => {
     // Only Chromium's contexts take these; the others allow through prefs.
     permissions: engines[engine] && engine !== 'chromium' ? [] : ['microphone', 'camera'],
   });
+  if (engine === 'firefox') {
+    // Its connections, for `loudnessByStatistics`.
+    await context.addInitScript(() => {
+      const own = /** @type {any} */ (window);
+      const Connection = window.RTCPeerConnection;
+      own.testConnections = [];
+      window.RTCPeerConnection = class extends Connection {
+        /** @param {RTCConfiguration} [given] */
+        constructor(given) {
+          super(given);
+          own.testConnections.push(this);
+        }
+      };
+    });
+  }
   // The app's own config (not Element Call's, beside its index.html): the
   // test homeserver is its only one.
   await context.route(
@@ -209,12 +224,7 @@ const callMedia = (page) =>
     })
     .catch(() => ({ playingVideos: 0, liveAudios: 0 }));
 
-/**
- * How loud the loudest of the other people Element Call plays is, over two
- * seconds: a live track can be silent, and an encrypted one that could not be
- * decrypted is.
- */
-const loudness = (page) =>
+const loudnessByContext = (page) =>
   page
     .frameLocator('iframe[title="Call Embed"]')
     .locator('body')
@@ -252,6 +262,51 @@ const loudness = (page) =>
       return loudest;
     })
     .catch(() => 0);
+
+/** The same by what the connections say of the sound they received. */
+const loudnessByStatistics = (page) =>
+  page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(async () => {
+      const read = async () => {
+        const own = /** @type {any} */ (window);
+        /** @type {RTCPeerConnection[]} */
+        const made = own.testConnections ?? [];
+        const open = made.filter((one) => one.connectionState !== 'closed');
+        const all = await Promise.all(open.map((one) => one.getStats()));
+        return new Map(
+          all.flatMap((stats, i) =>
+            [.../** @type {any} */ (stats).values()]
+              .filter(({ type, kind }) => type === 'inbound-rtp' && kind === 'audio')
+              .map((one) => [`${i} ${one.id}`, one])
+          )
+        );
+      };
+      const before = await read();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 2000);
+      });
+      const after = await read();
+      const levels = [...after]
+        .filter(([id]) => before.has(id))
+        .map(([id, one]) => {
+          const was = before.get(id);
+          const time = one.totalSamplesDuration - was.totalSamplesDuration;
+          return time > 0.5 ? Math.sqrt((one.totalAudioEnergy - was.totalAudioEnergy) / time) : 0;
+        });
+      return Math.max(0, ...levels);
+    })
+    .catch(() => 0);
+
+/**
+ * How loud the loudest of the other people Element Call plays is, over two
+ * seconds: a live track can be silent, and an encrypted one that could not be
+ * decrypted is. Listening to the track itself stands still in a Firefox
+ * without a window.
+ */
+const loudness = (page) =>
+  engine === 'firefox' ? loudnessByStatistics(page) : loudnessByContext(page);
 
 /** Whether each one hears the other. */
 const hearEachOther = (pages) =>

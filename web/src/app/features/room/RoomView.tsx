@@ -1,4 +1,12 @@
-import React, { ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Box, Text, config, toRem } from 'folds';
 import { useLocation } from 'react-router-dom';
 import { Editor, Transforms } from 'slate';
@@ -7,11 +15,16 @@ import { flushSync } from 'react-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { DownloadToasts } from './DownloadToasts';
+import { asksIntoThread, threadRootOf } from './intoThread';
 import { NoticeToasts } from './NoticeToasts';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
 import { MessageViewerProvider } from './message/MessageViewerRenderer';
-import { RoomTimelineHandoff, RoomTimelinePlaceholder } from './RoomTimelineHandoff';
+import {
+  RoomTimelineCrashed,
+  RoomTimelineHandoff,
+  RoomTimelinePlaceholder,
+} from './RoomTimelineHandoff';
 import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
@@ -144,6 +157,7 @@ export function RoomView({
   const canMessage = permissions.event('m.room.message');
   const hasMessageBox = !room.tombstoned && (!details || canMessage);
 
+  const { key: locationKey, pathname: path, state: opening } = useLocation();
   // The timeline shows the newest messages, or the surroundings of an event
   // that the newest messages do not reach back to.
   const { navigateRoom } = useRoomNavigate();
@@ -215,8 +229,11 @@ export function RoomView({
     (targetId?: string, follow?: TimelineLiveHandoff) => {
       // What a thread does not hold is shown in the room.
       if (threadRootId) {
-        if (targetId) navigateRoom(roomId, targetId);
-        else if (eventId) {
+        // The message of the address itself takes its place in the history: Back
+        // would lead here again, and on into the room once more.
+        if (targetId) {
+          navigateRoom(roomId, targetId, targetId === eventId ? { replace: true } : undefined);
+        } else if (eventId) {
           navigateRoom(roomId, undefined, { replace: true, flushSync: true }, threadRootId);
         }
         return;
@@ -244,6 +261,37 @@ export function RoomView({
     },
     [threadRootId, aroundEventId, eventId, openThread, handleJump]
   );
+  // The opening in which the user writes: they stay with their words, as a thread has a box of its own.
+  const writtenForRef = useRef<string>(undefined);
+  // Once for each opening: a thread that starts later leaves the view where it is.
+  const readForRef = useRef<string>(undefined);
+  const handleLinkedRead = useCallback(
+    (item: EventItem) => {
+      if ([readForRef.current, writtenForRef.current].includes(locationKey)) return;
+      readForRef.current = locationKey;
+      const root = threadRootOf(item);
+      if (!root) return;
+      // Before the room is painted, but not while it is still being drawn.
+      queueMicrotask(() => {
+        // Another room was chosen meanwhile, though this one is still on the screen.
+        if (readForRef.current !== locationKey || writtenForRef.current === locationKey) return;
+        if (roomViewRef.current?.inert) return;
+        navigateRoom(roomId, item.eventId ?? undefined, { replace: true }, root);
+      });
+    },
+    [locationKey, navigateRoom, roomId]
+  );
+  const goesIntoThread = !!eventId && !threadRootId && asksIntoThread(opening);
+  // Whoever writes before the message is read stays.
+  useEffect(() => {
+    const element = roomViewRef.current;
+    if (!goesIntoThread || !element) return undefined;
+    const onInput = (evt: Event) => {
+      if (roomInputRef.current?.contains(evt.target as Node)) writtenForRef.current = locationKey;
+    };
+    element.addEventListener('beforeinput', onInput);
+    return () => element.removeEventListener('beforeinput', onInput);
+  }, [goesIntoThread, locationKey]);
   // Back from a thread is the room at the message the thread starts at, in
   // place of the thread in the history, as in v1.9.3.
   const handleCloseThread = useCallback(() => {
@@ -334,6 +382,8 @@ export function RoomView({
           evt.preventDefault();
           if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
           editor.insertText(evt.key);
+          // No `beforeinput` tells of these letters.
+          writtenForRef.current = locationKey;
         }
       }
     };
@@ -343,11 +393,10 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDownFirst, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [editor, markAsRead, roomId, setEditAside, showsChat, visit]);
+  }, [editor, locationKey, markAsRead, roomId, setEditAside, showsChat, visit]);
 
   // While another room is chosen and not drawn yet, this one takes nothing.
   const rooms = useRooms();
-  const { key: locationKey, pathname: path } = useLocation();
   useLayoutEffect(() => {
     const element = roomViewRef.current;
     if (!showsChat || !element || !account) return undefined;
@@ -360,6 +409,7 @@ export function RoomView({
       isNamedBy: (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId,
       type: (text) => {
         if (!roomInputRef.current) return false;
+        writtenForRef.current = locationKey;
         setEditAside();
         Transforms.select(editor, Editor.end(editor, []));
         text.split('\n').forEach((line, index) => {
@@ -414,10 +464,14 @@ export function RoomView({
             />
           )}
           <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-            <RoomTimelineHandoff>
+            <RoomTimelineHandoff stays={!!liveHandoff}>
               {(hold, ready) =>
                 details ? (
-                  <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
+                  <PanelErrorBoundary
+                    label="Timeline"
+                    resetKeys={[roomId, threadRootId]}
+                    fallbackContainer={RoomTimelineCrashed}
+                  >
                     <MessageViewerProvider key={timelineKey} timeline={shownTimeline}>
                       <PerfProfiler id="RoomTimeline">
                         <RoomTimeline
@@ -431,6 +485,7 @@ export function RoomView({
                           visit={visit}
                           eventId={liveHandoff ? undefined : eventId}
                           onJump={handleJump}
+                          onLinkedRead={goesIntoThread ? handleLinkedRead : undefined}
                           liveHandoff={liveHandoff}
                           onOpenThread={openThread}
                           roomInputRef={roomInputRef}

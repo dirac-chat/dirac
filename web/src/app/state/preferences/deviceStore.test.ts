@@ -291,6 +291,40 @@ test('the shapes of still earlier versions', () => {
   });
 });
 
+test('the mode without any pictures is "never" to an earlier version', () => {
+  // How versions up to 2.0.0-alpha.27 read what is stored: a word they do not
+  // know becomes the default, which loads everything.
+  const asBefore = ({ mediaAutoLoad: said }: Record<string, unknown>) => {
+    if (said === false) return 'never';
+    if (said === true) return 'always';
+    return said === 'always' || said === 'unmetered' || said === 'never' ? said : 'always';
+  };
+  const { store, kept } = open({ mediaAutoLoad: 'always', somethingNewer: 1 });
+  store.set('mediaAutoLoad', 'nothing');
+  assert.equal(store.get('mediaAutoLoad'), 'nothing');
+  const strict = kept();
+  assert.equal(asBefore(strict), 'never');
+  // It is still that when it is read again, and after another setting changed.
+  const next = open(strict);
+  assert.equal(next.store.get('mediaAutoLoad'), 'nothing');
+  next.store.set('clock24', true);
+  assert.equal(open(next.kept()).store.get('mediaAutoLoad'), 'nothing');
+
+  // What the user chose in an earlier version counts.
+  (['always', 'unmetered'] as const).forEach((mode) => {
+    assert.equal(open({ ...strict, mediaAutoLoad: mode }).store.get('mediaAutoLoad'), mode);
+  });
+  // The other modes leave nothing of it behind.
+  (['always', 'unmetered', 'never'] as const).forEach((mode) => {
+    const last = open(strict);
+    last.store.set('mediaAutoLoad', mode);
+    assert.deepEqual(last.kept(), { mediaAutoLoad: mode, somethingNewer: 1 });
+  });
+  // Who has "never" keeps exactly that.
+  assert.equal(open({ mediaAutoLoad: 'never' }).store.get('mediaAutoLoad'), 'never');
+  assert.equal(open({ mediaAutoLoad: false }).store.get('mediaAutoLoad'), 'never');
+});
+
 test('a theme under the system that is the same for both is that theme', () => {
   assert.equal(open({ lightThemeId: 'dark-theme' }).store.get('theme'), 'dark');
   assert.equal(open({ darkThemeId: 'light-theme' }).store.get('theme'), 'light');

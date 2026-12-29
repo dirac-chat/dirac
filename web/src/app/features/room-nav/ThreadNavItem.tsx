@@ -11,6 +11,7 @@ type ThreadNavItemProps = {
   selected: boolean;
   unread?: { total: number; highlight: number };
   latestSenderId?: string;
+  latestSenderName?: string;
   latestSenderAvatarSrc?: string;
   onClick: () => void;
 };
@@ -22,6 +23,7 @@ export function ThreadNavItem({
   selected,
   unread,
   latestSenderId,
+  latestSenderName,
   latestSenderAvatarSrc,
   onClick,
 }: ThreadNavItemProps) {
@@ -46,7 +48,7 @@ export function ThreadNavItem({
                 <UserAvatar
                   userId={latestSenderId}
                   src={latestSenderAvatarSrc}
-                  alt={latestSenderId}
+                  alt={latestSenderName ?? latestSenderId}
                   renderFallback={() => <Icon size="100" src={Icons.User} filled />}
                 />
               ) : (

@@ -104,13 +104,14 @@ final class OwnCall {
     }
 
     func start() {
-        // Another app beside this one took the camera.
+        // Another app beside this one took the camera, or the device is too hot for it.
         interruptions = NotificationCenter.default.addObserver(
             forName: AVCaptureSession.wasInterruptedNotification, object: nil, queue: .main
         ) { [weak self] news in
             let why = (news.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int)
                 .flatMap { AVCaptureSession.InterruptionReason(rawValue: $0) }
             guard why == .videoDeviceInUseByAnotherClient || why == .videoDeviceNotAvailableWithMultipleForegroundApps
+                || why == .videoDeviceNotAvailableDueToSystemPressure
             else { return }
             MainActor.assumeIsolated { self?.refused(.camera, .unavailable) }
         }

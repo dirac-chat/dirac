@@ -56,6 +56,22 @@ export const useLasting = (on: boolean, ms: number): boolean => {
   return on && lasts;
 };
 
+/** What an iPad's on-screen keyboard covers of the page (`pageStaysPut.ts`), in px. */
+const keyboardCover = () =>
+  parseFloat(document.documentElement.style.getPropertyValue('--keyboard-cover')) || 0;
+
+/**
+ * Whether the stage is wider than high without the on-screen keyboard; as it was while it only gets
+ * lower or higher: one's own small picture does not turn for that.
+ */
+export const useSideways = (width: number, height: number): boolean => {
+  const [kept, setKept] = useState({ width, sideways: width > height });
+  if (kept.width === width) return kept.sideways;
+  const next = { width, sideways: width > height + keyboardCover() };
+  setKept(next);
+  return next.sideways;
+};
+
 /** How large an element is inside. */
 export const useSize = () => {
   const ref = useRef<HTMLDivElement>(null);

@@ -3,8 +3,13 @@
 // thread and the account they are for, through every way of leaving, and go
 // nowhere else.
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ATTIC,
+  Composer,
   HARBOR,
   TRAIL,
   composerSuite,
@@ -13,6 +18,7 @@ import {
   picture,
   words,
 } from './support/composer.mjs';
+import { inMacApp } from './support/mainView.mjs';
 
 const quote = (view) => view.button('Cancel reply');
 /** The other account of the same person, which is in the same rooms. */
@@ -57,7 +63,69 @@ const senders = async (composer) =>
     params.filename ?? params.content.body,
   ]);
 
+/** The same app in a second tab, in the room that is open. */
+const secondTab = async (view) => {
+  const page = await view.context.newPage();
+  const next = new view.constructor(view.context, page);
+  await page.goto(view.page.url());
+  return new Composer(next);
+};
+
 composerSuite((check) => {
+  check('a room has what another tab left in it', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.open('Trail Notes');
+    const tab = await secondTab(composer.view);
+    await tab.open('Attic');
+    await tab.write('Long thoughts');
+    await tab.open('Trail Notes');
+    await tab.page.close();
+    await composer.page.bringToFront();
+    await composer.open('Attic');
+    await composer.holds('Long thoughts');
+    await composer.write(' of mine');
+    await composer.open('Trail Notes');
+    await composer.page.reload();
+    await composer.open('Attic');
+    await composer.holds('Long thoughts of mine');
+  });
+
+  check('and no more what was sent from there', inHarbor, async (composer, view) => {
+    await composer.open('Harbor Plans');
+    await view.press('High tide is at noon', 'Reply');
+    await quote(view).waitFor();
+    await composer.write('Aye');
+    await composer.open('Attic');
+    const tab = await secondTab(view);
+    await tab.open('Harbor Plans');
+    await tab.holds('Aye');
+    await quote(tab.view).waitFor();
+    await tab.send();
+    await tab.sent([HARBOR, 'Aye']);
+    await composer.page.bringToFront();
+    await composer.open('Harbor Plans');
+    await composer.page.waitForTimeout(200);
+    await composer.holds('');
+    assert.equal(await quote(view).count(), 0);
+  });
+
+  check('words written in two tabs at once are both kept', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.write('In the first');
+    const tab = await secondTab(composer.view);
+    await tab.open('Attic');
+    await tab.holds('');
+    await tab.write('In the second');
+    await tab.open('Trail Notes');
+    await tab.page.close();
+    await composer.page.bringToFront();
+    // It is not put into the box one writes in.
+    await composer.holds('In the first');
+    await composer.open('Trail Notes');
+    await composer.open('Attic');
+    await composer.holds('In the second\nIn the first');
+  });
+
   check('words, reply and files wait in their room', inHarbor, async (composer, view) => {
     await composer.open('Harbor Plans');
     await view.press('High tide is at noon', 'Reply');
@@ -89,6 +157,400 @@ composerSuite((check) => {
     await composer.send();
     await eventually(async () => (await composer.went()).slice(3), [[ATTIC, 'attic.txt']]);
     assert.equal((await composer.file(2)).content.body, 'For the attic');
+  });
+
+  // The app's way to its backend stopped answering, and its user has it restart.
+  const banner = (view) => view.page.getByTestId('bridge-stopped');
+  const filesAndWords = async (composer, view, before = []) => {
+    await composer.write('For the harbor');
+    await composer.paste([words('harbor.txt'), picture('dock.png')]);
+    await composer.has(...before, 'harbor.txt', 'dock.png');
+    await composer.card('dock.png').getByRole('button', { name: 'Spoiler' }).click();
+    await view.page.evaluate(() => {
+      /** @type {any} */ (window).beforeRestart = true;
+      window.bridgeFault('channel');
+    });
+    await banner(view).waitFor();
+  };
+  const restarted = (view) =>
+    view.page.waitForFunction(() => !(/** @type {any} */ (window).beforeRestart) && !!window.world);
+  const kept = async (composer, before = []) => {
+    await composer.holds('For the harbor');
+    await composer.has(...before, 'harbor.txt', 'dock.png');
+    const spoiler = composer.card('dock.png').getByRole('button', { name: 'Spoiler' });
+    assert.equal(await spoiler.getAttribute('aria-pressed'), 'true');
+  };
+
+  check(
+    'words and files are there again after a restart',
+    { ...inHarbor, files: true },
+    async (composer, view) => {
+      await composer.open('Attic');
+      await composer.attach(words('attic.txt'));
+      await composer.has('attic.txt');
+      await composer.open('Harbor Plans');
+      await filesAndWords(composer, view);
+      await banner(view).getByRole('button', { name: 'Restart' }).click();
+      await restarted(view);
+      await kept(composer);
+      await composer.open('Attic');
+      await composer.has('attic.txt');
+      await composer.send();
+      await composer.sent([ATTIC, 'attic.txt']);
+    }
+  );
+
+  /** Has the app restart, and the next page starts only once the browser did, too. */
+  const newBrowser = async (view, meanwhile = async () => undefined) => {
+    await view.page.route('**/tests/main-view.html*', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<title>Between two pages</title>' })
+    );
+    await banner(view).getByRole('button', { name: 'Restart' }).click();
+    await view.page.waitForFunction(() => document.title === 'Between two pages');
+    await meanwhile();
+    return view.startAgain(
+      await view.page.evaluate(() => sessionStorage.getItem('dirac.updateCarry'))
+    );
+  };
+  /** Files on the disk, as a person picks them: of a few bytes and of many. */
+  const onDisk = async (run) => {
+    const folder = await mkdtemp(join(tmpdir(), 'picked-'));
+    const files = Object.entries({
+      'few.txt': Buffer.from('Few bytes'),
+      'many.bin': randomBytes(20_000_000),
+    });
+    try {
+      const paths = files.map(([name]) => join(folder, name));
+      await Promise.all(files.map(([, bytes], index) => writeFile(paths[index], bytes)));
+      await run(
+        paths,
+        Object.fromEntries(
+          files.map(([name, bytes]) => [name, createHash('sha256').update(bytes).digest('hex')])
+        )
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  };
+  const FEW_AND_MANY = ['few.txt', 'many.bin'];
+  const sentWhole = async (composer, view, sums) => {
+    await composer.send();
+    // The picture after them is taken last.
+    await composer.file(FEW_AND_MANY.length);
+    const taken = await view.world('attachmentSums');
+    assert.deepEqual(Object.fromEntries(FEW_AND_MANY.map((name) => [name, taken[name]])), sums);
+  };
+
+  check(
+    'after an update every byte of the files is there',
+    { ...inHarbor, files: true },
+    (composer, view) =>
+      onDisk(async (paths, sums) => {
+        await composer.open('Harbor Plans');
+        await composer.attach(...paths);
+        await composer.has(...FEW_AND_MANY);
+        await composer.attach(picture('dock.png'));
+        await composer.has(...FEW_AND_MANY, 'dock.png');
+        await view.page.evaluate(() => {
+          /** @type {any} */ (window).beforeRestart = true;
+          window.takeUpdate();
+        });
+        await restarted(view);
+        await composer.has(...FEW_AND_MANY, 'dock.png');
+        await sentWhole(composer, view, sums);
+      })
+  );
+
+  check(
+    'words go at once in another room though the storage does not give files back',
+    { ...inHarbor, files: true },
+    async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await composer.attach(words('harbor.txt'));
+      await composer.has('harbor.txt');
+      await composer.write('For the harbor');
+      await view.page.addInitScript(() => {
+        const { open } = IDBFactory.prototype;
+        IDBFactory.prototype.open = function silent(name, ...rest) {
+          return name === 'dirac-update-carry'
+            ? /** @type {any} */ (new EventTarget())
+            : Reflect.apply(open, this, [name, ...rest]);
+        };
+      });
+      await view.page.evaluate(() => {
+        /** @type {any} */ (window).beforeRestart = true;
+        window.takeUpdate();
+      });
+      await restarted(view);
+      await composer.holds('For the harbor');
+      await composer.send();
+      await composer.open('Attic');
+      await composer.write('For the attic');
+      await composer.send();
+      await composer.sent([ATTIC, 'For the attic']);
+      // The words for the harbor wait there, and its file is named.
+      await composer.open('Harbor Plans');
+      await view.page.getByText('Dirac couldn’t read them. harbor.txt').waitFor();
+      await composer.holds('For the harbor');
+      await composer.sent([ATTIC, 'For the attic']);
+    }
+  );
+
+  for (const [end, whole, given] of /** @type {[string, boolean, string[]][]} */ ([
+    ['file still comes back go with it', true, ['harbor.txt']],
+    ['file still comes back wait if it is lost', false, ['harbor.txt']],
+    ['files still come back wait if one of them is lost', false, ['harbor.txt', 'tide.txt']],
+  ])) {
+    check(`words sent while their ${end}`, { ...inHarbor, files: true }, async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await composer.attach(...given.map((name) => words(name)));
+      await composer.has(...given);
+      await composer.write('For the harbor');
+      // In the next page a file takes as long to copy as this suite wants.
+      const lost = whole ? undefined : words('harbor.txt').buffer.length;
+      await view.page.addInitScript((size) => {
+        const { arrayBuffer } = Blob.prototype;
+        const go = new Promise((resolve) => {
+          window.addEventListener('let-copy', resolve, { once: true });
+        });
+        Blob.prototype.arrayBuffer = async function read() {
+          await go;
+          if (this.size === size) throw new DOMException('gone', 'NotFoundError');
+          return arrayBuffer.call(this);
+        };
+      }, lost);
+      await view.page.evaluate(() => {
+        /** @type {any} */ (window).beforeRestart = true;
+        window.takeUpdate();
+      });
+      await restarted(view);
+      await composer.holds('For the harbor');
+      await composer.send();
+      await view.page.waitForTimeout(500);
+      assert.deepEqual(await composer.went(), []);
+      await view.page.evaluate(() => window.dispatchEvent(new Event('let-copy')));
+      if (whole) {
+        await composer.sent([HARBOR, 'harbor.txt']);
+        assert.equal((await composer.file(0)).content.body, 'For the harbor');
+        await composer.holds('');
+        return;
+      }
+      await view.page.getByText('Dirac couldn’t read them. harbor.txt').waitFor();
+      await composer.has(...given.slice(1));
+      await view.page.waitForTimeout(500);
+      await composer.holds('For the harbor');
+      assert.deepEqual(await composer.went(), []);
+    });
+  }
+
+  /** In the next page a file is only copied once the suite lets it (`let-copy`). */
+  const holdCopying = (page) =>
+    page.addInitScript(() => {
+      const { arrayBuffer } = Blob.prototype;
+      const go = new Promise((resolve) => {
+        window.addEventListener('let-copy', resolve, { once: true });
+      });
+      Blob.prototype.arrayBuffer = async function read() {
+        await go;
+        return arrayBuffer.call(this);
+      };
+    });
+  const letCopy = (page) => page.evaluate(() => window.dispatchEvent(new Event('let-copy')));
+  const update = async (view) => {
+    await view.page.evaluate(() => {
+      /** @type {any} */ (window).beforeRestart = true;
+      window.takeUpdate();
+    });
+    await restarted(view);
+  };
+
+  check(
+    'a canceled message does not go back among files that still come back',
+    { files: true },
+    async (composer, view) => {
+      await composer.open('Attic');
+      await view.world('hold', 'timeline.sendAttachment');
+      await composer.attach(words('a.txt'), words('b.txt'));
+      await composer.has('a.txt', 'b.txt');
+      await composer.write('The first');
+      await composer.send();
+      await composer.attach(words('c.txt'));
+      await composer.has('c.txt');
+      await view.button('Cancel message').click();
+      const back = view.button('Put back');
+      await back.waitFor();
+      await holdCopying(view.page);
+      await update(view);
+      await back.waitFor();
+      await eventually(() => back.getAttribute('aria-disabled'), 'true');
+      await back.click({ force: true });
+      await view.page.waitForTimeout(200);
+      await composer.holds('');
+      await letCopy(view.page);
+      await composer.has('c.txt');
+      await composer.holds('');
+      await composer.board.getByRole('button', { name: 'Cancel Upload' }).click();
+      await eventually(async () => (await back.getAttribute('aria-disabled')) === 'true', false);
+      await back.click();
+      await composer.holds('The first');
+    }
+  );
+
+  check(
+    'Enter as the room opens sends files that still come back',
+    { files: true },
+    async (composer, view) => {
+      await composer.open('Trail Notes');
+      await composer.attach(words('a.txt'));
+      await composer.has('a.txt');
+      await holdCopying(view.page);
+      await view.page.addInitScript((room) => {
+        /** @type {any} */ (window).worldAtStart = [['holdRoom', room]];
+      }, TRAIL);
+      await update(view);
+      await composer.box.focus();
+      await composer.keys.press('Enter');
+      await view.world('releaseRoom', TRAIL);
+      await view.page.waitForTimeout(200);
+      assert.deepEqual(await composer.went(), []);
+      await letCopy(view.page);
+      await composer.sent([TRAIL, 'a.txt']);
+    }
+  );
+
+  check(
+    'after a restart of the browser itself every byte of the files is there',
+    { ...inHarbor, files: 'over a new start' },
+    (composer, view) =>
+      onDisk(async (paths, sums) => {
+        await composer.open('Harbor Plans');
+        await composer.attach(...paths);
+        await composer.has(...FEW_AND_MANY);
+        await filesAndWords(composer, view, FEW_AND_MANY);
+        const next = await newBrowser(view);
+        const after = new Composer(next);
+        await kept(after, FEW_AND_MANY);
+        await sentWhole(after, next, sums);
+      })
+  );
+
+  check(
+    'a file that does not come back whole is named and not attached',
+    { ...inHarbor, files: 'over a new start' },
+    async (composer, view) => {
+      await composer.open('Harbor Plans');
+      await filesAndWords(composer, view);
+      const next = await newBrowser(view, () =>
+        view.page.evaluate(
+          () =>
+            new Promise((resolve, reject) => {
+              const opened = indexedDB.open('dirac-update-carry', 1);
+              opened.onerror = () => reject(opened.error);
+              opened.onsuccess = () => {
+                const change = opened.result.transaction('files', 'readwrite');
+                const files = change.objectStore('files');
+                const asked = files.openCursor();
+                asked.onsuccess = () => {
+                  const cursor = asked.result;
+                  if (!cursor) return;
+                  cursor.update(
+                    cursor.value.map((each) =>
+                      each.file.name === 'harbor.txt'
+                        ? { ...each, file: new File([], 'harbor.txt') }
+                        : each
+                    )
+                  );
+                };
+                change.oncomplete = () => {
+                  opened.result.close();
+                  resolve(undefined);
+                };
+                change.onabort = () => reject(change.error);
+              };
+            })
+        )
+      );
+      const after = new Composer(next);
+      await after.holds('For the harbor');
+      await after.has('dock.png');
+      await next.page
+        .getByText(
+          'Couldn’t attach these items. They’re folders or Dirac couldn’t read them. harbor.txt'
+        )
+        .waitFor();
+    }
+  );
+
+  for (const phone of [false, true]) {
+    check(
+      `a restart that cannot keep the files asks first${phone ? ', on a phone' : ''}`,
+      { ...inHarbor, phone },
+      async (composer, view) => {
+        await filesAndWords(composer, view);
+        await view.page.evaluate(() => {
+          IDBFactory.prototype.open = () => {
+            throw new DOMException('no space', 'QuotaExceededError');
+          };
+        });
+        const restart = banner(view).getByRole('button', { name: 'Restart' });
+        const question = view.page.getByRole('alertdialog');
+        await restart.click();
+        await question
+          .getByText(
+            'If you restart, Dirac will keep what you typed, but you’ll need to attach or share unsent files again.'
+          )
+          .waitFor();
+        await question.getByRole('button', { name: 'Keep waiting' }).click();
+        await question.waitFor({ state: 'detached' });
+        await kept(composer);
+        assert.equal(
+          await view.page.evaluate(() => /** @type {any} */ (window).beforeRestart),
+          true
+        );
+
+        await restart.click();
+        await question.getByRole('button', { name: 'Restart anyway' }).click();
+        await restarted(view);
+        await composer.holds('For the harbor');
+        assert.equal(await composer.board.count(), 0);
+      }
+    );
+  }
+
+  check('a restart asks once about a message on its way', inHarbor, async (composer, view) => {
+    const asked = [];
+    view.page.on('dialog', (dialog) => {
+      asked.push(dialog.type());
+      dialog.dismiss();
+    });
+    // The backend does not take it, and the page cannot write it down.
+    await view.page.evaluate(() => {
+      IDBObjectStore.prototype.put = () => {
+        throw new DOMException('no space', 'QuotaExceededError');
+      };
+    });
+    await view.world('hold', 'timeline.sendAttachment');
+    await composer.attach(words('harbor.txt'));
+    await composer.has('harbor.txt');
+    await composer.send();
+    await eventually(async () => (await composer.waiting()).length, 1);
+    await composer.write('Written since');
+    await view.page.evaluate(() => {
+      /** @type {any} */ (window).beforeRestart = true;
+      window.bridgeFault('channel');
+    });
+    await banner(view).getByRole('button', { name: 'Restart' }).click();
+    const question = view.page.getByRole('alertdialog');
+    await question
+      .getByText(
+        'Dirac can’t tell whether your pending messages went through. If you restart, you may lose those messages and their attachments.',
+        { exact: true }
+      )
+      .waitFor();
+    await question.getByRole('button', { name: 'Restart anyway' }).click();
+    await restarted(view);
+    await composer.holds('Written since');
+    assert.deepEqual(asked, []);
   });
 
   check('a thread and its room have their own', inHarbor, async (composer, view) => {
@@ -184,6 +646,44 @@ composerSuite((check) => {
     }
   );
 
+  // The apps write the words down as they are typed: they can end unheard.
+  for (const what of ['words', 'words behind a waiting message', 'words with a file']) {
+    const name = `in the apps, ${what} sent into a thread are not in the box of the room again`;
+    check(name, { ...inHarbor, before: inMacApp }, async (composer, view) => {
+      const { page } = composer;
+      const kept = () =>
+        page.evaluate(() =>
+          Object.entries(localStorage)
+            .filter(([key]) => key.startsWith('dirac.draft.text:'))
+            .map(([, value]) => value)
+            .join()
+        );
+      await composer.open('Harbor Plans');
+      if (what.includes('behind')) {
+        await view.world('hold', 'timeline.sendAttachment');
+        await composer.attach(words('a.txt'));
+        await composer.has('a.txt');
+        await composer.send();
+      }
+      await view.act('High tide is at noon', 'Reply in Thread');
+      await quote(view).waitFor();
+      if (what.includes('file')) {
+        await composer.attach(words('b.txt'));
+        await composer.has('b.txt');
+      }
+      await composer.write('For the thread');
+      await eventually(async () => (await kept()).includes('For the thread'), true, 'written down');
+      await composer.send();
+      await view.button('Back to the room').click();
+      await view.message('See you at the pier').first().waitFor();
+      await composer.holds('');
+      assert.equal((await kept()).includes('For the thread'), false, 'nothing is kept of it');
+      await page.reload();
+      await composer.open('Harbor Plans');
+      await composer.holds('');
+    });
+  }
+
   check('two accounts in one room share nothing', other, async (composer, view) => {
     await composer.open('Attic');
     await composer.write('From Robin');
@@ -266,6 +766,23 @@ composerSuite((check) => {
     await composer.sent([TRAIL, 'For the trail'], [ATTIC, 'attic.txt']);
   });
 
+  check('and are waited for by who is back in it by then', {}, async (composer) => {
+    await composer.open('Attic');
+    await composer.write('With it');
+    await composer.holdReading();
+    await composer.attach(words('attic.txt'));
+    await composer.open('Trail Notes');
+    await composer.open('Attic');
+    await composer.holds('With it');
+    await composer.send();
+    await composer.page.waitForTimeout(300);
+    assert.deepEqual(await composer.went(), []);
+    await composer.letRead();
+    await composer.sent([ATTIC, 'attic.txt']);
+    assert.equal((await composer.file(0)).content.body, 'With it');
+    await composer.holds('');
+  });
+
   check(
     'a picture is compressed on while its room is left',
     COMPRESSING,
@@ -310,6 +827,29 @@ composerSuite((check) => {
     await composer.holds('');
     assert.equal(await quote(view).count(), 0);
   });
+
+  check(
+    'nothing is left written down of what was sent or dropped',
+    inHarbor,
+    async (composer, view) => {
+      const left = () =>
+        composer.page.evaluate(() =>
+          Object.entries(localStorage).filter(([key]) => key.startsWith('dirac.draft.'))
+        );
+      await composer.open('Harbor Plans');
+      await view.press('High tide is at noon', 'Reply');
+      await quote(view).waitFor();
+      await composer.write('For the harbor');
+      await composer.open('Attic');
+      assert.equal((await left()).length, 2);
+      await composer.open('Harbor Plans');
+      await composer.holds('For the harbor');
+      await composer.send();
+      await quote(view).waitFor({ state: 'detached' });
+      await composer.open('Attic');
+      assert.deepEqual(await left(), []);
+    }
+  );
 
   check('and what is being written in the open one', {}, async (composer) => {
     const { page } = composer;

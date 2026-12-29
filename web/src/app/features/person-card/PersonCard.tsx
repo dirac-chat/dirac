@@ -30,11 +30,7 @@ import { getExploreServerPath, getHomeNewChatPath, withSearchParam } from '../..
 import { getMatrixToUser } from '../../plugins/matrix-to';
 import { loggedInAccounts } from '../../state/backend';
 import { hiddenUserMediaKey } from '../../state/hiddenMedia';
-import {
-  useIsMediaHidden,
-  useRoomMediaAutoLoad,
-  useSetMediaHidden,
-} from '../../state/hooks/hiddenMedia';
+import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { nameInitials } from '../../utils/common';
 import { openExternalUrl } from '../../utils/desktop';
 import { copyToClipboard, selectFile } from '../../utils/dom';
@@ -67,6 +63,7 @@ import { useDoing } from './useDoing';
 import type { WayOut } from './useWaysOut';
 import * as css from './card.css';
 import { nameInWords } from '../../utils/nameInWords';
+import { PicturesAsked, usePicturesHeld } from '../../state/hooks/picturesHeld';
 
 /** What the lower half of the card asks or says in place of what it has. */
 type Asked =
@@ -75,7 +72,7 @@ type Asked =
   | { t: 'role'; choice: RoleChoice; resign: boolean };
 
 /** Which of several accounts the card is looked at with. */
-function AccountPlate({ own }: { own: AccountSummary }) {
+function AccountPlate({ own, held }: { own: AccountSummary; held: boolean }) {
   const { account, displayName } = own;
   const name = displayName ?? getMxIdLocalPart(account) ?? account;
   return (
@@ -88,7 +85,7 @@ function AccountPlate({ own }: { own: AccountSummary }) {
       <Avatar className={css.PlateFace} radii="300">
         <UserAvatar
           userId={account}
-          src={own.avatarUrl}
+          src={held ? undefined : own.avatarUrl}
           alt=""
           renderFallback={() => <Text size="T200">{nameInitials(name)}</Text>}
         />
@@ -193,7 +190,6 @@ export function PersonCard({
 
   // --- Who it is. The profile is asked for only where something of it shows:
   // the banner, or the name and picture of someone the room does not know.
-  const picturesLoad = useRoomMediaAutoLoad(roomId);
   const capabilities = useAccountCapabilities();
   const serverHasFields = hasProfileFields(capabilities);
   const bannerAllowed = mayShowBanner({
@@ -201,7 +197,6 @@ export function PersonCard({
     membership: member?.membership,
     blocked,
     mediaHidden,
-    picturesLoad,
     serverHasFields,
   });
   const unknown = !member && details !== undefined;
@@ -211,6 +206,13 @@ export function PersonCard({
   const replaced = useReplacedPeople(roomId)?.includes(userId);
   const picture = person.avatarUrl;
   const presence = profileBadge(useUserPresence(userId));
+
+  // --- Its pictures: where none load by themselves, a press shows both until it closes.
+  const [shown, setShown] = useState(false);
+  const banner = bannerAllowed ? bannerOf(profile) : undefined;
+  const held = usePicturesHeld();
+  const waits = held && !shown && (!!picture || banner !== undefined);
+  const show = () => setShown(true);
 
   // --- What it does.
   const [asked, setAsked] = useState<Asked>();
@@ -363,45 +365,52 @@ export function PersonCard({
 
   return (
     <div className={css.Card} onClickCapture={onlyMeant}>
-      <Strip
-        userId={userId}
-        picture={picture}
-        own={own}
-        banner={bannerAllowed ? bannerOf(profile) : undefined}
-      >
-        {own && summary && profile && maySetBanner(capabilities) && (
-          <BannerPlate own={summary} has={bannerOf(profile) !== undefined} />
-        )}
-        {!own && summary && accounts.length > 1 && <AccountPlate own={summary} />}
-        <MoreMenu
+      <PicturesAsked asked={shown}>
+        <Strip userId={userId} picture={picture} own={own} banner={waits ? undefined : banner}>
+          {/* On one's own card in place of what changes a banner nobody sees yet. */}
+          {waits && (
+            <button type="button" className={`${css.Plate} ${css.BannerPlate}`} onClick={show}>
+              <Icon size="50" src={Icons.Photo} />
+              <Text as="span" size="B300">
+                Show pictures
+              </Text>
+            </button>
+          )}
+          {!waits && own && summary && profile && maySetBanner(capabilities) && (
+            <BannerPlate own={summary} has={banner !== undefined} />
+          )}
+          {!own && summary && accounts.length > 1 && <AccountPlate own={summary} held={held} />}
+          <MoreMenu
+            name={name}
+            server={server}
+            roomName={roomName}
+            groups={menuOf({
+              own,
+              verifiable: vouch === 'unverified',
+              mediaHidden,
+              mentionsBlocked,
+              blocked,
+              standing,
+              rights,
+            })}
+            onChoose={choose}
+          />
+        </Strip>
+        <Who
+          userId={userId}
           name={name}
-          server={server}
-          roomName={roomName}
-          groups={menuOf({
-            own,
-            verifiable: vouch === 'unverified',
-            mediaHidden,
-            mentionsBlocked,
-            blocked,
-            standing,
-            rights,
-          })}
-          onChoose={choose}
+          picture={picture}
+          onShow={waits ? show : undefined}
+          presence={presence}
+          verified={!own && vouch === 'verified'}
+          nameId={nameId}
+          sameName={
+            member?.sameName && (
+              <SameName roomId={roomId} userId={userId} sameName={member.sameName} />
+            )
+          }
         />
-      </Strip>
-      <Who
-        userId={userId}
-        name={name}
-        picture={picture}
-        presence={presence}
-        verified={!own && vouch === 'verified'}
-        nameId={nameId}
-        sameName={
-          member?.sameName && (
-            <SameName roomId={roomId} userId={userId} sameName={member.sameName} />
-          )
-        }
-      />
+      </PicturesAsked>
       {question() ?? (
         <>
           <div className={css.Main}>

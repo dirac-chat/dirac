@@ -333,6 +333,37 @@ check('with several accounts the menu changes whose pages show', async (view) =>
   await done();
 });
 
+check(
+  'an account whose picture comes in the middle of the press is chosen',
+  async (view) => {
+    const { page, settings, address, done } = await open(view, {
+      at: 'settings=menu',
+      before: () => {
+        const decode = HTMLImageElement.prototype.decode;
+        const asked = new Promise((resolve) => {
+          window.addEventListener('portraits', resolve, { once: true });
+        });
+        HTMLImageElement.prototype.decode = async function later() {
+          if (this.src.includes('/portraits/')) await asked;
+          return decode.call(this);
+        };
+      },
+    });
+    const face = settings.getByRole('radio', { name: /nightowl/ });
+    await face.getByText('n', { exact: true }).waitFor();
+    const box = await face.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new Event('portraits')));
+    await face.locator('img[data-image-loaded]').waitFor();
+    await page.mouse.up();
+    const at = view === 'phone' ? 'menu' : 'account';
+    await eventually(address, `settings=${at}&settingsAccount=${encodeURIComponent(OWL)}`);
+    await done();
+  },
+  ['wide', 'phone']
+);
+
 check('with one account nothing tells accounts apart', async (view) => {
   const { settings, done } = await open(view, { at: 'settings=menu', query: 'accounts=1' });
   await settings.getByRole('heading', { name: 'App', exact: true }).waitFor();
@@ -433,9 +464,15 @@ settingChecks('Messages', 'settings=messages', 'host=desktop', [
 
 settingChecks('Media', 'settings=media', '', [
   [
-    'never load',
-    radio('autoLoad', 'Never'),
+    'never load in messages',
+    radio('autoLoad', 'Never in messages'),
     { mediaAutoLoad: 'never', mediaAutoLoadDecided: true },
+  ],
+  [
+    'never load, even for profiles',
+    radio('autoLoad', 'Never, even for profiles'),
+    // Earlier versions read the first alone.
+    { mediaAutoLoad: 'never', mediaAutoLoadProfiles: false, mediaAutoLoadDecided: true },
   ],
   ['thumbnails', flip('thumbnails'), { timelineImageThumbnails: false }],
   ['fill the frame', radio('fit', 'Fill the frame'), { shrinkTimelineImages: false }],
@@ -689,6 +726,40 @@ check(
     await row('signOutServer').getByRole('button', { name: 'Sign out' }).click();
     assert.equal((await posted).method(), 'POST');
     await done();
+  },
+  ['wide', 'phone']
+);
+
+check(
+  'each way of loading says what waits, and only Android has the one for Wi-Fi',
+  async (view) => {
+    for (const query of ['', 'app=android']) {
+      const at = await open(view, { at: 'settings=media', query });
+      const ways = await at.row('autoLoad').getByRole('radio').allInnerTexts();
+      assert.deepEqual(
+        ways.map((text) => text.split('\n').filter(Boolean)),
+        [
+          ['Always'],
+          ...(query
+            ? [
+                [
+                  'On Wi-Fi',
+                  'If a network counts toward your data limit, tap each item to load it.',
+                ],
+              ]
+            : []),
+          [
+            'Never in messages',
+            'Tap or click a picture, video, sticker or link preview to load it. Custom emoji still show.',
+          ],
+          [
+            'Never, even for profiles',
+            'Also hides profile, room and space pictures and banners. Custom emoji appear as names.',
+          ],
+        ]
+      );
+      await at.done();
+    }
   },
   ['wide', 'phone']
 );

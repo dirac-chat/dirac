@@ -2,6 +2,7 @@
 import { BackendClient, BackendError, StreamName } from './client';
 import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
 import { keepAccounts } from './keptAccounts';
+import { keepCount } from './keptCount';
 import { keepDeviceTrust, keepSessionTrust } from './keptTrust';
 import { diagnostics, pseudonym } from '../app/utils/diagnostics';
 
@@ -645,7 +646,7 @@ export class Replica {
         const keyed = new KeyedStore(key, stream, params, account, meta.key, signIn);
         if (stream === 'accounts') {
           keyed.keep = keepAccounts((slot) => this.client.startsAnew(slot)) as typeof keyed.keep;
-        }
+        } else if (stream === 'rooms') keyed.keep = keepCount as typeof keyed.keep;
         store = keyed;
       } else store = new ListStore(key, stream, params, account, signIn);
       this.stores.set(key, store);
@@ -840,6 +841,16 @@ export class Replica {
   private mayRetry(store: StreamStore, error: BackendError): boolean {
     // A request the backend rejects as malformed will not get better.
     if (error.code === 'bad_request') return false;
+    // Nor does a message appear that the homeserver says is not there. Once it
+    // was shown, what is around it goes on being followed.
+    if (
+      store.stream === 'timeline' &&
+      (store.params as Streams['timeline']['params']).focus.t === 'event' &&
+      !store.heardFirst &&
+      ['M_NOT_FOUND', 'M_FORBIDDEN'].includes(error.errcode ?? '')
+    ) {
+      return false;
+    }
     if (error.code !== 'cancelled') return true;
     // Its sign-in is over, or about to start again (a clear of the cache
     // restarts the account under the same sign-in): opened once more, it

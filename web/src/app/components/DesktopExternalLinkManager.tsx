@@ -17,6 +17,7 @@ import { DialogTrap } from './DialogTrap';
 import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
 import { useElementSizeObserver } from '../hooks/useElementSizeObserver';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
+import { useRoomScale } from '../hooks/useRoomScale';
 import { useSetting } from '../state/preferences';
 import { setExternalUrlConfirmationHandler } from '../utils/desktop';
 import { appAnswers } from '../host/ways';
@@ -27,7 +28,8 @@ const COMPACT_DIALOG_BREAKPOINT = 520;
 export function DesktopExternalLinkManager() {
   useDesktopExternalLinks();
   const screenSize = useScreenSizeContext();
-  const [viewportWidth, setViewportWidth] = useState(document.body.clientWidth);
+  const [measuredWidth, setMeasuredWidth] = useState(document.body.clientWidth);
+  const viewportWidth = measuredWidth / useRoomScale();
 
   const [confirmExternalLinks, setConfirmExternalLinks] = useSetting('askBeforeLinks');
   // `other`: asked because the link reads as another address.
@@ -51,7 +53,7 @@ export function DesktopExternalLinkManager() {
 
   useElementSizeObserver(
     useCallback(() => document.body, []),
-    useCallback((width) => setViewportWidth(width), [])
+    useCallback((width) => setMeasuredWidth(width), [])
   );
 
   useEffect(() => {

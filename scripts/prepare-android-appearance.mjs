@@ -42,7 +42,7 @@ export const appearanceResources = {
 `,
   // The system splash (Android 12 and later) in the theme's background, with
   // the app's icon. DiracSplashLight and DiracSplashDark are the next start's
-  // when the user chose a theme (Android 13 and later, Appearance.kt).
+  // when the user chose a theme (Appearance.kt).
   'values-v31': `${header}<resources>
     <style name="${APP_THEME}" parent="Base.${APP_THEME}">
         <item name="android:windowSplashScreenBackground">@color/dirac_background</item>
@@ -106,7 +106,7 @@ import org.json.JSONObject
 
 // What the app draws around and before the page, in the page's theme: the
 // window behind the webview, the webview's background until the page paints,
-// the system bars' icons and, on Android 13 and later, the next start's
+// the system bars' icons and, on Android 12 and later, the next start's
 // splash. The page says which theme it shows and which it would show under
 // the system's light and dark (window.diracAppearance, on the app's own
 // origins); the app keeps that for its next start, before the page can say.
@@ -115,6 +115,9 @@ object Appearance {
   private const val PREFERENCES = "dirac_appearance"
   private const val WHEN_LIGHT = "whenLight"
   private const val WHEN_DARK = "whenDark"
+
+  // The theme the system was told for its splash ("system" for its own).
+  private const val SPLASH = "splash"
 
   // Background.Container in web/folds/src/theme/color.css.ts.
   private val LIGHT_BACKGROUND = Color.parseColor("${LIGHT_BACKGROUND}")
@@ -187,19 +190,22 @@ object Appearance {
 
   private fun keep(activity: ComponentActivity, whenLight: String, whenDark: String) {
     val preferences = activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-    if (preferences.getString(WHEN_LIGHT, null) == whenLight && preferences.getString(WHEN_DARK, null) == whenDark) return
-    preferences.edit().putString(WHEN_LIGHT, whenLight).putString(WHEN_DARK, whenDark).apply()
-    // The system draws the splash before the app runs, in the system's
-    // theme: a theme the user chose is set for it here (Android 13 and later).
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val chosen = if (whenLight == whenDark) whenLight else null
-      val theme = when (chosen) {
-        "light" -> activity.resources.getIdentifier("DiracSplashLight", "style", activity.packageName)
-        "dark" -> activity.resources.getIdentifier("DiracSplashDark", "style", activity.packageName)
-        else -> Resources.ID_NULL
-      }
-      activity.splashScreen.setSplashScreenTheme(theme)
+    if (preferences.getString(WHEN_LIGHT, null) != whenLight || preferences.getString(WHEN_DARK, null) != whenDark) {
+      preferences.edit().putString(WHEN_LIGHT, whenLight).putString(WHEN_DARK, whenDark).apply()
     }
+    // The system draws the splash before the app runs, in the system's
+    // theme: a theme the user chose is set for it here. Android 10 and 11
+    // draw the launch theme instead, which nothing can change from here.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val chosen = if (whenLight == whenDark) whenLight else "system"
+    if (preferences.getString(SPLASH, null) == chosen) return
+    val theme = when (chosen) {
+      "light" -> activity.resources.getIdentifier("DiracSplashLight", "style", activity.packageName)
+      "dark" -> activity.resources.getIdentifier("DiracSplashDark", "style", activity.packageName)
+      else -> Resources.ID_NULL
+    }
+    activity.splashScreen.setSplashScreenTheme(theme)
+    preferences.edit().putString(SPLASH, chosen).apply()
   }
 }
 `;

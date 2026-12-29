@@ -1059,8 +1059,8 @@ try {
   const setUp = await open('set-up-recovery');
   await setUp.evaluate(() => window.cryptoDialogs.session({ recovery: 'disabled' }));
   const setUpContinue = setUp.getByRole('button', { name: 'Continue' });
-  await setUpContinue.waitFor(PATIENCE);
-  assert.ok(await setUpContinue.isEnabled(), 'Continue on a device verified now');
+  // Held until the page knows that this device is verified now.
+  await setUp.locator('button:enabled', { hasText: 'Continue' }).waitFor(PATIENCE);
   await setUp.evaluate(() => window.cryptoDialogs.session({ verificationChecking: true }));
   await setUp.getByText('Checking this device’s verification.').waitFor(PATIENCE);
   assert.ok(await setUpContinue.isDisabled(), 'Continue waits while it is checked again');

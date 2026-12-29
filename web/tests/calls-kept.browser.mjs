@@ -169,7 +169,7 @@ await callSuite((check) => {
     await view.button('Call options').click();
     await page.keyboard.press('Escape');
     await same('the menu of the call');
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     await view.over.getByRole('textbox').waitFor();
     await same('finding a room');
     await page.keyboard.press('Escape');

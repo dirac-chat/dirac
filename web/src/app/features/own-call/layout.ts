@@ -98,9 +98,10 @@ export const largeOf = (count: number, width: number, height: number): Arrangeme
   return { rects: [large, ...moved], height: rest.height + below };
 };
 
-/** The other one, and one's own small picture in the corner. */
-export const pairOf = (width: number, height: number): Arrangement => {
-  const small = width > height ? SMALL.sideways : SMALL.upright;
+/** The other one, and one's own small picture in the corner, `sideways` or, where it fits, upright. */
+export const pairOf = (width: number, height: number, sideways = width > height): Arrangement => {
+  const fits = height >= SMALL.upright.height + 2 * CORNER;
+  const small = sideways || !fits ? SMALL.sideways : SMALL.upright;
   return {
     rects: [
       { left: 0, top: 0, width, height },

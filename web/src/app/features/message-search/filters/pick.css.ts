@@ -1,5 +1,6 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
+import { MENU_ROOM } from '../../../components/popout/popout.css';
 import { faint, hairline } from '../../preferences/tints';
 
 const coarse = '(pointer: coarse)';
@@ -13,7 +14,7 @@ export const Box = style({
   display: 'flex',
   flexDirection: 'column',
   width: toRem(320),
-  maxHeight: `var(${BOX_HEIGHT})`,
+  maxHeight: `min(var(${BOX_HEIGHT}), ${MENU_ROOM.height})`,
   overflow: 'hidden',
   // A sheet has its own height, and scrolls as a whole.
   selectors: { [inSheet]: { maxHeight: 'none', overflow: 'visible' } },

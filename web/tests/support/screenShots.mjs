@@ -104,8 +104,10 @@ const controls =
 
 /** What a screen's steps work with: each waits until the page is still again. */
 export class App {
-  constructor(page) {
+  /** `patience`: how long a control may take to come, in milliseconds. */
+  constructor(page, patience = 3000) {
     this.page = page;
+    this.patience = patience;
   }
 
   /** Waits until nothing changes any more. */
@@ -140,30 +142,30 @@ export class App {
   /** Moves the mouse there first: what that shows is there before the press. */
   async press(what, role) {
     await this.hover(what, role);
-    await this.find(what, role).click({ timeout: 3000 });
+    await this.find(what, role).click({ timeout: this.patience });
     await this.still();
   }
 
   async pressRight(what, role) {
     await this.hover(what, role);
-    await this.find(what, role).click({ button: 'right', timeout: 3000 });
+    await this.find(what, role).click({ button: 'right', timeout: this.patience });
     await this.still();
   }
 
   async hover(what, role) {
-    await this.find(what, role).hover({ timeout: 3000 });
+    await this.find(what, role).hover({ timeout: this.patience });
     await this.still();
   }
 
   async focus(what, role) {
     // As with the keyboard, so that the focus shows.
     await this.page.keyboard.press('Shift');
-    await this.find(what, role).focus({ timeout: 3000 });
+    await this.find(what, role).focus({ timeout: this.patience });
     await this.still();
   }
 
   async write(what, text, role = 'textbox') {
-    await this.find(what, role).fill(text, { timeout: 3000 });
+    await this.find(what, role).fill(text, { timeout: this.patience });
     await this.still();
   }
 
@@ -217,8 +219,8 @@ export class App {
   /** Picks a file in the browser's dialog that a control opens. */
   async attach(what, { name, type, content }) {
     const [chooser] = await Promise.all([
-      this.page.waitForEvent('filechooser', { timeout: 3000 }),
-      this.find(what).click({ timeout: 3000 }),
+      this.page.waitForEvent('filechooser', { timeout: this.patience }),
+      this.find(what).click({ timeout: this.patience }),
     ]);
     await chooser.setFiles({ name, mimeType: type, buffer: Buffer.from(content) });
     await this.still();

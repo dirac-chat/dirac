@@ -34,12 +34,10 @@ export const createFlag = (): Flag => {
  * with one does not move another under the pointer.
  */
 export function ToolbarReactions({
-  roomId,
   pointerOn,
   held,
   onReaction,
 }: {
-  roomId?: string;
   pointerOn: Flag;
   held: boolean;
   onReaction: (keyOrMxc: string, shortcode: string) => void;
@@ -64,9 +62,7 @@ export function ToolbarReactions({
           >
             {isCustom ? (
               <PackMedia
-                asked
                 interactive={false}
-                roomId={roomId}
                 mxc={key}
                 size={32}
                 alt={emoji.shortcode}

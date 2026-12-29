@@ -12,6 +12,8 @@
 // A step is given an `App` of `screenShots.mjs`, which finds a control by its
 // accessible name and waits until the page is still after everything it does.
 
+import { encodePng } from './png.mjs';
+
 const HOME = '/home/';
 const GENERAL = '/!field-notes:example.org/!general:example.org/';
 const LOBBY = '/!field-notes:example.org/lobby';
@@ -33,6 +35,11 @@ const then = (step) => async (app) => {
 };
 const press = (name, role) => (app) => app.press(name, role);
 const pressText = (text) => (app) => app.press(app.text(text));
+/** Gives the message box a file, on a phone through the sheet that asks what to attach. */
+const attachFile = (name, type, content) => async (app) => {
+  if (!app.wide) await app.press('Attach');
+  await app.attach(app.wide ? 'Attach' : 'Files', { name, type, content });
+};
 const messageMenu = async (app, text) => {
   if (app.wide) {
     await app.hover(app.text(text));
@@ -163,6 +170,13 @@ export const SCREENS = [
     with: ['callUnderWay'],
   },
   { name: 'room-not-joined', path: '/home/!ponds:example.net/?viaServers=example.net' },
+  {
+    name: 'room-voice-chat',
+    path: '/!field-notes:example.org/!voice:example.org/',
+    widths: DESKTOP,
+    open: press('Chat'),
+  },
+  { name: 'room-topic', path: GENERAL, open: press(/^Where the day starts/) },
   { name: 'room-notifications', path: GENERAL, open: fromRoomMenu('Notifications') },
   { name: 'room-invite', path: GENERAL, open: fromRoomMenu('Invite') },
   { name: 'room-jump-to-time', path: GENERAL, open: fromRoomMenu('Jump to Time') },
@@ -204,10 +218,26 @@ export const SCREENS = [
           await app.press('Find a member');
         } else {
           // Escape would close the list itself here.
-          await app.press(app.item('Filter: Joined'));
+          await app.press(app.item('Joined'));
           await app.press('Type name...', 'textbox');
         }
         await app.type('fin');
+      },
+    },
+  },
+  {
+    name: 'members-none',
+    path: GENERAL,
+    open: async (app) => {
+      await openMembers(app);
+      await app.press('Filter: Joined');
+      await app.press(app.item('Banned'));
+    },
+    states: {
+      'nobody found': async (app) => {
+        if (app.desktop) await app.press('Find a member');
+        else await app.press('Type name...', 'textbox');
+        await app.type('zzz');
       },
     },
   },
@@ -315,13 +345,17 @@ export const SCREENS = [
   {
     name: 'composer-upload',
     path: GENERAL,
-    open: async (app) => {
-      if (!app.wide) await app.press('Attach');
-      await app.attach(app.wide ? 'Attach' : 'Files', {
-        name: 'notes.txt',
-        type: 'text/plain',
-        content: 'Bring the long lens.',
-      });
+    sweep: true,
+    open: attachFile('notes.txt', 'text/plain', 'Bring the long lens.'),
+    states: {
+      'a picture after it': attachFile(
+        'marsh.png',
+        'image/png',
+        encodePng(300, 200, (x) => [40, 90 + Math.floor(x / 3), 70])
+      ),
+      'covered as a spoiler': press('Spoiler'),
+      'and a film without a still': attachFile('reeds.mp4', 'video/mp4', 'no film'),
+      closed: press('[data-testid="upload-board"] [aria-expanded]'),
     },
   },
   { name: 'attach', path: GENERAL, widths: PHONE, open: press('Attach') },

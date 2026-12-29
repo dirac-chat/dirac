@@ -31,9 +31,10 @@ import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useRooms } from '../../hooks/useRooms';
+import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
-import { byName, roomAvatarMxc } from '../../state/rooms';
+import { byName, roomAvatarMxc, chatPerson } from '../../state/rooms';
 import { nameInitials } from '../../utils/common';
 import { belongsToComposing } from '../../utils/keyboard';
 import { textScale } from '../../utils/textScale';
@@ -104,6 +105,7 @@ function RoomFace({ room }: { room: RoomSummary }) {
       <RoomAvatar
         roomId={roomId}
         src={mediaUrl(roomAvatarMxc(room, isDirect), 96)}
+        person={chatPerson(room)}
         renderFallback={() => <Text size="H6">{nameInitials(name)}</Text>}
       />
     </Avatar>
@@ -307,7 +309,7 @@ function Offers({ parentId, space = false, requestClose }: AddExistingProps) {
 export function AddExistingModal(props: AddExistingProps) {
   const { requestClose } = props;
   const titleId = useId();
-  const page = useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet();
+  const page = useFrameAsOpened(useScreenSizeContext() === ScreenSize.Mobile || mobileOrTablet());
   const content = (
     <>
       <Header className={css.Head} variant="Surface" size="500">

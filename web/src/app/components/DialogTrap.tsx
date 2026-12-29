@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { FocusTrap } from 'focus-trap-react';
 import { stopPropagation } from '../utils/keyboard';
 import {
@@ -17,6 +18,7 @@ import {
   focusedBefore,
   inTheMiddleOfWriting,
   letWritingGoOn,
+  onLateKey,
   returnPlace,
 } from '../utils/dialogFocus';
 
@@ -75,12 +77,25 @@ export function DialogTrap({
 
   const writingGoesOn = useWritingGoesOn(letsWritingGoOn);
 
+  // What was written before the dialog took the focus can be told only now.
+  const [hearsLateKeys, setHearsLateKeys] = useState(false);
+  useEffect(() => {
+    if (hearsLateKeys) return letWritingGoOn(() => setHearsLateKeys(false));
+    const frame = frameRef.current;
+    if (!frame) return undefined;
+    return onLateKey(frame, (field) => {
+      // The trap has to let go before the key acts.
+      flushSync(() => setHearsLateKeys(true));
+      field.focus({ preventScroll: true });
+    });
+  }, [hearsLateKeys]);
+
   const ownReturn = focusTrapOptions?.setReturnFocus;
   const { ref } = (children as ReactElement<FrameProps>).props;
   return (
     <FocusTrap
       active={!writingGoesOn}
-      paused={paused}
+      paused={paused || hearsLateKeys}
       focusTrapOptions={{
         onDeactivate: requestClose,
         clickOutsideDeactivates: true,

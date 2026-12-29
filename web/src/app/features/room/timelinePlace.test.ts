@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isTooLate, spaceAtRest } from './timelinePlace';
+import { TimelinePlace, isTooLate, spaceAtRest } from './timelinePlace';
 
 test('no space is left below the newest row', () => {
   assert.equal(spaceAtRest(4200, 0, 60), 0);
@@ -34,4 +34,51 @@ test('a quick scroll back to near where the view was before is no late position'
   assert.ok(!isTooLate(4100, { ...down, turned: 0 }, 9000));
   // At the end of the rows both come to the same.
   assert.ok(!isTooLate(6000, { ...down, turned: 6000 }, 6000));
+});
+
+/** A view of 500 px counted from the bottom, and a row in it, as far as `TimelinePlace` looks at them. */
+const fromBottom = (rows: number, up: number) => {
+  const state = { rows, up, rowToEnd: 0 };
+  const scroll = {
+    clientHeight: 500,
+    get scrollHeight() {
+      return state.rows;
+    },
+    get scrollTop() {
+      return -state.up;
+    },
+    getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: () => undefined,
+  };
+  const content = { getBoundingClientRect: () => ({ bottom: 500 + state.up }) };
+  const row = { getBoundingClientRect: () => ({ top: 500 + state.up - state.rowToEnd }) };
+  const place = new TimelinePlace(true);
+  place.attach(scroll as unknown as HTMLElement, content as unknown as HTMLElement);
+  return { state, place, row: row as unknown as HTMLElement };
+};
+
+test('counted from the bottom, a row moves by what changed below it, not by scrolling', () => {
+  const { state, place, row } = fromBottom(5000, 1500);
+  state.rowToEnd = 1900;
+  const then = place.of(row);
+  assert.equal(then.top, 100);
+  Object.assign(state, { rowToEnd: 2100, rows: 5200, up: 1700 });
+  assert.equal(place.movedSince(then, row), -200);
+});
+
+test('rows so much shorter that the browser moved the view to their end count as they show', () => {
+  const { state, place, row } = fromBottom(5000, 4000);
+  state.rowToEnd = 4400;
+  const then = place.of(row);
+  // The view was 4000 px up; now it can be 1000 px up at most.
+  Object.assign(state, { rowToEnd: 1300, rows: 1500, up: 1000 });
+  assert.equal(place.movedSince(then, row), place.of(row).top - then.top);
+});
+
+test('a view pulled beyond its rows and coming back is not taken for shorter rows', () => {
+  const { state, place, row } = fromBottom(1500, 1050);
+  state.rowToEnd = 1400;
+  const then = place.of(row);
+  state.up = 1020;
+  assert.equal(place.movedSince(then, row), 0);
 });

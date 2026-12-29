@@ -610,6 +610,68 @@ await mainViewSuite((check) => {
     }
   );
 
+  /** Asks for a message that failed to be sent again, and leaves that unanswered. */
+  const retryUnanswered = async (view) => {
+    await view.world('push', HARBOR, {
+      id: 'one',
+      eventId: null,
+      sender: ME,
+      text: 'Never left',
+      sendState: { t: 'failed', reason: { t: 'other' }, error: '' },
+    });
+    await view.world('hold', 'timeline.retry');
+    await view.sees(view.message('Never left'));
+    await view.button('Retry').click();
+    await view.askedFor('timeline.retry', { ...live, itemId: 'one' });
+  };
+  const SAID = /^(Failed to (resend|cancel) the message|Too late to cancel)/;
+  [
+    { from: 'its line', call: (view) => view.button('Delete').click() },
+    { from: 'its menu', call: (view) => view.act('Never left', 'Delete') },
+  ].forEach(({ from, call }) => {
+    check(
+      `a message called back from ${from} while it is sent again is gone`,
+      { at },
+      async (view) => {
+        await retryUnanswered(view);
+        await call(view);
+        await view.askedFor('timeline.cancel', { ...live, itemId: 'one' });
+        await view.message('Never left').waitFor({ state: 'detached' });
+        await view.world('release', 'timeline.retry');
+        // Whatever would still be said, or come back, has had the time to.
+        await view.page.waitForTimeout(500);
+        assert.equal(await view.page.getByText(SAID).count(), 0, 'nothing is said of it');
+        assert.equal(await view.message('Never left').count(), 0);
+        await view.askedFor('timeline.retry', { ...live, itemId: 'one' });
+      }
+    );
+
+    check(
+      `a message called back from ${from} that went meanwhile stays, and it is said`,
+      { at },
+      async (view) => {
+        await retryUnanswered(view);
+        await view.world('hold', 'timeline.cancel');
+        await call(view);
+        await view.askedFor('timeline.cancel', { ...live, itemId: 'one' });
+        await view.sees(view.message('Never left'), 'nothing is gone before the answer');
+        await view.world('release', 'timeline.retry');
+        await view.button('Retry').waitFor({ state: 'detached' });
+        await view.world('release', 'timeline.cancel');
+        await view.page
+          .getByText('Too late to cancel: the message was already being sent', { exact: true })
+          .waitFor();
+        await view.sees(view.message('Never left'));
+        assert.deepEqual(
+          (await view.world('eventsOf', HARBOR)).at(-1).eventId,
+          '$retried-one',
+          'it is sent'
+        );
+        assert.deepEqual(await view.asked('timeline.redact'), []);
+      }
+    );
+  });
+
   check(
     'a room linked, undone and redone keeps the servers that can find it',
     { at },

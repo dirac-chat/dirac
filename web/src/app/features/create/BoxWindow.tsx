@@ -40,8 +40,7 @@ export function BoxWindow({
         <DialogTrap
           focusTrapOptions={{
             ...(startAt && { initialFocus: () => startAt() ?? false }),
-            // Closing is the box's own to do: it also goes away when a window
-            // made narrow shows it as a page.
+            // Closing is the box's own to do: it also goes away by itself.
             clickOutsideDeactivates: () => {
               if (latest.current.closesBeside) latest.current.onClose();
               return false;

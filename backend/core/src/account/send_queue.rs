@@ -1692,17 +1692,28 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         // What the network failed goes as soon as sync is
                         // answered again, which shows that it is back.
                         let network = with_a_page(&error)
-                            || matches!(
-                                wait_reason(&error),
+                            || match wait_reason(&error) {
                                 SendWaitReason::NoConnection
-                                    | SendWaitReason::NoAnswer
-                                    | SendWaitReason::EncryptionCheck
-                                    | SendWaitReason::Unknown
-                            );
-                        let heard = network
-                            && sooner
-                                .get(&room_id)
-                                .is_none_or(|sooner| sooner.may(SOONER_IN_A_ROW));
+                                | SendWaitReason::NoAnswer
+                                | SendWaitReason::Unknown => true,
+                                // Not where the homeserver refused to say.
+                                SendWaitReason::EncryptionCheck => room
+                                    .as_ref()
+                                    .is_none_or(|room| !room.encryption_question_refused()),
+                                _ => false,
+                            };
+                        // A homeserver that refuses everything is not asked
+                        // by each room: what it refused goes once it takes
+                        // requests again, whichever showed that. Once: one
+                        // that serves the others and refuses this again is
+                        // asked at the pace of the pauses.
+                        let refusing =
+                            matrix_sdk::homeserver_refusing(&active.client.homeserver())
+                                .filter(|refusing| !refusing.borrow().is_nothing());
+                        let heard = match sooner.get(&room_id) {
+                            None => network || refusing.is_some(),
+                            Some(sooner) => network && sooner.may(SOONER_IN_A_ROW),
+                        };
                         let answer = active.client.next_sync_response();
                         let least = match &room {
                             Some(room) => restart_after(&active, room, Duration::ZERO),
@@ -1713,11 +1724,19 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         let back = cfg!(not(target_family = "wasm"))
                             && active.reach.get() == Reach::Well
                             && active.client.http_client().unreachable_since().is_none();
+                        let asked_to_wait = {
+                            let room = room.clone();
+                            move || room.map(|room| room.send_queue().asked_to_wait()).unwrap_or_default()
+                        };
                         let heard = async move {
                             if !heard {
                                 return std::future::pending().await;
                             }
-                            if back {
+                            if let Some(mut refusing) = refusing {
+                                let _ = refusing.wait_for(|refusing| refusing.is_nothing()).await;
+                                // It may have asked for longer in this room.
+                                sleep(asked_to_wait()).await;
+                            } else if back {
                                 sleep(least.max(CUT_ALONE)).await;
                             } else {
                                 // Told once what the answer brought is taken in.

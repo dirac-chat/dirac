@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ImageUsage } from '../../plugins/custom-emoji/types';
-import { PackImageReader } from '../../plugins/custom-emoji/PackImageReader';
 import {
   acceptPackCandidate,
   displayedGifFrameDuration,
@@ -106,7 +105,6 @@ test('pack editing preserves unknown metadata and unrelated concurrent changes',
     body: 'smile',
     vendor: { value: 1 },
   };
-  assert.deepEqual(PackImageReader.fromPackImage('smile', original)?.content, original);
   const base = {
     images: { smile: original },
     pack: { display_name: 'Mine', attribution: 'artist' },

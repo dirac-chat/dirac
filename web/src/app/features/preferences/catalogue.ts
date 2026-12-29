@@ -434,7 +434,8 @@ export const SETTINGS = list({
     page: 'media',
     section: 'Loading',
     title: 'Load pictures and videos automatically',
-    words: 'media auto load disable wi-fi mobile data metered',
+    words:
+      'media auto load disable wi-fi mobile data metered profile avatars banners custom emoji stickers',
     layer: 'device',
   },
   thumbnails: {

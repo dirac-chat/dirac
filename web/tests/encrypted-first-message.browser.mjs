@@ -139,11 +139,13 @@ const run = async (context, page) => {
   // Rooms whose writes of their encryption are lost on the way ('lose') or
   // refused ('refuse').
   const writes = new Map();
+  // A room this account just made is asked about by its whole state.
+  const wholeState = (url) => /\/rooms\/[^/]+\/state$/.test(url.pathname);
   await context.route(
-    (url) => url.pathname.includes(`/state/${ENCRYPTION}`),
+    (url) => url.pathname.includes(`/state/${ENCRYPTION}`) || wholeState(url),
     async (route) => {
       const roomId = decodeURIComponent(
-        new URL(route.request().url()).pathname.match(/\/rooms\/([^/]+)\/state\//)[1]
+        new URL(route.request().url()).pathname.match(/\/rooms\/([^/]+)\/state/)[1]
       );
       if (route.request().method() === 'PUT') {
         const write = writes.get(roomId);
@@ -182,6 +184,19 @@ const run = async (context, page) => {
       }
       if (!calledPlain.has(roomId)) {
         await route.fallback();
+        return;
+      }
+      if (wholeState(new URL(route.request().url()))) {
+        // Only what comes first: the creation and the join.
+        const response = await route.fetch();
+        const state = await response.json();
+        await route.fulfill({
+          response,
+          json: state.filter(
+            ({ type, state_key: key, sender }) =>
+              type === 'm.room.create' || (type === 'm.room.member' && key === sender)
+          ),
+        });
         return;
       }
       await route.fulfill({

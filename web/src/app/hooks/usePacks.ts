@@ -3,11 +3,11 @@ import { useAtomValue } from 'jotai';
 import {
   useAccount,
   useSignIn,
-  useStreamItems,
+  useStreamItemsByKey,
   useStreamItemsOfMany,
   useReplica,
 } from '../../backend/hooks';
-import { RoomStateEvent, RoomSummary } from '../../backend/protocol.gen';
+import { RoomSummary } from '../../backend/protocol.gen';
 import {
   EmoteRoomsContent,
   ImagePack,
@@ -106,13 +106,9 @@ export const useRelevantPacks = (usage: ImageUsage, roomId?: string): ImagePack[
         if (wanted && !wanted(event.stateKey)) return;
         const content = event.content as PackContent | null;
         if (!content || typeof content !== 'object') return;
-        add(
-          new ImagePack(
-            event.eventId ?? `${id}/${event.stateKey}`,
-            content,
-            new PackAddress(id, event.stateKey)
-          )
-        );
+        // By its place, not its event: what is drawn of it stays when it changes.
+        const address = new PackAddress(id, event.stateKey);
+        add(new ImagePack(`${id}/${event.stateKey}`, content, address));
       });
     };
 
@@ -123,25 +119,13 @@ export const useRelevantPacks = (usage: ImageUsage, roomId?: string): ImagePack[
   }, [account, userContent, emoteRooms, states, roomIds, globalRoomIds, localRoomIds, usage]);
 };
 
-const packOfState = (
-  roomId: string,
-  event: Pick<RoomStateEvent, 'stateKey' | 'eventId' | 'content'>
-): ImagePack | undefined => {
-  const content = event.content as PackContent | null;
-  if (!content || typeof content !== 'object') return undefined;
-  return new ImagePack(
-    event.eventId ?? `${roomId}/${event.stateKey}`,
-    content,
-    new PackAddress(roomId, event.stateKey)
-  );
-};
-
-/** Every pack of a room, the deleted ones included. */
-export const useRoomPacks = (roomId: string): ImagePack[] => {
-  const params = useMemo(() => ({ roomId, type: ROOM_PACK }), [roomId]);
-  const states = useStreamItems('roomState', params, useAccount());
-  return useMemo(
-    () => states.flatMap((event) => packOfState(roomId, event) ?? []),
-    [roomId, states]
-  );
+/** What each pack is called: by its own name, else by its room's; null for a room not known. */
+export const usePackNames = (packs: ImagePack[]): (string | null)[] => {
+  const roomIds = packs.flatMap(({ address }) => address?.roomId ?? []);
+  const rooms = useStreamItemsByKey('rooms', {}, useAccount(), roomIds);
+  const names = new Map(rooms.map((room) => [room?.roomId, room?.name]));
+  return packs.map(({ meta, address }) => {
+    if (meta.name) return meta.name;
+    return address ? names.get(address.roomId) ?? null : 'Your Own Pack';
+  });
 };

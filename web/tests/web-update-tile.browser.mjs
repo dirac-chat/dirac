@@ -271,8 +271,8 @@ try {
     });
   }
   await cp(b, rawB, { recursive: true });
-  const bFiles = new Set(await readdir(join(b, 'assets')));
-  const lazyA = (await readdir(join(a, 'assets'))).find((file) => /^EmojiBoard-.*\.js$/.test(file));
+  const bFiles = new Set(await readdir(join(b, 'static')));
+  const lazyA = (await readdir(join(a, 'static'))).find((file) => /^EmojiBoard-.*\.js$/.test(file));
   assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different emoji picker chunks');
   await showBuild(a);
   stop = await serveDist(serving, port);
@@ -624,7 +624,9 @@ try {
     await opened.goto(base);
     await opened
       .getByTestId('backend-start-wait')
-      .getByText(/when the other tab finishes sending messages and files/)
+      .getByText(
+        /This tab will finish loading when the other tab finishes sending messages and files/
+      )
       .waitFor(PATIENCE);
     await shot(opened, `desktop-${scheme}-8-newer-tab-waits-for-upload`);
     // The older tab moves while its user writes, and has something in hand

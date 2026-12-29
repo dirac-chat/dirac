@@ -1,51 +1,33 @@
 import { objectOf, packImageInfo } from './packContent';
+import { textOf, usagesOf } from './packFields';
 import { ImageUsage, PackImage } from './types';
 
+/** One image of a pack, without what is of another kind than expected. */
 export class PackImageReader {
-  public readonly shortcode: string;
+  readonly shortcode: string;
 
-  public readonly url: string;
+  readonly url: string;
 
-  public readonly info: PackImage['info'];
+  readonly body: string | undefined;
 
-  private readonly image: Omit<PackImage, 'url'>;
+  /** What the image says that it is for, if it says anything known. */
+  readonly usage: ImageUsage[] | undefined;
+
+  readonly info: PackImage['info'];
 
   constructor(shortcode: string, url: string, image: Omit<PackImage, 'url'>) {
     this.shortcode = shortcode;
     this.url = url;
-
-    this.image = image;
+    this.body = textOf(image.body);
+    this.usage = usagesOf(image.usage);
     this.info = packImageInfo(image.info);
   }
 
-  /** Reads an entry of a pack; `undefined` for one that is no image. */
+  /** The image under `shortcode`, or undefined where `entry` is none. */
   static fromPackImage(shortcode: string, entry: unknown): PackImageReader | undefined {
     const image = objectOf(entry);
-    const url = image?.url;
-
-    if (!image || typeof url !== 'string') return undefined;
-
+    const url = textOf(image?.url);
+    if (!image || url === undefined) return undefined;
     return new PackImageReader(shortcode, url, image);
-  }
-
-  get body(): string | undefined {
-    const { body } = this.image;
-    return typeof body === 'string' ? body : undefined;
-  }
-
-  get usage(): ImageUsage[] | undefined {
-    const usg = this.image.usage;
-    if (!Array.isArray(usg)) return undefined;
-
-    const knownUsage = usg.filter((u) => u === ImageUsage.Emoticon || u === ImageUsage.Sticker);
-
-    return knownUsage.length > 0 ? knownUsage : undefined;
-  }
-
-  get content(): PackImage {
-    return {
-      ...this.image,
-      url: this.url,
-    };
   }
 }

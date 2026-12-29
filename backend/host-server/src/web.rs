@@ -299,7 +299,7 @@ impl Web {
         // What the web deployment adds to the file for its assets, whose
         // names change with their content.
         rules.push(Rule {
-            pattern: "/assets/*".to_owned(),
+            pattern: "/static/*".to_owned(),
             remove: Vec::new(),
             set: vec![(
                 header::CACHE_CONTROL,
@@ -457,16 +457,27 @@ impl Web {
                 }
             },
             Some(Err(())) => status(StatusCode::INTERNAL_SERVER_ERROR, "could not read the file"),
-            // An address of the app's router, which has no extension. A
-            // missing file is a 404, as on the deployed client.
-            None if !last_segment(path).contains('.') => self.page(page_head),
-            None => status(StatusCode::NOT_FOUND, "not found"),
+            // A missing file is a 404 that nobody keeps; any other address is one of the app's router.
+            None if names_file(path) => status(StatusCode::NOT_FOUND, "not found"),
+            None => self.page(page_head),
         }
     }
 }
 
-fn last_segment(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or("")
+/// The folders of the web client with nothing but files in them, `assets`
+/// those of earlier versions.
+const FOLDERS: [&str; 6] = ["assets", "folds", "legal", "pdfjs", "public", "static"];
+
+/// Whether `path` names a file, and so is never an address of the app's
+/// router.
+fn names_file(path: &str) -> bool {
+    path.split('/')
+        .nth(1)
+        .is_some_and(|folder| FOLDERS.contains(&folder))
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.contains('.'))
 }
 
 pub fn status(code: StatusCode, text: &'static str) -> Response<Body> {
@@ -576,13 +587,52 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_missing_file_is_never_answered_with_the_page() {
+        let (web, dir) = web();
+        std::fs::create_dir_all(dir.join("static")).unwrap();
+        std::fs::write(dir.join("static/index-abcdefgh.js"), "1").unwrap();
+        for path in ["/home", "/home/", "/login", "/staticky"] {
+            let page = web.serve(path, None, None).await;
+            assert_eq!(page.status(), StatusCode::OK, "{path}");
+            assert_eq!(page.headers()["cache-control"], "no-store", "{path}");
+            assert_eq!(
+                page.headers()["content-type"],
+                "text/html; charset=utf-8",
+                "{path}"
+            );
+        }
+        for path in [
+            "/static/index-00000000.js",
+            "/static/without-an-extension",
+            "/static",
+            "/static/",
+            "/assets/without-an-extension",
+            "/public/element-call/elsewhere",
+            "/pdfjs/cmaps/missing",
+            "/legal/missing",
+            "/missing.js",
+            "/home/missing.png",
+        ] {
+            let missing = web.serve(path, None, None).await;
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(missing.headers()["cache-control"], "no-store", "{path}");
+        }
+        let there = web.serve("/static/index-abcdefgh.js", None, None).await;
+        assert_eq!(
+            there.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_host_adds_only_what_the_definition_names() {
         // The app's pages: a server's connect to the server alone, so that the
         // browser never asks the homeserver; the desktop app's tabs are sent
         // the web client's policy alone, as its window is.
         for frame in [CallFrame::Off, CallFrame::Relayed, CallFrame::Open] {
-            for path in ["/", "/index.html", "/home/", "/assets/index.js"] {
+            for path in ["/", "/index.html", "/home/", "/static/index.js"] {
                 assert_eq!(
                     host_policy(Host::Server, Some("https://dirac.example.org"), path, frame)
                         .as_deref(),

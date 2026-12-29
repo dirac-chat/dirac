@@ -5,12 +5,31 @@ import { EmojiTooltip } from '../EmojiTooltip';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { HOVER_POINTER } from '../../utils/pointerInput';
 import * as css from '../../styles/CustomHtml.css';
+import { askForPicture, usePictureHeld } from '../../state/hooks/picturesHeld';
 
 /** A custom emoji in a text: as high as the text's other emoji, whatever size its sender gave it. */
 export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
   const showTooltip = useMediaQuery(HOVER_POINTER);
   const [touch, setTouch] = useState(false);
   const shortcode = (alt || title || '').replace(/^:|:$/g, '');
+  const held = usePictureHeld(props.mxc);
+  if (held) {
+    return (
+      <button
+        type="button"
+        className={css.EmojiName}
+        aria-label={`Show the :${shortcode || 'emoji'}: emoji everywhere until you close Dirac`}
+        title="Show this emoji everywhere until you close Dirac"
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          askForPicture(props.mxc);
+        }}
+      >
+        :{shortcode || 'emoji'}:
+      </button>
+    );
+  }
   const renderEmoji = (ref?: RefCallback<HTMLSpanElement>) => (
     <span
       className={css.EmoticonBase}
@@ -41,7 +60,7 @@ export function CustomEmoji({ title, alt, ...props }: PackMediaProps) {
       position="Top"
       tooltip={
         showTooltip && !touch ? (
-          <EmojiTooltip emoji={props.mxc} roomId={props.roomId}>
+          <EmojiTooltip emoji={props.mxc}>
             :<b>{shortcode}</b>:
           </EmojiTooltip>
         ) : null

@@ -24,6 +24,10 @@ import { scrollToBottom, scrollWithRows } from '../../utils/dom';
  * be read from it meanwhile (`late`), how far a row has moved is taken from the
  * rows alone, and once the view rests the page's position is set to the
  * view's.
+ *
+ * A message one jumped to can be here before those around it, with too little
+ * above or below it to be scrolled to its place. The view is given room there
+ * (`putAt`): the message shows where it stays, and the others come into the room.
  */
 
 /** Some browsers do not say when a scroll has ended: it has after this long. */
@@ -53,6 +57,11 @@ export type RowPlace = {
    * and no space below them, so not by that becoming a scroll position either.
    */
   laid: number;
+  /**
+   * Counted from the bottom, how far up the view was: at most to the end of
+   * the rows, beyond which it can be pulled for a moment on an iPhone or iPad.
+   */
+  up: number;
 };
 
 /**
@@ -97,6 +106,15 @@ export class TimelinePlace {
 
   /** Below the rows; negative: how much of them is out of reach at the bottom. */
   private space = 0;
+
+  private aboveElement?: HTMLElement;
+
+  private belowElement?: HTMLElement;
+
+  /** Room for rows still to come around a message: see `putAt`. */
+  private roomAbove = 0;
+
+  private below = 0;
 
   private finger = false;
 
@@ -211,6 +229,86 @@ export class TimelinePlace {
     this.showSpace();
   };
 
+  /** The elements that are the room above and below the rows. */
+  readonly aboveRef = (element: HTMLElement | null) => {
+    this.aboveElement = element ?? undefined;
+    this.showRoom();
+  };
+
+  readonly belowRef = (element: HTMLElement | null) => {
+    this.belowElement = element ?? undefined;
+    this.showRoom();
+  };
+
+  /** The room below the rows. Counted from the bottom it is part of `space`. */
+  get roomBelow(): number {
+    return this.below;
+  }
+
+  /**
+   * Puts a row `top` px below the top of the view, or as near to it as it can
+   * go. Where the rows do not reach far enough, at most so much room is made
+   * `above` and `below` them; what was made before and is not needed goes.
+   */
+  putAt(row: HTMLElement, top: number, above: number, below: number) {
+    const { scroll } = this;
+    if (!scroll) return;
+    if (!this.fromBottom) {
+      this.roomAbove = 0;
+      this.below = 0;
+      this.showRoom();
+    }
+    const off = () => this.of(row).top - top;
+    scroll.scrollTop += off();
+    const low = Math.min(off(), below);
+    if (low >= 1) {
+      this.below += low;
+      if (this.fromBottom) this.setSpace(this.space + low);
+      else this.showRoom();
+      scroll.scrollTop += off();
+    }
+    const high = Math.min(-off(), above);
+    if (high >= 1) {
+      this.roomAbove += high;
+      this.showRoom();
+      scroll.scrollTop += off();
+    }
+    if (this.fromBottom) this.below = this.roomInView();
+    this.trimRoom();
+  }
+
+  /** How much of the room below the rows is in view, counted from the bottom. */
+  private roomInView(): number {
+    const { scroll } = this;
+    return scroll ? Math.min(this.below, Math.max(0, this.space + scroll.scrollTop)) : 0;
+  }
+
+  /** Takes away the room that is out of view. Nothing in view moves. */
+  trimRoom() {
+    const { scroll } = this;
+    if (!scroll || !(this.roomAbove || this.below)) return;
+    // Counted from the bottom, the space there is trimmed at rest (`settle`).
+    if (this.below && !this.fromBottom) {
+      const hidden = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+      // The height of the rows is told in whole pixels.
+      const left = this.below - Math.max(0, Math.floor(hidden) - 1);
+      this.below = left <= 2 ? 0 : Math.min(this.below, left);
+      this.showRoom();
+    }
+    const over = this.belowStart();
+    if (this.roomAbove && over >= 0) {
+      const by = this.roomAbove;
+      this.roomAbove = 0;
+      this.showRoom();
+      if (!this.fromBottom) scrollWithRows(scroll, -by);
+    }
+  }
+
+  private showRoom() {
+    if (this.aboveElement) this.aboveElement.style.height = `${this.roomAbove}px`;
+    if (this.belowElement && !this.fromBottom) this.belowElement.style.height = `${this.below}px`;
+  }
+
   /** Whether the user has the view in motion, by finger or by a flick. */
   get moving(): boolean {
     return this.finger || this.scrolling;
@@ -270,15 +368,16 @@ export class TimelinePlace {
   belowStart(): number {
     const { scroll } = this;
     if (!scroll) return 0;
-    if (!this.fromBottom) return scroll.scrollTop;
-    return scroll.scrollHeight - scroll.clientHeight + scroll.scrollTop;
+    if (!this.fromBottom) return scroll.scrollTop - this.roomAbove;
+    return scroll.scrollHeight - scroll.clientHeight + scroll.scrollTop - this.roomAbove;
   }
 
   /** From the bottom of the view to the end of the mounted rows. */
   aboveEnd(): number {
     const { scroll } = this;
     if (!scroll) return 0;
-    if (!this.fromBottom) return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+    if (!this.fromBottom)
+      return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight - this.below;
     return -scroll.scrollTop - this.space;
   }
 
@@ -290,6 +389,9 @@ export class TimelinePlace {
   toEnd(keepsScroll = false) {
     const { scroll } = this;
     if (!scroll) return;
+    this.roomAbove = 0;
+    this.below = 0;
+    this.showRoom();
     if (!this.fromBottom) {
       const from = scroll.scrollTop;
       const by = scroll.scrollHeight - scroll.clientHeight - from;
@@ -306,21 +408,38 @@ export class TimelinePlace {
 
   of(row: HTMLElement): RowPlace {
     const { scroll, content } = this;
-    if (!scroll || !content) return { top: 0, laid: 0 };
+    if (!scroll || !content) return { top: 0, laid: 0, up: 0 };
     const box = row.getBoundingClientRect();
     const top = box.top - scroll.getBoundingClientRect().top;
-    if (!this.fromBottom) return { top, laid: box.top - content.getBoundingClientRect().top };
+    if (!this.fromBottom) {
+      return { top, laid: box.top - content.getBoundingClientRect().top, up: 0 };
+    }
     const toEnd = content.getBoundingClientRect().bottom - box.top;
-    return { top, laid: scroll.clientHeight - toEnd + Math.max(0, this.space) };
+    return {
+      top,
+      laid: scroll.clientHeight - toEnd + Math.max(0, this.space),
+      up: Math.min(-scroll.scrollTop, scroll.scrollHeight - scroll.clientHeight),
+    };
   }
 
   /** How far the row was moved since `then` by anything but scrolling. */
   movedSince(then: RowPlace, row: HTMLElement): number {
     const now = this.of(row);
-    if (this.fromBottom || (this.tellsLate && (this.late || !this.atEdge()))) {
-      return now.laid - then.laid;
-    }
-    return now.top - then.top;
+    const byRows = this.fromBottom
+      ? !this.cutShort(then)
+      : this.tellsLate && (this.late || !this.atEdge());
+    return byRows ? now.laid - then.laid : now.top - then.top;
+  }
+
+  /**
+   * Counted from the bottom: whether the rows end before where the view was
+   * then, so that the browser itself moved it to that end.
+   */
+  private cutShort(then: RowPlace): boolean {
+    const { scroll } = this;
+    if (!scroll) return false;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    return then.up > end + 1 && -scroll.scrollTop >= end - 1;
   }
 
   /** At the end of the rows the browser itself may have moved the view: they got shorter. */
@@ -364,7 +483,9 @@ export class TimelinePlace {
     if (!this.fromBottom || this.moving || !scroll || !content) return;
     const rows = content.querySelectorAll('[data-item-id]').length;
     const height = rows ? (content.offsetHeight - Math.max(0, this.space)) / rows : 0;
-    const space = spaceAtRest(this.space, this.rowsBelow, height);
+    // Of the room below the rows, what is in view stays.
+    this.below = this.roomInView();
+    const space = Math.max(spaceAtRest(this.space, this.rowsBelow, height), this.below);
     const by = space - this.space;
     if (Math.abs(by) < 1) return;
     const to = scroll.scrollTop - by;

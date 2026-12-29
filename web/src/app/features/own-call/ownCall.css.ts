@@ -1,10 +1,15 @@
 import { style } from '@vanilla-extract/css';
 import { DefaultReset, color, config, toRem } from 'folds';
 
-/** A phone on its side: the buttons stand beside the call. */
-const SIDEWAYS = '(max-height: 480px) and (min-width: 420px)';
+/**
+ * A phone on its side: the buttons stand beside the call. On a tablet, whose keyboard makes the
+ * call as low beside its chat, they stay where they are.
+ */
+const PHONE = 'phone-call';
+const SIDEWAYS = `${PHONE} (max-height: 480px) and (min-width: 420px)`;
 
 export const Call = style({ width: '100%', minWidth: 0, minHeight: 0, containerType: 'size' });
+export const OnPhone = style({ containerName: PHONE });
 
 export const Body = style({
   display: 'flex',

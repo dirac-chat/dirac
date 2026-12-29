@@ -270,10 +270,15 @@ try {
   await run('reset');
   await run('setting', 'mediaAutoLoad', 'never');
   requests = [];
-  await run('mountMedia', 1, false, largeGif);
-  await page.locator('#root span[data-mxc]').first().hover();
+  await run('mountSticker', largeGif, false);
+  await page.getByRole('button', { name: 'View', exact: true }).hover();
+  await page.waitForTimeout(100);
   assert.equal(await page.locator('img:not([data-pack-poster])').count(), 0);
   assert.equal(requests.length, 0, 'hover bypassed data saver');
+  // An emoji in a message is a part of its text, and waits for nobody.
+  await run('reset');
+  await run('mountMedia', 1, false, largeGif);
+  await page.locator('img:not([data-pack-poster])').waitFor();
   failThumbnail = false;
   animatedResponses = false;
   await run('reset');
@@ -313,10 +318,10 @@ try {
   );
   await run('reset');
   requests = [];
-  await run('mountMedia');
-  await page.getByRole('button', { name: 'Load smile' }).waitFor();
+  await run('mountSticker', undefined, false);
+  await page.getByRole('button', { name: 'View', exact: true }).waitFor();
   assert.equal(requests.length, 0);
-  await page.getByRole('button', { name: 'Load smile' }).click();
+  await page.getByRole('button', { name: 'View', exact: true }).click();
   await page.locator('img:not([data-pack-poster])').waitFor();
   assert.ok(requests.length > 0);
   await run('reset');
@@ -407,8 +412,8 @@ try {
   await page.mouse.up();
   assert.equal(await tile.getAttribute('data-clicked'), 'true', 'the press was lost');
 
-  // In the apps, with auto-load disabled, an emoji in a message or a reaction
-  // shows what the backend keeps on this device, and asks for nothing else.
+  // In the apps, with auto-load disabled, a sticker in a message shows what the
+  // backend keeps on this device, and asks for nothing else.
   await page.evaluate(() => {
     Object.assign(window, {
       __TAURI_INTERNALS__: { convertFileSrc: () => `${window.location.origin}/__media/` },
@@ -418,7 +423,7 @@ try {
   await run('reset');
   requests = [];
   refuseAll = 404;
-  await run('mountMedia', 1, false);
+  await run('mountSticker', undefined, false);
   for (let i = 0; i < 100 && !requests.length; i += 1) await page.waitForTimeout(50);
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('#root img').count(), 0);
@@ -427,7 +432,7 @@ try {
   assert.ok(askedKept <= 2, 'asked again and again for what is not kept');
   refuseAll = 0;
   await run('reset');
-  await run('mountMedia', 1, false);
+  await run('mountSticker', undefined, false);
   await page.locator('#root img:not([data-pack-poster])').first().waitFor({ timeout: 10_000 });
   assert.ok(
     requests.every(({ url }) => new URL(url).searchParams.get('kept') === 'true'),

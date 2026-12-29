@@ -48,6 +48,9 @@ mod large_html;
 // What another of the user's devices did, and calls in rooms not opened here.
 #[path = "live/joined_elsewhere.rs"]
 mod joined_elsewhere;
+// A room this device has just joined.
+#[path = "live/just_joined.rs"]
+mod just_joined;
 // Someone who uses Dirac is never offline for it.
 #[path = "live/whereabouts.rs"]
 mod whereabouts;
@@ -87,8 +90,14 @@ mod kept_names;
 #[path = "live/offline.rs"]
 mod offline;
 
+#[path = "live/first_key.rs"]
+mod first_key;
+
 #[path = "live/bad_network.rs"]
 mod bad_network;
+
+#[path = "live/refusing.rs"]
+mod refusing;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;
@@ -5430,7 +5439,7 @@ async fn a_recovery_whose_signature_is_refused_says_so() {
         .await
         .expect_err("a recovery that could not sign this device");
     assert!(
-        refused.message.contains("could not be signed"),
+        refused.message.contains("couldn’t sign this device"),
         "{refused:?}"
     );
 
@@ -6310,7 +6319,10 @@ async fn recovery_and_backup_are_managed(
             .expect_err("no dropping a replaced change"),
     ] {
         assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
-        assert!(refused.message.contains("replaced"), "{refused:?}");
+        assert!(
+            refused.message.contains("is no longer active"),
+            "{refused:?}"
+        );
     }
     recover(ui, &replaced.recovery_key)
         .await
@@ -9380,16 +9392,17 @@ async fn a_stopped_queue_goes_on_without_sync() {
     };
     let sends_fail = Arc::new(AtomicBool::new(false));
     let syncs_fail = Arc::new(AtomicBool::new(false));
-    let sync_refused = Arc::new(AtomicBool::new(false));
+    // Which of the sync's connections were refused.
+    let refused = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let proxy = {
         let (sends_fail, syncs_fail) = (sends_fail.clone(), syncs_fail.clone());
-        let sync_refused = sync_refused.clone();
+        let refused = refused.clone();
         Proxy::start(&homeserver, move |seen| {
             let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
             let sync = seen.path.ends_with("/sync") && syncs_fail.load(Ordering::SeqCst);
             let send = seen.method == "PUT" && seen.path.contains("/send/");
-            if sync {
-                sync_refused.store(true, Ordering::SeqCst);
+            if sync && let Some(connection) = seen.body["conn_id"].as_str() {
+                refused.lock().unwrap().insert(connection.to_owned());
             }
             if sync || (send && sends_fail.load(Ordering::SeqCst)) {
                 Verdict::Answer(503, down)
@@ -9458,7 +9471,7 @@ async fn a_stopped_queue_goes_on_without_sync() {
     syncs_fail.store(true, Ordering::SeqCst);
     sends_fail.store(true, Ordering::SeqCst);
     ui.until("a sync to be refused", |_| {
-        sync_refused.load(Ordering::SeqCst).then_some(())
+        (!refused.lock().unwrap().is_empty()).then_some(())
     })
     .await;
     ui.request::<p::TimelineSend>(Some(&me), send("first"))
@@ -9488,6 +9501,18 @@ async fn a_stopped_queue_goes_on_without_sync() {
         "the retry waited {:?}",
         retried.elapsed()
     );
+
+    // A request of the other connection can be older than the outage, and is
+    // still answered, up to a long poll later: that is the homeserver heard of
+    // again, and what follows is counted from then.
+    ui.until("both connections to be refused", |_| {
+        let refused = refused.lock().unwrap();
+        ["room-list", "encryption"]
+            .iter()
+            .all(|connection| refused.contains(*connection))
+            .then_some(())
+    })
+    .await;
 
     // Without a retry, the queue waits out its pause, then waits for sync,
     // and says so, and then tries anyway.
@@ -10619,7 +10644,11 @@ async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
 
     // A message on its way when the clear starts: the clear waits for it,
     // and it goes out once.
-    let sends = |proxy: &Proxy| proxy.count("/send/");
+    // Held for so long it may go once more over a new connection, as the same.
+    let sends = |proxy: &Proxy| {
+        let lines = proxy.lines("/send/").into_iter().map(|(_, line)| line);
+        lines.collect::<std::collections::HashSet<_>>().len()
+    };
     let before = sends(&proxy);
     hold_send.store(true, Ordering::SeqCst);
     ui.request::<p::TimelineSend>(Some(&alice), send(IN_FLIGHT))
@@ -19062,7 +19091,9 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
                     (504, json!({}))
                 }));
             }
-            if path.contains("/state/m.room.encryption") {
+            // A room this account just made is asked about by its whole state.
+            let whole_state = path.ends_with("/state");
+            if whole_state || path.contains("/state/m.room.encryption") {
                 if seen.method == "PUT" {
                     if kept.limit_next_write.remove(&room) {
                         return Verdict::Answer(
@@ -19100,6 +19131,19 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
                     .get(&room)
                     .is_some_and(|until| std::time::Instant::now() < *until)
                 {
+                    if whole_state {
+                        // Only what comes first: the creation and the join.
+                        return Verdict::Edit(Box::new(|status, mut body| {
+                            if let Some(events) = body.as_array_mut() {
+                                events.retain(|event| {
+                                    event["type"] == "m.room.create"
+                                        || event["type"] == "m.room.member"
+                                            && event["state_key"] == event["sender"]
+                                });
+                            }
+                            (status, body)
+                        }));
+                    }
                     return Verdict::Answer(
                         404,
                         json!({ "errcode": "M_NOT_FOUND", "error": "Event not found." }),

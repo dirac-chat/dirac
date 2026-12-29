@@ -342,6 +342,9 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: 'dist',
+    // Not `assets`: a browser may have kept the client's page for a year under
+    // the address of a file there that a deployment did not have yet.
+    assetsDir: 'static',
     sourcemap: mode === 'profiling' || process.env.DIRAC_SOURCEMAP === '1',
     // Keep function names readable in profiler attribution for profiling builds.
     minify: mode === 'profiling' ? false : 'esbuild',

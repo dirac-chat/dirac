@@ -1,7 +1,7 @@
 // An edit left open, in the whole app on the mock backend: it is kept like a
 // draft, and the message is open again with the words when its view is back.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, inMacApp, mainViewSuite } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ME = '@robin:example.org';
@@ -78,16 +78,6 @@ const slowDown = async (page, times) => {
     }, 16);
   }, times - 1);
 };
-/** The page of the Mac app, which hears of nothing when the app quits. */
-const inMacApp = ({ context }) =>
-  context.addInitScript(() => {
-    Object.assign(window, { __TAURI__: {} });
-    Object.defineProperty(navigator, 'userAgent', {
-      value:
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
-    });
-    window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
-  });
 const goByAddress = async (view, roomId, name) => {
   await view.page.evaluate((hash) => {
     window.location.hash = hash;
@@ -95,15 +85,15 @@ const goByAddress = async (view, roomId, name) => {
   await opened(view, name);
 };
 /** On a phone, a message is edited in the message box. */
-const pickOnPhone = async (view) => {
+const pickOnPhone = async (view, text = PIER) => {
   const sheet = view.page.getByRole('dialog');
-  await view.message(PIER).last().dispatchEvent('contextmenu');
+  await view.message(text).last().dispatchEvent('contextmenu');
   await sheet.getByRole('button', { name: 'Edit Message', exact: true }).click();
   await sheet.waitFor({ state: 'detached' });
   await view.page.getByText('Editing Message').waitFor();
 };
-const startPhoneEdit = async (view, more) => {
-  await pickOnPhone(view);
+const startPhoneEdit = async (view, more, text = PIER) => {
+  await pickOnPhone(view, text);
   await eventually(() => wordsIn(view.composer), PIER);
   await view.composer.tap();
   await view.page.keyboard.press('End');
@@ -207,6 +197,50 @@ mainViewSuite((check) => {
     assert.equal(await editorOf(view).count(), 0);
     assert.deepEqual(await edits(view), []);
     assert.deepEqual(await stored(view), []);
+  });
+
+  check('one that is taken to go out later is over', { at }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await view.world('queueEdits');
+    const saved = async (count) => eventually(async () => (await edits(view)).length, count);
+    await startEdit(view, PIER, ' at two');
+    await page.keyboard.press('Enter');
+    await saved(1);
+    await go(view, 'Trail Notes');
+    await go(view, 'Harbor Plans');
+    await view.sees(view.message(PIER));
+    await page.waitForTimeout(300);
+    assert.equal(await editorOf(view).count(), 0);
+    assert.deepEqual(await stored(view), []);
+
+    // What is written after that is an edit of its own.
+    await startEdit(view, PIER, ' at two');
+    await view.button('Formatting').first().click();
+    await view.button('Block Quote').waitFor();
+    await page.getByText('Save', { exact: true }).click();
+    await saved(2);
+    await view.button('Block Quote').click();
+    await go(view, 'Trail Notes');
+    await go(view, 'Harbor Plans');
+    const quote = editorOf(view).locator('blockquote');
+    await quote.waitFor();
+    assert.equal((await quote.innerText()).trim(), `${PIER} at two`);
+    assert.equal((await editorOf(view).innerText()).trim(), `${PIER} at two`);
+    await enter(view);
+    await page.keyboard.press('Escape');
+    await editorOf(view).waitFor({ state: 'detached' });
+
+    await startEdit(view, PIER, ' at two');
+    await page.keyboard.press('Enter');
+    await saved(3);
+    // Asked for is not answered yet: without an answer the edit would be kept.
+    await page.waitForTimeout(300);
+    await page.reload();
+    await opened(view, 'Harbor Plans');
+    await view.sees(view.message(PIER));
+    await page.waitForTimeout(300);
+    assert.equal(await editorOf(view).count(), 0);
   });
 
   check('it is there after a reload, once', { at }, async (view) => {
@@ -514,6 +548,105 @@ mainViewSuite((check) => {
     await view.page.waitForTimeout(300);
     assert.equal(await told(view).count(), 0);
     assert.deepEqual(await edits(view), [['$pier', `${PIER} at two`]]);
+  });
+
+  /** On a phone, a save that waits for the message it answers (`event.raw`). */
+  const heldSave = async (view) => {
+    await opened(view, 'Harbor Plans');
+    await view.world('patch', HARBOR, '$pier', {
+      inReplyTo: { eventId: '$tides', event: { t: 'unavailable' } },
+    });
+    await changeElsewhere(view, PIER, { 'm.mentions': { user_ids: ['@ada:example.org'] } });
+    await view.world('hold', 'event.raw');
+    await startPhoneEdit(view, ' at two', `${PIER} (edited)`);
+  };
+  const saves = (view) =>
+    eventually(async () => (await view.asked('event.raw')).length, 1, 'the save is under way');
+
+  check('nothing shows of what is typed while it is saved', { at, phone: true }, async (view) => {
+    const { page } = view;
+    await heldSave(view);
+    await view.button('Send').tap();
+    await saves(view);
+    await page.keyboard.type('xyz');
+    await page.waitForTimeout(200);
+    assert.equal(await wordsIn(view.composer), `${PIER} at two`);
+    await view.world('release', 'event.raw');
+    await page.getByText('Editing Message').waitFor({ state: 'detached' });
+    assert.deepEqual(await edits(view), [['$pier', `${PIER} at two`]]);
+    await eventually(() => wordsIn(view.composer), '');
+  });
+
+  for (const [from, press] of /** @type {[string, (view: any) => Promise<void>][]} */ ([
+    ['the text', (view) => view.page.keyboard.press('Enter')],
+    [
+      'Send',
+      async (view) => {
+        await view.button('Send').focus();
+        await view.page.keyboard.press('Enter');
+      },
+    ],
+  ])) {
+    check(`Escape calls a save off from ${from}`, { at, phone: true }, async (view) => {
+      const { page } = view;
+      await heldSave(view);
+      await press(view);
+      await saves(view);
+      await page.keyboard.press('Escape');
+      await page.getByText('Editing Message').waitFor({ state: 'detached' });
+      await eventually(() => focused(view), 'RoomInput');
+      await view.world('release', 'event.raw');
+      await page.keyboard.type('On');
+      await page.waitForTimeout(300);
+      assert.deepEqual(await edits(view), []);
+      await eventually(() => wordsIn(view.composer), 'On');
+    });
+  }
+
+  check('a sticker sent meanwhile leaves the view alone', { at, phone: true }, async (view) => {
+    const { page } = view;
+    await opened(view, 'Harbor Plans');
+    await view.world('setAccountData', 'im.ponies.user_emotes', {
+      pack: { display_name: 'Mine', usage: ['sticker'] },
+      images: { gull: { url: 'mxc://example.org/gull', body: 'A gull', info: { w: 64, h: 64 } } },
+    });
+    const more = Array.from({ length: 40 }, (_, index) => ({
+      id: `$later-${index}`,
+      sender: '@bram:example.org',
+      text: `Later ${index}`,
+    }));
+    const events = await page.evaluate(
+      (roomId) =>
+        /** @type {any} */ (window).world
+          .eventsOf(roomId)
+          .map(({ id, sender, isOwn, body, ts }) => ({ id, sender, isOwn, body, ts })),
+      HARBOR
+    );
+    await view.world('history', HARBOR, [...events, ...more]);
+    await view.sees(view.message('Later 39'));
+    const mine = 'I can order the planks';
+    const scrolled = () => view.timeline.evaluate((timeline) => timeline.scrollTop);
+    // As a finger does it: on to the top, also when older messages come in above.
+    const goUp = async () => {
+      await view.timeline.evaluate((timeline) => {
+        timeline.scrollTop = 0;
+      });
+      return view.inSight(view.message(mine));
+    };
+    await eventually(goUp, true, 'the message further up');
+    await pickOnPhone(view, mine);
+    const box = page.locator('[data-room-composer]');
+    await box.getByLabel('Emoji', { exact: true }).tap();
+    await box.getByPlaceholder('Search').waitFor();
+    await box.getByRole('button', { name: 'Sticker', exact: true }).tap();
+    const gull = box.getByRole('button', { name: /gull/i }).first();
+    await gull.waitFor();
+    await page.waitForTimeout(300);
+    const before = await scrolled();
+    await gull.tap();
+    await eventually(async () => (await view.asked('timeline.send')).length, 1);
+    await page.waitForTimeout(500);
+    assert.ok(Math.abs((await scrolled()) - before) < 5, 'the view stays');
   });
 
   const deleted = { body: { t: 'redacted' }, editable: false, canReply: false, reactions: [] };
@@ -837,4 +970,136 @@ mainViewSuite((check) => {
     await eventually(() => wordsIn(view.composer), 'Dear all');
     assert.deepEqual(await stored(view), []);
   });
+
+  // --- Two accounts in the same room ---------------------------------------
+
+  const WREN = '@wren:example.org';
+  const shared = { at, start: { secondAccount: true } };
+  /** Goes to an account by its picture in the rail, and to Harbor Plans there. */
+  const toAccount = async (view, name, account) => {
+    await view.page
+      .getByTestId('account-home')
+      .and(view.page.getByLabel(`${name}: Home`))
+      .click();
+    await eventually(
+      () => view.page.evaluate(() => document.documentElement.dataset.account),
+      account
+    );
+    await go(view, 'Harbor Plans');
+  };
+  const toWren = (view) => toAccount(view, 'Wren Vale', WREN);
+  const toRobin = (view) => toAccount(view, 'Robin Vale', ME);
+  /** Who saved which words. */
+  const savedBy = async (view) => {
+    const calls = await view.page.evaluate(() => /** @type {any} */ (window).mockBackend.calls());
+    return calls
+      .filter(({ method }) => method === 'timeline.edit')
+      .map(({ account, params }) => [account, params.itemId, params.content.body]);
+  };
+  /** Nothing of an edit shows: no box, no line that offers one, no words. */
+  const nothingOf = async (view, words) => {
+    // One that was kept opens a moment after its room.
+    await view.page.waitForTimeout(500);
+    assert.equal(await editorOf(view).count(), 0);
+    assert.equal(await waits(view).count(), 0);
+    assert.equal(await wordsIn(view.composer), '');
+    assert.equal(await view.page.getByText(words).count(), 0);
+  };
+
+  check('an edit left open stays with the account that began it', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await toWren(view);
+    await nothingOf(view, 'at two');
+    // The other one edits the same message.
+    await startEdit(view, PIER, ' at nine');
+    await toRobin(view);
+    await editing(view, `${PIER} at two`);
+    assert.deepEqual(await savedBy(view), []);
+    await enter(view);
+    await view.page.keyboard.press('Enter');
+    await eventually(() => savedBy(view), [[ME, '$pier', `${PIER} at two`]]);
+    await editorOf(view).waitFor({ state: 'detached' });
+    await toWren(view);
+    await editing(view, `${PIER} at nine`);
+    await enter(view);
+    await view.page.keyboard.press('Enter');
+    await eventually(
+      () => savedBy(view),
+      [
+        [ME, '$pier', `${PIER} at two`],
+        [WREN, '$pier', `${PIER} at nine`],
+      ]
+    );
+  });
+
+  check('and after a reload with the other account open', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await startEdit(view, PIER, ' at two');
+    await toWren(view);
+    await view.page.reload();
+    await opened(view, 'Harbor Plans');
+    await nothingOf(view, 'at two');
+    await toRobin(view);
+    await editing(view, `${PIER} at two`);
+    assert.deepEqual(await savedBy(view), []);
+  });
+
+  check('one saved as the account is left goes out for it, once', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await view.world('hold', 'timeline.edit');
+    await startEdit(view, PIER, ' at two');
+    await view.page.keyboard.press('Enter');
+    await eventually(() => savedBy(view), [[ME, '$pier', `${PIER} at two`]]);
+    await toWren(view);
+    await view.world('release', 'timeline.edit');
+    await view.page.waitForTimeout(500);
+    assert.equal(await editorOf(view).count(), 0);
+    assert.equal(await waits(view).count(), 0);
+    await toRobin(view);
+    // "(edited)" stands behind the words.
+    await view.timeline.getByText(`${PIER} at two`).waitFor();
+    assert.equal(await editorOf(view).count(), 0);
+    assert.equal((await savedBy(view)).length, 1);
+  });
+
+  check('one that fails then waits with the account that began it', shared, async (view) => {
+    await opened(view, 'Harbor Plans');
+    await view.world('hold', 'timeline.edit');
+    await view.world('refuse', 'timeline.edit');
+    await startEdit(view, PIER, ' at two');
+    await view.page.keyboard.press('Enter');
+    await eventually(async () => (await savedBy(view)).length, 1);
+    await toWren(view);
+    await view.world('release', 'timeline.edit');
+    await nothingOf(view, 'at two');
+    await toRobin(view);
+    await editing(view, `${PIER} at two`);
+    assert.equal((await savedBy(view)).length, 1);
+  });
+
+  check(
+    'on a phone too it stays with the account that began it',
+    { ...shared, phone: true },
+    async (view) => {
+      const { page } = view;
+      await opened(view, 'Harbor Plans');
+      await startPhoneEdit(view, ' at two');
+      const change = async (name, account) => {
+        await page.evaluate((hash) => {
+          window.location.hash = hash;
+        }, '/home/');
+        await toAccount(view, name, account);
+      };
+      await change('Wren Vale', WREN);
+      await nothingOf(view, 'at two');
+      assert.equal(await page.getByText('Editing Message').count(), 0);
+      await change('Robin Vale', ME);
+      await page.getByText('Editing Message').waitFor();
+      await eventually(() => wordsIn(view.composer), `${PIER} at two`);
+      await view.composer.tap();
+      await view.button('Send').tap();
+      await eventually(() => savedBy(view), [[ME, '$pier', `${PIER} at two`]]);
+    }
+  );
 });

@@ -64,6 +64,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The fixture shares what the web client's suites are written with.
+      - name: Install the web client's dependencies
+        run: npm ci --prefix web
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
         env:

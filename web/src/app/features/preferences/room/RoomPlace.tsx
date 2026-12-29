@@ -37,6 +37,7 @@ import { RoomEmojisPage } from './pages/RoomEmojisPage';
 import * as css from '../frame.css';
 import * as rows from '../rows.css';
 import { RunsOn } from '../../../styles/RunsOn.css';
+import { chatPerson } from '../../../state/rooms';
 
 type RoomPage = {
   id: RoomPageId;
@@ -197,7 +198,9 @@ function RoomSettings({
       />
     ));
 
-  const face = <RoomFace id={roomId} name={room.name} picture={room.avatarUrl} />;
+  const face = (
+    <RoomFace id={roomId} name={room.name} picture={room.avatarUrl} person={chatPerson(room)} />
+  );
   const menu = (
     <PageNav size="400">
       <PageNavHeader outlined={false}>
@@ -275,6 +278,7 @@ function RoomSettings({
                           id={roomId}
                           name={room.name}
                           picture={room.avatarUrl}
+                          person={chatPerson(room)}
                           size={small}
                           round={6}
                         />

@@ -179,35 +179,43 @@ export function AuthLayout() {
   const maxHeight = useAuthKeyboard();
 
   return (
-    <Scroll className={css.Window} variant="Background" size="300" hideTrack style={{ maxHeight }}>
-      <main className={css.Frame}>
-        <Brand />
-        <div className={css.Page} data-tall={page.tall || undefined}>
-          <Text as="h1" size="H2">
-            {page.title}
-          </Text>
-          <ServerPicker
-            server={server}
-            serverList={config.homeserverList ?? []}
-            allowCustomServer={config.allowCustomHomeservers}
-            onServerChange={pick}
-            onEditedChange={setEdited}
-          />
-          {leftFailure && <Problem>{leftFailure}</Problem>}
-          <AuthServerProvider value={server}>
-            <ServerLookupProvider value={lookup}>
-              <ServerPendingProvider value={edited}>
-                <KeptFieldsScope key={page.name}>
-                  {/* No form reads an address that is not for its homeserver. */}
-                  {corrected && <Outlet key={page.name} />}
-                </KeptFieldsScope>
-              </ServerPendingProvider>
-            </ServerLookupProvider>
-          </AuthServerProvider>
-          <AuthProxySetting />
-        </div>
-        <Footer />
-      </main>
-    </Scroll>
+    <div className={css.Window}>
+      <Scroll
+        className={css.Around}
+        variant="Background"
+        size="300"
+        hideTrack
+        style={{ maxHeight }}
+      >
+        <main className={css.Frame}>
+          <Brand />
+          <div className={css.Page} data-tall={page.tall || undefined}>
+            <Text as="h1" size="H2">
+              {page.title}
+            </Text>
+            <ServerPicker
+              server={server}
+              serverList={config.homeserverList ?? []}
+              allowCustomServer={config.allowCustomHomeservers}
+              onServerChange={pick}
+              onEditedChange={setEdited}
+            />
+            {leftFailure && <Problem>{leftFailure}</Problem>}
+            <AuthServerProvider value={server}>
+              <ServerLookupProvider value={lookup}>
+                <ServerPendingProvider value={edited}>
+                  <KeptFieldsScope key={page.name}>
+                    {/* No form reads an address that is not for its homeserver. */}
+                    {corrected && <Outlet key={page.name} />}
+                  </KeptFieldsScope>
+                </ServerPendingProvider>
+              </ServerLookupProvider>
+            </AuthServerProvider>
+            <AuthProxySetting />
+          </div>
+          <Footer />
+        </main>
+      </Scroll>
+    </div>
   );
 }

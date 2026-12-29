@@ -181,7 +181,7 @@ export const buildHarnesses = async (
 /** The content type and cache rule a file of a build is served with. */
 export const headersOf = (name) => ({
   'Content-Type': CONTENT_TYPES.get(path.extname(name).toLowerCase()) ?? 'application/octet-stream',
-  'Cache-Control': name.startsWith('assets/') ? 'public, max-age=3600, immutable' : 'no-cache',
+  'Cache-Control': name.startsWith('static/') ? 'public, max-age=3600, immutable' : 'no-cache',
 });
 
 /** Finds what a page asks for among the files of `web` itself. */

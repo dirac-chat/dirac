@@ -45,9 +45,12 @@ test('an update reload carries the composer on screen and the parked drafts, and
   assert.deepEqual(after.get(roomIdToMsgDraftAtomFamily(parked)), paragraph('Back to this later'));
   assert.equal(after.get(roomIdToReplyDraftAtomFamily(parked))?.eventId, '$answered');
 
+  // Several loads that failed came between, with their pauses.
+  assert.equal(restoreCarry(createStore(), read, 1_000 + 120_000), 2);
+
   // A carry left by some earlier load is not put back.
   const later = createStore();
-  assert.equal(restoreCarry(later, read, 1_000 + 61_000), 0);
+  assert.equal(restoreCarry(later, read, 1_000 + 301_000), 0);
   assert.deepEqual(later.get(roomIdToMsgDraftAtomFamily(open)), []);
   assert.equal(collectCarry(createStore()).drafts.length >= 0, true);
 });
@@ -100,6 +103,6 @@ test('an update reload keeps an edit for its view and the reading position for i
 
   assert.equal(carriedPositionIn('@blake:example.org', room), undefined);
   assert.equal(carriedPositionIn(account, room), '$older');
-  assert.equal(takeCarriedPosition(account, room, '$older'), 120);
+  assert.equal(takeCarriedPosition(account, room, '$older')?.top, 120);
   assert.equal(carriedPositionIn(account, room), undefined);
 });
