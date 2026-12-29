@@ -352,8 +352,9 @@ await mainViewSuite((check) => {
     },
     {
       what: 'one in a thread',
-      hit: found('order', inThread('The pier')),
-      leads: '$order',
+      hit: found('inside', inThread('The pier')),
+      world: [['push', HARBOR, message('inside', inThread('Inside'), { threadRoot: '$planks' })]],
+      leads: '$inside',
       thread: '$planks',
     },
     {
@@ -395,6 +396,23 @@ await mainViewSuite((check) => {
       }
     );
   });
+
+  check(
+    'one that its thread does not hold is shown in the room, and Back leads to the results',
+    {
+      at: onPage(),
+      world: [...inIndex(HARBOR), ['setFindings', [found('order', inThread('The pier'))]]],
+    },
+    async (view) => {
+      await opens(view, 'order').click();
+      await view.message('See you at the pier').waitFor();
+      await eventually(() => address(view).replace(/\/$/, ''), '/home/#harbor:example.org/$order');
+      await view.page.goBack();
+      await rowOf(view, 'order').waitFor();
+      await view.page.waitForTimeout(500);
+      assert.equal(await rowOf(view, 'order').count(), 1);
+    }
+  );
 
   [`/home/search/?term=note`, `/home/${TRAIL}?search=1&mode=encrypted&term=note`].forEach((at) =>
     check(
@@ -483,6 +501,8 @@ await mainViewSuite((check) => {
       children: [{ roomId: ATTIC, via: [], suggested: false, ts: 1 }],
     });
     await view.world('setSpaces', ['!guild:example.org', '!crafts:example.org'].map(inSpace));
+    // Home does not list it any more: the app knows of the spaces.
+    await page.locator(`[data-room-id="${ATTIC}"]`).waitFor({ state: 'detached' });
     await view.world('holdRoom', ATTIC);
     await page.keyboard.press('ControlOrMeta+k');
     const box = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
@@ -534,6 +554,51 @@ await mainViewSuite((check) => {
       await eventually(() => address(view).includes('/$lost'), false);
       await page.waitForTimeout(500);
       assert.equal(await view.world('timesAsked', '$lost'), 2);
+    }
+  );
+
+  check(
+    'a room chosen while a thread is searched for a message it does not hold is gone to',
+    {
+      ...slowly,
+      world: [
+        ...inIndex(TRAIL),
+        longTrail,
+        [
+          'setFindings',
+          [
+            found(
+              'note-600',
+              {
+                msgtype: 'm.text',
+                body: 'Trail note 600',
+                'm.relates_to': { rel_type: 'm.thread', event_id: '$note-7' },
+              },
+              { room: TRAIL }
+            ),
+          ],
+        ],
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      const inTheThread = () => address(view).includes('thread=$note-7');
+      await view.button('Keep off').click();
+      await view.message('Trail note 600').waitFor();
+      await view.world('holdTimelines');
+      await opens(view, 'note-600').click();
+      await eventually(inTheThread, true);
+      await chooseAttic(view);
+      await view.world('releaseTimelines');
+      // Shorter than a room is looked up for before it opens in any case.
+      await page.waitForTimeout(1500);
+      assert.ok(inTheThread(), address(view));
+      await view.world('releaseRoom', ATTIC);
+      await view.message('Boxes are upstairs').waitFor();
+      // Back in the thread, the room takes its place as ever.
+      await page.goBack();
+      await eventually(inTheThread, false);
+      assert.ok(address(view).includes('/$note-600'), address(view));
     }
   );
 
