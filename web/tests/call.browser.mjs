@@ -270,10 +270,10 @@ const loudnessByStatistics = (page) =>
     .locator('body')
     .evaluate(async () => {
       const read = async () => {
+        const own = /** @type {any} */ (window);
         /** @type {RTCPeerConnection[]} */
-        const open = /** @type {any} */ ((window).testConnections ?? []).filter(
-          (one) => one.connectionState !== 'closed'
-        );
+        const made = own.testConnections ?? [];
+        const open = made.filter((one) => one.connectionState !== 'closed');
         const all = await Promise.all(open.map((one) => one.getStats()));
         return new Map(
           all.flatMap((stats, i) =>
