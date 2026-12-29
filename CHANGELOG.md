@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.36] - 2026-12-29
+
 ### Fixes
 
 - You no longer lose your place in older messages when you resize the window, open or close a side panel, or turn your phone or tablet.
