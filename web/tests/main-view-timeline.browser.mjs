@@ -30,7 +30,7 @@ const onMac = (view) =>
 const SCREENS = [['', undefined]];
 /** @type {[string, object | undefined][]} */
 const TRACKPADS = [['', undefined]];
-if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit') {
+if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit' || process.platform !== 'linux') {
   SCREENS.push([', on an iPad', IPAD]);
   TRACKPADS.push([', on an iPad with a trackpad', IPAD_WITH_TRACKPAD]);
 }
