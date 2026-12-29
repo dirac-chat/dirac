@@ -415,7 +415,7 @@ test('MainActivity handles Back, resume, WebView version, notification taps, and
   // Retains notification taps delivered before the plugins load.
   assert.match(
     activity,
-    /override fun onNewIntent\(intent: Intent\) \{[^}]*DiracNotifications\.offerTap\(intent\)\s+super\.onNewIntent\(intent\)/
+    /override fun onNewIntent\(intent: Intent\) \{[^}]*return\s*\}[^}]*DiracNotifications\.offerTap\(intent\)\s+super\.onNewIntent\(intent\)/
   );
   // The page gets the system bars and the cutout; the keyboard stays the activity's padding.
   assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
@@ -544,6 +544,11 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   );
   // On Android 10 and 11 only once Restart covers it, or the screen can be
   // black until Android has a picture for Restart.
+  // Opened again meanwhile, it gives that intent to Restart too.
+  assert.match(
+    created,
+    /if \(passing\) \{\s*super\.onNewIntent\(Intent\(\)\)\s*this\.intent = intent\s*Restart\.over\(this\)\s*return\s*\}/
+  );
   assert.match(created, /override fun onStop\(\) \{\s*super\.onStop\(\)\s*if \(passing\) finish\(\)\s*\}/);
   assert.match(RESTART, /val STAYS_UNTIL_COVERED = Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.S\n/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityResumed\(activity: Activity\) \{\s*if \(!ours\(activity\) \|\| Restart\.leaving\) return/);

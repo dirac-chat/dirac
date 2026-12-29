@@ -372,6 +372,15 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onNewIntent(intent: Intent) {
+    // Opened again before Restart covered it, it is over Restart, which
+    // Android may have finished by now: over once more. Nothing of the
+    // intent stays in this process, as in onCreate.
+    if (passing) {
+      super.onNewIntent(Intent())
+      this.intent = intent
+      Restart.over(this)
+      return
+    }
     // Android can deliver the tap to a restored task before Tauri loads its plugins.
     DiracNotifications.offerTap(intent)
     super.onNewIntent(intent)
