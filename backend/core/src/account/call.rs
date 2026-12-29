@@ -415,9 +415,11 @@ impl Watch {
 
 /// Says, asked later and at once, whether the call `id` still runs in `room`,
 /// the room's stored members lack nobody's leave this device could know of
-/// (`Room::members_known_since`), and no sync brought anything of the
-/// room since now: that may be that somebody left it, or the call. The SDK
-/// notes what a sync skipped before it tells of the sync, or saves it.
+/// (`Room::members_known_since`), and nothing of the room came since now, by a
+/// sync or an answer about a member: that may be that somebody left it, or the
+/// call. What is told of the members of other rooms does not count, unless it
+/// is more than the channel holds. The SDK notes what a sync skipped before it
+/// tells of the sync, or saves it.
 fn unchanged(
     calls: Arc<Mutex<Option<Running>>>,
     id: String,
@@ -425,7 +427,23 @@ fn unchanged(
     members_told: &MembersTold,
 ) -> impl Fn() -> bool + use<> {
     let news = room.client().subscribe_to_room_updates(room.room_id());
-    let told = members_told.subscribe();
+    // None once something of this room was told.
+    let told = Mutex::new(Some(members_told.subscribe()));
+    let nothing_told = {
+        let room_id = room.room_id().to_owned();
+        move || {
+            use tokio::sync::broadcast::error::TryRecvError;
+            let mut told = told.lock().unwrap();
+            while let Some(news) = told.as_mut() {
+                match news.try_recv() {
+                    Ok(changed) if changed.room_id != room_id => {}
+                    Err(TryRecvError::Empty) => return true,
+                    _ => *told = None,
+                }
+            }
+            false
+        }
+    };
     let epoch = room.state_epoch();
     let gap = room.members_gap_at();
     move || {
@@ -434,7 +452,7 @@ fn unchanged(
             && room.members_gap_at() == gap
             && room.state_epoch() == epoch
             && news.is_empty()
-            && told.is_empty()
+            && nothing_told()
     }
 }
 
@@ -1524,7 +1542,30 @@ mod tests {
         assert!(still());
         // Another room is no news of this one.
         let other = room_id!("!other:example.org");
-        crate::account::fake::sync_joined_room(&server, &client, other).await;
+        let other = crate::account::fake::sync_joined_room(&server, &client, other).await;
+        assert!(still());
+        // Nor is what is answered about somebody there.
+        let about = async |room: &matrix_sdk::Room| {
+            let user = matrix_sdk::ruma::user_id!("@carl:example.org");
+            let event = json!({
+                "type": "m.room.member", "event_id": "$carl", "sender": user,
+                "state_key": user, "origin_server_ts": 1,
+                "content": { "membership": "join" },
+            });
+            let event = matrix_sdk::ruma::serde::Raw::new(&event);
+            let event = event.unwrap().cast_unchecked();
+            let asked = matrix_sdk::ruma::time::Instant::now();
+            let mut changed = told.subscribe();
+            told.answered(room, user, event, asked).await;
+            assert!(changed.try_recv().is_ok(), "it was not taken in");
+        };
+        about(&other).await;
+        assert!(still());
+        about(&room).await;
+        assert!(!still());
+        assert!(!still(), "that holds");
+
+        let still = since_now();
         assert!(still());
         // Somebody leaves the call.
         let left = json!({
@@ -1740,6 +1781,53 @@ mod tests {
         sync(&active, &[], &[], true).await;
         assert!(check(phone()).await.is_err());
         assert_eq!(lists(), fetched + 1);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Somebody known only by the answer to an early question is shown in the
+    /// open call, and gets no key until the stored members have them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whoever_an_early_answer_shows_in_the_call_gets_no_key_by_it() {
+        use crate::account::members_told::tests::{ANN, ann, in_call, me, sync};
+        use std::time::Duration;
+        let members = Arc::new(Mutex::new(vec![me()]));
+        let (account, active, dir, log, room) = in_hall({
+            let members = members.clone();
+            move || (200, json!({ "chunk": *members.lock().unwrap() }))
+        })
+        .await;
+        assert!(active.fetch_members(&room, MembersFor::Lacking).await);
+        // Ann comes to the room and its call, and the sync gives the call alone.
+        let joined = ann("$ann", "Ann", "join", 1);
+        members.lock().unwrap().push(joined);
+        sync(&active, &[], &[in_call(3_600_000)], false).await;
+        room.mark_members_missing();
+        let shown = async || active.roster(&room).await.unwrap().devices().len();
+        assert_eq!(shown().await, 0);
+        let check = key_check(&active, &room).await;
+        let ann = OwnedUserId::try_from(ANN).unwrap();
+        let phone = vec![(ann.clone(), OwnedDeviceId::from("PHONE"))];
+
+        active.look_for_callers(&room).await;
+        active.ask_for_callers();
+        let answered = async {
+            while shown().await == 0 {
+                matrix_sdk::sleep::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let answered = matrix_sdk::timeout::timeout(answered, Duration::from_secs(60)).await;
+        answered.expect("Ann is not shown in the call");
+        assert_eq!(shown().await, 1);
+        assert!(check(phone.clone()).await.unwrap().devices.is_empty());
+        assert_eq!(lists(&log), 1, "the list was not asked for again");
+
+        // The call asks for them by itself, and then they get one.
+        active.load_member(&room, &ann, MembersFor::Caller).await;
+        assert_eq!(check(phone.clone()).await.unwrap().devices, phone);
+        assert_eq!(shown().await, 1);
+        assert_eq!(lists(&log), 1);
 
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
