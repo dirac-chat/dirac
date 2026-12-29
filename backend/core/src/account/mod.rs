@@ -231,18 +231,29 @@ enum Closing {
 }
 
 /// Whether a request that may make a session is out (see `unless_closing`).
-struct Asking(watch::Sender<bool>);
+struct Asking {
+    out: watch::Sender<bool>,
+    /// Sends it, and nothing that is to go on after a removal.
+    client: Client,
+}
+
+/// How long a removal waits for the answer to a request that may make a
+/// session: past the request's own limit.
+const MADE_PATIENCE: Duration = Duration::from_secs(45);
 
 impl Asking {
-    fn new() -> Self {
-        Self(watch::channel(false).0)
+    fn new(client: &Client) -> Self {
+        Self {
+            out: watch::channel(false).0,
+            client: client.clone(),
+        }
     }
 
     /// Sends `request`, which is out until it is answered.
     async fn answered<T>(&self, request: impl std::future::Future<Output = T>) -> T {
-        self.0.send_replace(true);
+        self.out.send_replace(true);
         let answer = request.await;
-        self.0.send_replace(false);
+        self.out.send_replace(false);
         answer
     }
 }
@@ -2214,14 +2225,16 @@ impl Inner {
     /// Runs `work` unless the account is shut down or removed first, in
     /// which case it is dropped where it stands. A removal lets a request
     /// that may make a session come back first (`asking`): dropped, it would
-    /// leave a device on the homeserver that nobody knows of.
+    /// leave a device on the homeserver that nobody knows of. One that still
+    /// waits to be sent, as the homeserver refuses requests for a while, is
+    /// not sent any more.
     async fn unless_closing<T>(
         &self,
         asking: &Asking,
         work: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
         let mut closing = self.closing.subscribe();
-        let mut out = asking.0.subscribe();
+        let mut out = asking.out.subscribe();
         let closed = async move {
             let how = match closing.wait_for(|c| *c != Closing::Open).await {
                 Ok(how) => *how,
@@ -2229,12 +2242,17 @@ impl Inner {
                 Err(_) => Closing::ShutDown,
             };
             if how == Closing::Removed {
+                asking.client.http_client().end_requests(MADE_PATIENCE);
                 let _ = out.wait_for(|out| !*out).await;
             }
             how
         };
         pin_mut!(work, closed);
         match select(work, closed).await {
+            Either::Left((Err(error), _)) => {
+                let removed = Some(*self.closing.borrow()).filter(|how| *how == Closing::Removed);
+                Err(removed.and_then(Closing::error).unwrap_or(error))
+            }
             Either::Left((result, _)) => result,
             Either::Right((how, _)) => Err(how.error().unwrap_or_else(|| {
                 BackendError::new(ErrorCode::Cancelled, "the account was shut down")

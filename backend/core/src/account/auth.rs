@@ -3012,7 +3012,7 @@ impl Inner {
         let uia = Uia::new(asker, probe.homeserver()).email(probe.clone(), EmailPurpose::Register);
         // The user may take their time over the homeserver's questions; a
         // shutdown or a removal does not wait for them.
-        let asking = Asking::new();
+        let asking = Asking::new(&probe);
         let response = self
             .unless_closing(
                 &asking,
@@ -3247,7 +3247,7 @@ impl Inner {
         // gateway that gives up during an outage, a connection cut, the app
         // stopped while waiting) leaves the device with nothing the
         // homeserver takes. Sessions signed in before still renew.
-        let asking = Asking::new();
+        let asking = Asking::new(&discovered.probe);
         let response = self
             .unless_closing(&asking, async {
                 let sent = discovered
@@ -6238,6 +6238,59 @@ pub(super) mod tests {
                 log.lock().unwrap().iter().filter(logouts).count(),
                 usize::from(answers)
             );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// What the homeserver has not seen yet, as it refuses requests for a
+    /// while, is not sent after the user gave it up: neither a login nor a
+    /// registration, which would make the account and take its name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_keeps_back_what_waits_to_be_sent() {
+        for registers in [false, true] {
+            let (homeserver, log) = fake::homeserver_logged(|received| {
+                fake::basics(received).unwrap_or_else(|| {
+                    let refused = json!({
+                        "errcode": "M_UNKNOWN",
+                        "error": "Not now",
+                        "retry_after_ms": 20_000,
+                    });
+                    (503, refused)
+                })
+            })
+            .await;
+            let (account, _claims, dir) = test_account(&homeserver).await;
+            let refused = account.inner.login_password(password(&homeserver)).await;
+            refused.expect_err("the homeserver refuses it");
+            let waiting = tokio::spawn({
+                let (inner, server) = (account.inner.clone(), homeserver.clone());
+                async move {
+                    if !registers {
+                        return inner.login_password(password(&server)).await.map(|_| ());
+                    }
+                    let params = RegisterParams {
+                        server,
+                        username: "me".to_owned(),
+                        password: "a password".to_owned(),
+                        device_name: None,
+                    };
+                    let conn = Connection::new(Arc::new(|_| {}));
+                    let registered = inner.register(params, &Asker::new(conn, 1)).await;
+                    registered.map(|_| ())
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!waiting.is_finished(), "it waits to be sent");
+            let removed = tokio::time::timeout(std::time::Duration::from_secs(10), account.wipe());
+            removed.await.expect("at once").expect("removed");
+            let error = waiting.await.unwrap().expect_err("given up");
+            assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+            let sent = |what: &str| {
+                let log = log.lock().unwrap();
+                log.iter().filter(|one| one.contains(what)).count()
+            };
+            assert_eq!(sent("POST /_matrix/client/v3/login"), 1);
+            assert_eq!(sent("POST /_matrix/client/v3/register"), 0);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
