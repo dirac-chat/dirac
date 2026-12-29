@@ -5,7 +5,7 @@ import type { TimelineItem } from '../../../backend/protocol.gen';
 const WAIT_MS = 1000;
 
 /** The ID of the oldest event (`step` 1) or the newest (-1), whatever stands before or after it. */
-const outermostEvent = (items: ReadonlyArray<TimelineItem>, step: 1 | -1) => {
+export const outermostEvent = (items: ReadonlyArray<TimelineItem>, step: 1 | -1) => {
   let index = step === 1 ? 0 : items.length - 1;
   while (index >= 0 && index < items.length && items[index].kind !== 'event') index += step;
   return items[index]?.id;
