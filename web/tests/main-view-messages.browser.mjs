@@ -125,7 +125,12 @@ await mainViewSuite((check) => {
         body: {
           t: 'message',
           eventType: 'm.room.message',
-          content: { msgtype: 'm.image', body: `${id}.png`, info: { w: 80, h: 60 } },
+          content: {
+            msgtype: 'm.image',
+            body: `${id}.png`,
+            url: `mxc://example.org/${id.slice(1)}`,
+            info: { w: 80, h: 60 },
+          },
         },
       });
       await view.world('push', '!notices:example.org', picture('$gate'), picture('$fence'));
@@ -522,13 +527,26 @@ await mainViewSuite((check) => {
       await view.act(TIDES, 'Copy Link');
       await view.copies(`https://matrix.to/#/${HARBOR}/$tides?via=example.org`);
 
-      await view.act(TIDES, 'Pin Message');
+      // A menu that opened before the app was told of the last change offers the
+      // same as before, for as long as it is open.
+      const pins = async (item) => {
+        const offers = async () => {
+          await view.openMenu(TIDES);
+          if ((await view.offered()).includes(item)) return true;
+          await page.keyboard.press('Escape');
+          await view.button('Copy Text').waitFor({ state: 'detached' });
+          return false;
+        };
+        await eventually(offers, true, item);
+        await view.choose(item);
+      };
+      await pins('Pin Message');
       const tides = (pinned) => ({ roomId: HARBOR, eventId: '$tides', pinned });
       await view.askedFor('room.setPinned', tides(true));
-      await view.act(TIDES, 'Unpin Message');
+      await pins('Unpin Message');
       await view.askedFor('room.setPinned', tides(true), tides(false));
       await view.world('refuse', 'room.setPinned');
-      await view.act(TIDES, 'Pin Message');
+      await pins('Pin Message');
       await page.getByText('The message was not pinned: Not now.').waitFor();
 
       await view.world('patch', HARBOR, '$pier', { receipts: [{ userId: BRAM, ts: 0 }] });
