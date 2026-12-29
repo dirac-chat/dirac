@@ -5,7 +5,7 @@ Harness suites mount real components against mocks and local `fixtures/` in a Ch
 Live browser suites open the real app and its WebAssembly backend against a homeserver.
 `account-ownership`, `account-switch`, `add-account`, `add-account-reload`, `app`, `back-button`,
 `backend`, `backup-restore`, `backup-restore-large`, `backup-restore-resume`, `backup-upload-retry`, `banner-live`, `beside-room`,
-`block-mentions`, `call`, `call-devices`, `call-latency`, `call-legacy`, `call-members`, `composer`, `connection-flap`, `crypto`, `delete-account`, `devtools`,
+`block-mentions`, `call`, `call-devices`, `call-latency`, `call-legacy`, `call-members`, `call-slots`, `composer`, `connection-flap`, `crypto`, `delete-account`, `devtools`,
 `dialog-escape`, `dm-from-v193`, `dm-reads`, `downloads`, `edit-echo`, `encrypted-first-message`, `held-message`, `home-addresses`,
 `home-list`, `home-phone`, `ignored-quotes`, `inbox`, `ipad`, `join`, `kept-acts`, `kept-lists`, `kept-rows`, `kept-start`, `long-timeline`, `mark-read`,
 `media-filter`, `media-outage`, `member-sections`, `members`, `message-details`,
@@ -126,6 +126,8 @@ The `call-devices` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and two ac
 
 The `call-members` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and four accounts, each behind a proxy of its own. It measures who hears and sees whom by what the decoders give out, so it says how many seconds each took: `CALL_MEMBERS_DELAY_MS` makes the homeserver slow with a room's member list, `CALL_MEMBERS_REFUSED_MS` sets how long it turns the list down while someone comes to a running call, and `CALL_MEMBERS_LIMIT_MS` while a call starts.
 
+The `call-slots` suite needs what `call-members` needs, and runs in Firefox unless `CALL_TEST_BROWSER` says `chromium`. Four people come to a call and two leave, so that the first one's connection has used every slot it began with; then `CALL_SLOTS_JOINS` people come and go, and the first must hear and see each of them. After that a microphone, a camera, a shared screen, a connection made again in place and someone leaving meanwhile must work with those slots. `CALL_TEST_NO_SCRIPT=1` runs it as the negative control, without the part of Dirac's script in the call's frame that Firefox needs: about one in three goes unheard or unseen then, so give it 12 or more.
+
 With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both call suites run each account on a Dirac server of its own, which they start on `CALL_TEST_SERVER_PORT` (by default 8098) and the port after it, instead of on the backend in the browser: Element Call runs in the tab as always, and its widget driver and the call's keys are the server's.
 
 | Suite | Command | Port | Address variable | Other variables |
@@ -183,6 +185,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | call-legacy | `node tests/call-legacy.browser.mjs` | 8096 (and five from `CALL_TEST_PORT_BASE`, by default 8693) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_LIVEKIT`, `CALL_TEST_LIVEKIT_KEY`, `CALL_TEST_LIVEKIT_SECRET`, `CALL_TEST_PORT_BASE`, `CALL_TEST_NO_SCRIPT`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `CALL_TEST_SERVER_PORT` |
 | call-devices | `node tests/call-devices.browser.mjs` | 8096 (and two from `CALL_TEST_PORT_BASE`, by default 8713) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PORT_BASE`, `CALL_TEST_BROWSER`, `CALL_TEST_ONLY`, `CALL_TEST_SCREENSHOTS` |
 | call-members | `node tests/call-members.browser.mjs` | 8096 (and four from `CALL_TEST_PORT_BASE`, by default 8703) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PORT_BASE`, `CALL_TEST_BROWSER` (`chromium` or `firefox`), `CALL_TEST_SCREENSHOTS`, `CALL_MEMBERS_ROUNDS`, `CALL_MEMBERS_REFUSED_MS`, `CALL_MEMBERS_LIMIT_MS`, `CALL_MEMBERS_DELAY_MS`, `CALL_MEMBERS_SETTLE_MS` |
+| call-slots | `node tests/call-slots.browser.mjs` | 8096 (and four from `CALL_TEST_PORT_BASE`, by default 8703) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PORT_BASE`, `CALL_TEST_BROWSER` (`firefox` or `chromium`), `CALL_SLOTS_JOINS`, `CALL_TEST_NO_SCRIPT` |
 | call-held | `node tests/call-held.browser.mjs` | 8096 | `CALL_HELD_TEST_URL` | `CALL_HELD_TEST_BROWSER` |
 | call-share | `node tests/call-share.browser.mjs` | 8096 | `CALL_SHARE_TEST_URL` | `CALL_SHARE_TEST_BROWSER` |
 | client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | `CLIENT_LAYOUT_TEST_BROWSER` |
