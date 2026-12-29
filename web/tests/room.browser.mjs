@@ -5,7 +5,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import {
+  device,
+  eventually,
+  keepLinkPreviewsOff,
+  png,
+  waitForLinkPreviewsOff,
+} from './support/homeserver.mjs';
 import { apart } from './support/pressTwice.mjs';
 import { closeSettings, flipSetting, openSettings, settingRow } from './support/openSettings.mjs';
 
@@ -667,10 +673,36 @@ const run = async (page) => {
     await closeSettings(page, PATIENCE);
     await timeline.waitFor(PATIENCE);
   };
-  const wrapped = group.locator('[style*="flex-wrap: wrap"]');
-  assert.equal(await wrapped.count(), 0);
+  /** Whether what holds all pictures of the group lets them go on in the next line. */
+  const goesOn = () =>
+    group.evaluate((one) => {
+      const tiles = [...one.querySelectorAll('[data-image-tile]')];
+      if (tiles.length < 2) return false;
+      let holder = tiles[0].parentElement;
+      while (!holder.contains(tiles.at(-1))) holder = holder.parentElement;
+      return getComputedStyle(holder).flexWrap === 'wrap';
+    });
+  /** On how many lines the pictures stand: one no further right begins the next. */
+  const lines = () =>
+    group.locator('[data-image-tile]').evaluateAll((all) => {
+      const lefts = all.map((one) => one.getBoundingClientRect().left);
+      return lefts.filter((left, index) => index === 0 || left <= lefts[index - 1]).length;
+    });
+  /** Leaves room for one picture and a half, or for all there is. */
+  const narrow = (on) =>
+    group.evaluate((one, isOn) => {
+      const { width } = one.querySelector('[data-image-tile]').getBoundingClientRect();
+      one.style.setProperty('max-width', isOn ? `${Math.round(width * 1.5)}px` : null);
+    }, on);
+  assert.equal(await goesOn(), false, 'one line');
+  await narrow(true);
+  assert.equal(await lines(), 1, 'one line that scrolls');
+  await narrow(false);
   await inARow('Several lines');
-  await wrapped.first().waitFor(PATIENCE);
+  await eventually(goesOn, PATIENCE);
+  await narrow(true);
+  await eventually(async () => (await lines()) > 1, PATIENCE);
+  await narrow(false);
   await inARow('Separately');
   assert.equal(await flipSetting(page, 'Media', 'thumbnails', PATIENCE), 'false');
   await group.waitFor({ state: 'detached', ...PATIENCE });
@@ -1564,6 +1596,8 @@ const run = async (page) => {
   });
   await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
   await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
+  // The first encrypted room asks about link previews, and takes the focus.
+  await waitForLinkPreviewsOff(page, PATIENCE);
   await composer.click();
   await page.keyboard.type('the combination is 12-34');
   await page.keyboard.press('Enter');

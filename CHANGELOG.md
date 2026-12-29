@@ -4,8 +4,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.33] - 2026-12-28
+
 ### Fixes
 
+- Scrolling through messages with a mouse is smoother in the Windows app and in Chrome, Edge, and other Chromium-based browsers.
+- When you follow a link to an older message or choose Open Old Room, Dirac now keeps your place while it waits up to ten seconds for newer messages to load.
 - If you set the text size above 100% in Appearance, Dirac now shows fewer columns when needed to make room for messages.
 - Menus now fit even in a small window or with large text. You can scroll to reach every option.
 - When you make the window narrower, menus and the emoji board stay open. The emoji search keeps what you typed.
