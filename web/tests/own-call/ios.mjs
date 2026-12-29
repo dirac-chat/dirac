@@ -226,7 +226,8 @@ const toMedia = async (word) => {
 
 const signIn = async (account, userId) => {
   await it.toPage();
-  await it.waitFor('input[name="usernameInput"]', 'the first login page');
+  // Whether or not the homeserver it begins with, which is not the test's, can be reached.
+  await it.waitFor('input, button', 'the first login page');
   // As the user left it before a call: one with the camera on.
   await it.js(
     'window.localStorage.setItem(arguments[0], arguments[1])',

@@ -24,7 +24,10 @@
 use std::collections::{HashSet, VecDeque};
 
 use matrix_sdk::{
-    ruma::to_device::DeviceIdOrAllDevices,
+    ruma::{
+        api::client::delayed_events::update_delayed_event::UpdateAction,
+        to_device::DeviceIdOrAllDevices,
+    },
     widget::request::{self, Livekit, SendEvent, SendToDevice, WidgetAction},
 };
 use serde_json::Value;
@@ -59,6 +62,13 @@ pub(crate) struct Scope {
     transports: Vec<(String, String)>,
     /// How many discoveries of the transports were asked.
     discoveries: u64,
+    /// The widget asked to leave the call, and did not come back since.
+    left: bool,
+    /// How often it asked to leave.
+    leaves: u64,
+    /// The requests of the widget that send a key, by their IDs, since it last
+    /// left: those not answered yet.
+    key_sends: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -179,6 +189,47 @@ impl Scope {
         self.transports.len()
     }
 
+    /// Takes in an action of the widget that goes to the driver: whether it
+    /// leaves the call with it, by emptying its membership or having the leave
+    /// it arranged sent, or comes into it. `id` is the request's.
+    pub(crate) fn asked(&mut self, action: &WidgetAction, id: &str) {
+        let leaves = match action {
+            WidgetAction::SendToDevice(_) => {
+                // The widget may have left since this was checked.
+                if !self.left {
+                    self.key_sends.insert(id.to_owned());
+                }
+                return;
+            }
+            WidgetAction::SendEvent(sent)
+                if sent.event_type == MEMBERSHIP
+                    && sent.state_key.is_some()
+                    && sent.delay.is_none() =>
+            {
+                serde_json::from_str::<serde_json::Map<String, Value>>(sent.content.get())
+                    .is_ok_and(|content| content.is_empty())
+            }
+            WidgetAction::UpdateDelayedEvent(update) if update.action == UpdateAction::Send => true,
+            _ => return,
+        };
+        self.left = leaves;
+        if leaves {
+            self.leaves += 1;
+            self.key_sends.clear();
+        }
+    }
+
+    /// How often the widget asked to leave the call so far.
+    pub(crate) fn leaves(&self) -> u64 {
+        self.leaves
+    }
+
+    /// Takes in that the widget's request `id` to send a key is answered:
+    /// whether that key is still of use, as the call was not left since.
+    pub(crate) fn key_answered(&mut self, id: &str) -> bool {
+        self.key_sends.remove(id)
+    }
+
     /// Whether checking the action needs the room's call memberships.
     pub(crate) fn needs(action: &WidgetAction) -> Needs {
         match action {
@@ -217,6 +268,8 @@ impl Scope {
             WidgetAction::UpdateDelayedEvent(_) => {
                 Err("only the call's own delayed events can be changed")
             }
+            // One that waited to be sent again, too.
+            WidgetAction::SendToDevice(_) if self.left => Err("the call was left"),
             WidgetAction::SendToDevice(sent) => check_to_device(call, sent),
             WidgetAction::LivekitToken(token) => self.check_livekit(call, room, token),
             WidgetAction::LivekitHandover(handover) => {
@@ -754,6 +807,90 @@ mod tests {
         };
         assert!(hand("mine").is_ok());
         assert!(hand("someone_elses").is_err());
+    }
+
+    #[test]
+    fn no_key_goes_out_once_the_call_was_left() {
+        let action = |action: &str, data: Value| {
+            read(
+                &json!({ "api": "fromWidget", "widgetId": "w", "requestId": "r",
+                "action": action, "data": data }),
+                "w",
+            )
+            .unwrap()
+        };
+        let member = |content: Value, delay: Option<u64>| {
+            let mut data = json!({ "type": MEMBERSHIP, "state_key": key(), "content": content });
+            if let Some(delay) = delay {
+                data["delay"] = json!(delay);
+            }
+            action("send_event", data)
+        };
+        let delayed = |what: &str| {
+            action(
+                "org.matrix.msc4157.update_delayed_event",
+                json!({ "delay_id": "mine", "action": what }),
+            )
+        };
+        let mut scope = Scope::default();
+        let sends = |scope: &Scope| {
+            check(
+                scope,
+                &Room::default(),
+                "send_to_device",
+                json!({ "type": TO_DEVICE_TYPES[0], "encrypted": true,
+                "messages": { "@bob:example.org": { "BOBDEVICE": { "room_id": ROOM } } } }),
+            )
+            .is_ok()
+        };
+        let joined = || member(json!({ "application": "m.call" }), None);
+        // Neither the leave that waits at the homeserver nor putting it off is
+        // one.
+        for stays in [member(json!({}), Some(8_000)), delayed("restart"), joined()] {
+            scope.asked(&stays, "r");
+            assert!(sends(&scope));
+        }
+        for leaves in [member(json!({}), None), delayed("send")] {
+            scope.asked(&leaves, "r");
+            assert!(!sends(&scope));
+            scope.asked(&delayed("restart"), "r");
+            assert!(!sends(&scope));
+            scope.asked(&joined(), "r");
+            assert!(sends(&scope), "it came back");
+        }
+        assert_eq!(scope.leaves(), 2);
+    }
+
+    #[test]
+    fn a_key_is_of_use_until_the_call_is_left() {
+        let action = |action: &str, data: Value| {
+            read(
+                &json!({ "api": "fromWidget", "widgetId": "w", "requestId": "r",
+                "action": action, "data": data }),
+                "w",
+            )
+            .unwrap()
+        };
+        let key_send = action(
+            "send_to_device",
+            json!({ "type": TO_DEVICE_TYPES[0], "encrypted": true, "messages": {} }),
+        );
+        let write = |content: Value| {
+            let data = json!({ "type": MEMBERSHIP, "state_key": key(), "content": content });
+            action("send_event", data)
+        };
+        let mut scope = Scope::default();
+        scope.asked(&key_send, "before");
+        scope.asked(&key_send, "answered");
+        assert!(scope.key_answered("answered"));
+        assert!(!scope.key_answered("answered"));
+        scope.asked(&write(json!({})), "leave");
+        scope.asked(&key_send, "meanwhile");
+        scope.asked(&write(json!({ "application": "m.call" })), "back");
+        scope.asked(&key_send, "after");
+        assert!(!scope.key_answered("before"));
+        assert!(!scope.key_answered("meanwhile"));
+        assert!(scope.key_answered("after"));
     }
 
     #[test]
