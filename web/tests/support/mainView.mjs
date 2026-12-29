@@ -15,15 +15,17 @@ import { sound } from './mediaFiles.mjs';
 /** When the world of the main view takes place: a Wednesday afternoon. */
 export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
 
+const ON_MAC = process.platform === 'darwin';
+/** Whether the suite runs in WebKit on a Mac, where a button is used as in Safari. */
+export const LIKE_SAFARI = ON_MAC && process.env.MAIN_VIEW_TEST_BROWSER === 'webkit';
 /**
- * The key that goes on to the next control, whatever it is. As in Safari,
- * WebKit on a Mac stops with Tab alone only in text fields, unless the system's
- * keyboard navigation is on; with Option it stops at buttons too.
+ * The key that goes on to the next control, whatever it is. Safari stops with
+ * Tab alone only in text fields, unless the system's keyboard navigation is on;
+ * with Option it stops at buttons too.
  */
-export const TAB =
-  process.platform === 'darwin' && process.env.MAIN_VIEW_TEST_BROWSER === 'webkit'
-    ? 'Alt+Tab'
-    : 'Tab';
+export const TAB = LIKE_SAFARI ? 'Alt+Tab' : 'Tab';
+/** The key to the end of a line. On a Mac, End scrolls and leaves the caret where it is. */
+export const LINE_END = ON_MAC ? 'Meta+ArrowRight' : 'End';
 
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
 const PHONE = {

@@ -3,7 +3,7 @@
 // long press, replying with a swipe, editing in the message box, and the
 // sheets that take the place of the menus and columns of a wide window.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, LINE_END, mainViewSuite } from './support/mainView.mjs';
 import { fingerOn, swipeAlong } from './support/touch.mjs';
 
 const GARDEN = '!garden:example.org';
@@ -263,7 +263,7 @@ await mainViewSuite((define) => {
     await finger.pick('Edit Message');
     await eventually(() => view.composer.innerText(), PIER);
     await view.composer.tap();
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(' at two');
     await view.button('Send').tap();
     await view.sees(view.message(`${PIER} at two (edited)`));
