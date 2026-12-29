@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.35] - 2026-12-29
+
 ### Fixes
 
 - In rare cases on a poor connection, others in a call couldn’t see or hear you. Dirac now tries again automatically to get your audio and video through.
