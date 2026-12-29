@@ -145,7 +145,7 @@ const DIALOGS = {
     field: (page) => page.getByRole('combobox', { name: 'Invite to Harbor Plans' }),
   },
   'Find Rooms': {
-    open: (view) => view.page.keyboard.press('Control+k'),
+    open: (view) => view.page.keyboard.press('ControlOrMeta+k'),
     field: (page) => page.locator('input:focus').or(page.getByPlaceholder('Search').last()),
   },
   'Create poll': {

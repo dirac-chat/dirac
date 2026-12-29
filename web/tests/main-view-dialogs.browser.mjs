@@ -263,7 +263,7 @@ await mainViewSuite((check) => {
         start: 'field: Question',
       },
       'Find a room': {
-        open: () => view.page.keyboard.press('Control+k'),
+        open: () => view.page.keyboard.press('ControlOrMeta+k'),
         shows: 'Harbor Plans',
         start: 'field: Search rooms, direct chats and spaces by name',
         search: true,
