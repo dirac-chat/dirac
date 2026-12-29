@@ -15,6 +15,16 @@ import { sound } from './mediaFiles.mjs';
 /** When the world of the main view takes place: a Wednesday afternoon. */
 export const NOW = Date.UTC(2031, 4, 14, 15, 0, 0);
 
+/**
+ * The key that goes on to the next control, whatever it is. As in Safari,
+ * WebKit on a Mac stops with Tab alone only in text fields, unless the system's
+ * keyboard navigation is on; with Option it stops at buttons too.
+ */
+export const TAB =
+  process.platform === 'darwin' && process.env.MAIN_VIEW_TEST_BROWSER === 'webkit'
+    ? 'Alt+Tab'
+    : 'Tab';
+
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
 const PHONE = {
   viewport: { width: 390, height: 780 },

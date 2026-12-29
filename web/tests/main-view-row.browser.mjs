@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { drawnPicture } from './support/drawnPicture.mjs';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, mainViewSuite, TAB } from './support/mainView.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ADA = '@ada:example.org';
@@ -108,7 +108,7 @@ const places = (view) =>
 const tabTo = async (view, name) => {
   for (let step = 0; step < 14; step += 1) {
     if ((await focused(view)) === name) return;
-    await view.page.keyboard.press('Tab');
+    await view.page.keyboard.press(TAB);
   }
   assert.fail(`no ${name} with Tab`);
 };
