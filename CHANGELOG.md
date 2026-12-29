@@ -4,6 +4,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- In rare cases on a poor connection, others in a call couldn’t see or hear you. Dirac now tries again automatically to get your audio and video through.
+- While your server was restarting, Dirac could report a linked message as missing, cancel an edit, or leave a gap in the conversation. It now tries again automatically.
+- If you start adding an account in one tab or window and open it in another, pressing Cancel in the first no longer signs you out.
+- If you cancel a sign-in and Dirac can’t remove the account from your list right away, it now keeps trying automatically.
+
 ## [v2.0.0-alpha.34] - 2026-12-29
 
 ### Fixes
