@@ -511,7 +511,8 @@ await textEditorSuite((check) => {
               element.dispatchEvent(
                 new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...fields })
               ),
-            { key, code: key, keyCode: 229, isComposing }
+            // A real key has both numbers; not every browser fills in the other.
+            { key, code: key, keyCode: 229, which: 229, isComposing }
           );
           await editor.drawn();
           assert.ok(await editor.hasFocus(), `${key} leaves the box`);
