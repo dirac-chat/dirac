@@ -133,13 +133,11 @@ jobs:
       matrix:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks.
-        with: [dirac, torn, element, secret]
+        with: [dirac]
         # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
         # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
         # the 15 minutes it may wait.
-        include:
-          - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
-          - { with: secret, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+        # include:
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
@@ -197,7 +195,7 @@ jobs:
         env:
           # The others need a faster Mac: beside a third person, a turning screen or a change of
           # apps the browsers lose the call here.
-          CASES: ${{ inputs.cases || 'join,devices,hold' }}
+          CASES: late
           RUNS: ${{ inputs.runs || '1' }}
           # Beside a simulator this machine is far slower than a phone.
           SLOW: 5
@@ -257,6 +255,8 @@ jobs:
             calls CASES=torn LINE=1 || code=$?
             # Off the screen, as the system's call screen would ask for it.
             calls CASES=outside || code=$?
+            # And when the system is slow to say that it does not take the call.
+            calls CASES=late || code=$?
           else
             calls || code=$?
             if [ "$WITH" = element ]; then

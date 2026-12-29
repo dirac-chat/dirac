@@ -411,6 +411,8 @@ fn number_of(action: &CXAction) -> String {
 fn request(main: MainThreadMarker, changes: Changes, action: Retained<CXAction>) {
     with_kit(main, move |kit| {
         let done = RcBlock::new(move |error: *mut NSError| {
+            #[cfg(target_abi = "sim")]
+            answers_late();
             let starts = match &changes {
                 Changes::Starts(id) => Some(id),
                 _ => None,
@@ -455,6 +457,18 @@ fn request(main: MainThreadMarker, changes: Changes, action: Retained<CXAction>)
                 .requestTransactionWithAction_completion(&action, &done);
         }
     });
+}
+
+/// A slow machine, for a test in the simulator: the system's answer comes that
+/// many seconds later.
+#[cfg(target_abi = "sim")]
+fn answers_late() {
+    if let Some(seconds) = std::env::var("DIRAC_CALL_ANSWERS_LATE")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+    {
+        std::thread::sleep(Duration::from_secs(seconds));
+    }
 }
 
 struct Kit {

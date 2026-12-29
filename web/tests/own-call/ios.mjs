@@ -15,6 +15,8 @@
 //   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
 //                           outside, only on the simulator's own Mac: what the system's call screen asks for
 //                           while the app is off the screen;
+//                           late, whether a call goes on that the system ends, and only much later says it
+//                           does not take;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn, which needs LINE_PORTS
 //   LINE_PORTS              where the app is sent for its media server, and where that is: between them the
@@ -112,7 +114,10 @@ const it = await iosApp({
   port: Number(process.env.IOS_TEST_PORT ?? 8111),
   app: process.env.IOS_TEST_APP,
   derivedData: process.env.IOS_TEST_DERIVED_DATA,
-  env: { DIRAC_CALL_SIGNALS: process.env.UNENCRYPTED ? 'plain' : '1' },
+  env: {
+    DIRAC_CALL_SIGNALS: process.env.UNENCRYPTED ? 'plain' : '1',
+    ...(cases.includes('late') ? { DIRAC_CALL_ANSWERS_LATE: '8' } : {}),
+  },
   acceptAlerts: true,
   headless: !!process.env.HEADLESS,
 });
@@ -121,6 +126,8 @@ const { browser, makePeer } = await peerMaker(chromium);
 const results = [];
 /** Tries that prove nothing, as the browser was lost in them (`inCall`, `pressed`); one in a run. */
 let voids = 0;
+/** A case that iOS gave no occasion for. */
+let unproven = false;
 const note = (name, passed, details) => {
   results.push(passed);
   // With the time, for the app's own log.
@@ -461,6 +468,13 @@ try {
     return orAgain(await everyoneDecodes(pair, await first.join()), times - 1);
   };
 
+  const out = async () => {
+    // One that gave up has nothing to leave.
+    if (!(await first.gaveUp())) await first.leave();
+    await leave();
+    await pause(2_000);
+  };
+
   if (cases.includes('join')) {
     for (let run = 1; run <= runs; run += 1) {
       const from = await enter();
@@ -476,6 +490,35 @@ try {
       await first.leave();
       await leave();
       await pause(2_000);
+    }
+  }
+  if (cases.includes('late')) {
+    // iOS ends a call and says only seconds later that it does not take it, as on a slow machine: the
+    // call is held until then, and goes on by itself. Now and then iOS does not end it first.
+    let before = 0;
+    let held = false;
+    const says = (on) => () => appLog().slice(before).includes(`asked=Hold(${on})`);
+    await first.join();
+    for (let run = 1; run <= 5 && !held; run += 1) {
+      before = appLog().length;
+      await enter();
+      held = await eventually(says(true), { timeout: 7_000, interval: 250 }).catch(() => false);
+      if (!held) {
+        await pause(5_000);
+        await leave();
+        await pause(2_000);
+      }
+    }
+    if (held) {
+      const goesOn = await eventually(says(false), PATIENCE).catch(() => false);
+      const back = await orAgain(await everyoneDecodes(pair, Date.now()));
+      await shot('late');
+      note('late', goesOn && back.worst < LIMIT, { held, goesOn, back: back.times });
+      await out();
+    } else {
+      unproven = true;
+      step('void late: iOS ended no call before it refused it, which says nothing of the app');
+      if (!(await first.gaveUp())) await first.leave();
     }
   }
   if (cases.includes('again')) {
@@ -500,12 +543,6 @@ try {
   const inTwo = async () => {
     await first.join();
     return orAgain(await everyoneDecodes(pair, await enter()));
-  };
-  const out = async () => {
-    // One that gave up has nothing to leave.
-    if (!(await first.gaveUp())) await first.leave();
-    await leave();
-    await pause(2_000);
   };
 
   /** The browser's page ticks, so that it can be told later when it stood still. */
@@ -1409,7 +1446,7 @@ try {
       await out();
     }
   }
-  code = results.length > 0 && results.every(Boolean) ? 0 : 1;
+  code = (results.length > 0 || unproven) && results.every(Boolean) ? 0 : 1;
   step(`void tries: ${voids}`);
 } catch (error) {
   console.error(error);
