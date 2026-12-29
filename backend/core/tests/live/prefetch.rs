@@ -716,9 +716,12 @@ async fn a_homeserver_that_asks_to_wait_is_given_the_time() {
         })
         .await;
     }
-    // Answered from the store: the homeserver is not asked.
+    // Answered from the store: the homeserver is not asked for the file. The
+    // pre-fetch may still be asking for the pictures' thumbnails.
     refusing.store(true, std::sync::atomic::Ordering::SeqCst);
-    let asked = proxy.count("/media/");
+    let file = format!("/media/download{}", urls[0].trim_start_matches("mxc:/"));
+    let asked = proxy.count(&file);
+    assert!(asked > 0, "the pre-fetch asked for the file");
     let served = backend
         .media_content(
             &me,
@@ -730,7 +733,7 @@ async fn a_homeserver_that_asks_to_wait_is_given_the_time() {
         .await
         .expect("served from the pre-fetch");
     assert_eq!(served, png(40, 30, 0));
-    assert_eq!(proxy.count("/media/"), asked, "the homeserver was asked");
+    assert_eq!(proxy.count(&file), asked, "the homeserver was asked");
     let after = proxy.times("/media/");
     let second = after
         .iter()
