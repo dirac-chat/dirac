@@ -548,6 +548,28 @@ await mainViewSuite((check) => {
     assert.equal(await view.composer.innerText(), 'Half a word');
   });
 
+  // The app itself puts the first letter into the box there.
+  check(
+    'so does whoever types a letter outside the box, on an iPad',
+    {
+      ...slowly,
+      screen: {
+        hasTouch: true,
+        userAgent:
+          'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+      },
+    },
+    async (view) => {
+      await openSlowly(view);
+      await view.page.keyboard.press('h');
+      await eventually(() => view.composer.innerText(), 'h');
+      await view.world('releaseTimelines');
+      await view.message('Trail note 8').waitFor();
+      await view.page.waitForTimeout(300);
+      assert.ok(!address(view).includes('thread='), address(view));
+    }
+  );
+
   check('Open again leaves the thread as it is', slowly, async (view) => {
     const { page } = view;
     await openSlowly(view);

@@ -258,30 +258,33 @@ export function RoomView({
     },
     [threadRootId, aroundEventId, eventId, openThread, handleJump]
   );
+  // The opening in which the user writes: they stay with their words, as a thread has a box of its own.
+  const writtenForRef = useRef<string>(undefined);
   // Once for each opening: a thread that starts later leaves the view where it is.
   const readForRef = useRef<string>(undefined);
   const handleLinkedRead = useCallback(
     (item: EventItem) => {
-      if (readForRef.current === locationKey) return;
+      if ([readForRef.current, writtenForRef.current].includes(locationKey)) return;
       readForRef.current = locationKey;
       const root = threadRootOf(item);
       if (!root) return;
       // Before the room is painted, but not while it is still being drawn.
       queueMicrotask(() => {
         // Another room was chosen meanwhile, though this one is still on the screen.
-        if (readForRef.current !== locationKey || roomViewRef.current?.inert) return;
+        if (readForRef.current !== locationKey || writtenForRef.current === locationKey) return;
+        if (roomViewRef.current?.inert) return;
         navigateRoom(roomId, item.eventId ?? undefined, { replace: true }, root);
       });
     },
     [locationKey, navigateRoom, roomId]
   );
   const goesIntoThread = !!eventId && !threadRootId && asksIntoThread(opening);
-  // Whoever writes before the message is read stays with their words: a thread has a box of its own.
+  // Whoever writes before the message is read stays.
   useEffect(() => {
     const element = roomViewRef.current;
     if (!goesIntoThread || !element) return undefined;
     const onInput = (evt: Event) => {
-      if (roomInputRef.current?.contains(evt.target as Node)) readForRef.current = locationKey;
+      if (roomInputRef.current?.contains(evt.target as Node)) writtenForRef.current = locationKey;
     };
     element.addEventListener('beforeinput', onInput);
     return () => element.removeEventListener('beforeinput', onInput);
@@ -376,6 +379,8 @@ export function RoomView({
           evt.preventDefault();
           if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
           editor.insertText(evt.key);
+          // No `beforeinput` tells of these letters.
+          writtenForRef.current = locationKey;
         }
       }
     };
@@ -385,7 +390,7 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDownFirst, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [editor, markAsRead, roomId, setEditAside, showsChat, visit]);
+  }, [editor, locationKey, markAsRead, roomId, setEditAside, showsChat, visit]);
 
   // While another room is chosen and not drawn yet, this one takes nothing.
   const rooms = useRooms();
@@ -401,6 +406,7 @@ export function RoomView({
       isNamedBy: (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId,
       type: (text) => {
         if (!roomInputRef.current) return false;
+        writtenForRef.current = locationKey;
         setEditAside();
         Transforms.select(editor, Editor.end(editor, []));
         text.split('\n').forEach((line, index) => {

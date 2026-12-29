@@ -155,7 +155,8 @@ const update = () => {
     setTimeout(() =>
       staying.forEach((one) => {
         if (inLeftRoom(one.element) || !staying.delete(one)) return;
-        one.act();
+        // Its room can have gone from the page before it is forgotten.
+        if (one.element.isConnected) one.act();
       })
     );
   }

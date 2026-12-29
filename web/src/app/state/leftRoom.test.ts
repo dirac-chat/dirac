@@ -13,6 +13,8 @@ const page = {
 class FakeElement {
   inert = false;
 
+  isConnected = true;
+
   nodeName = 'DIV';
 
   // eslint-disable-next-line class-methods-use-this
@@ -232,5 +234,17 @@ test('the room that is left', async (t) => {
     await later();
     await later();
     assert.equal(done, 2);
+
+    // Its element leaves the page first, and it is forgotten only after that.
+    const last = show('@me:x', '!one:x', 'one');
+    const fourth = chooseRoom('@me:x', '!two:x');
+    const forgetLate = onceStaying(last.element as unknown as Element, act);
+    last.element.isConnected = false;
+    last.hide();
+    fourth();
+    await later();
+    await later();
+    assert.equal(done, 2);
+    forgetLate();
   });
 });
