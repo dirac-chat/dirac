@@ -5,9 +5,10 @@
 //!
 //! They are asked for then, each with one small request, and what is answered
 //! is kept beside the stored members, as what a timeline told
-//! ([`MembersTold`](super::members_told::MembersTold)): it shows the call and
-//! nothing more. An open call goes by the stored members alone and asks for
-//! them by itself, whatever was asked here (`Active::learn_callers`).
+//! ([`MembersTold`](super::members_told::MembersTold)): it shows the call, and
+//! the person with their name, but nothing is encrypted by it. An open call goes
+//! by the stored members alone and asks for them by itself, whatever was asked
+//! here (`Active::learn_callers`).
 
 use std::{
     collections::{HashMap, VecDeque},
