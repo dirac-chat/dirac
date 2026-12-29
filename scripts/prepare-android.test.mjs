@@ -540,8 +540,13 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   const created = readFileSync(f.activity, 'utf8');
   assert.match(
     created,
-    /override fun onCreate\(savedInstanceState: Bundle\?\) \{[^}]*?if \(Restart\.leaving\) \{\s*super\.onCreate\(null\)\s*finish\(\)\s*return\s*\}\s*Appearance\.start\(this\)/
+    /override fun onCreate\(savedInstanceState: Bundle\?\) \{[^}]*?if \(Restart\.leaving\) \{\s*if \(Restart\.STAYS_UNTIL_COVERED\) \{\s*passing = true\s*(?:\/\/[^\n]*\s*)?Appearance\.start\(this\)\s*\}\s*super\.onCreate\(null\)\s*if \(!passing\) finish\(\)\s*return\s*\}\s*Appearance\.start\(this\)/
   );
+  // On Android 10 and 11 only once Restart covers it, or the screen can be
+  // black until Android has a picture for Restart.
+  assert.match(created, /override fun onStop\(\) \{\s*super\.onStop\(\)\s*if \(passing\) finish\(\)\s*\}/);
+  assert.match(RESTART, /val STAYS_UNTIL_COVERED = Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.S\n/);
+  assert.match(DIRAC_APPLICATION, /override fun onActivityResumed\(activity: Activity\) \{\s*if \(!ours\(activity\) \|\| Restart\.leaving\) return/);
   // A start Android dropped is made again, a few times, and only while
   // Restart is itself in front: a start under way has paused it. While the
   // screen is off it waits, however late Android pauses it.
