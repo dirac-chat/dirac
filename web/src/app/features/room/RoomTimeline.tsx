@@ -3308,17 +3308,20 @@ export function RoomTimeline({
       // the event. Until then each event that arrives looks again, and the
       // jump waits a while in case the root never shows.
       const root = focus.t === 'thread' ? focus.rootId : undefined;
-      if (!root || findItem((item) => item.eventId === root)) {
-        setManualSeek(undefined);
-        onJump(seekId);
-        return undefined;
-      }
+      const toRoom = () =>
+        onceStaying(scrollRef.current, () => {
+          setManualSeek(undefined);
+          onJump(seekId);
+        });
+      if (!root || findItem((item) => item.eventId === root)) return toRoom();
+      let forget: (() => void) | undefined;
       const timer = window.setTimeout(() => {
-        if (seekJump.target() !== seekId) return;
-        setManualSeek(undefined);
-        onJump(seekId);
+        if (seekJump.target() === seekId) forget = toRoom();
       }, SEEK_SETTLE_MS);
-      return () => window.clearTimeout(timer);
+      return () => {
+        window.clearTimeout(timer);
+        forget?.();
+      };
     }
     if (!loadingBack) loadOlder(true);
     return undefined;

@@ -229,8 +229,11 @@ export function RoomView({
     (targetId?: string, follow?: TimelineLiveHandoff) => {
       // What a thread does not hold is shown in the room.
       if (threadRootId) {
-        if (targetId) navigateRoom(roomId, targetId);
-        else if (eventId) {
+        // The message of the address itself takes its place in the history: Back
+        // would lead here again, and on into the room once more.
+        if (targetId) {
+          navigateRoom(roomId, targetId, targetId === eventId ? { replace: true } : undefined);
+        } else if (eventId) {
           navigateRoom(roomId, undefined, { replace: true, flushSync: true }, threadRootId);
         }
         return;
