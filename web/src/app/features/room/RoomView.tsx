@@ -1,4 +1,12 @@
-import React, { ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Box, Text, config, toRem } from 'folds';
 import { useLocation } from 'react-router-dom';
 import { Editor, Transforms } from 'slate';
@@ -260,12 +268,24 @@ export function RoomView({
       if (!root) return;
       // Before the room is painted, but not while it is still being drawn.
       queueMicrotask(() => {
-        if (readForRef.current !== locationKey) return;
+        // Another room was chosen meanwhile, though this one is still on the screen.
+        if (readForRef.current !== locationKey || roomViewRef.current?.inert) return;
         navigateRoom(roomId, item.eventId ?? undefined, { replace: true }, root);
       });
     },
     [locationKey, navigateRoom, roomId]
   );
+  const goesIntoThread = !!eventId && !threadRootId && asksIntoThread(opening);
+  // Whoever writes before the message is read stays with their words: a thread has a box of its own.
+  useEffect(() => {
+    const element = roomViewRef.current;
+    if (!goesIntoThread || !element) return undefined;
+    const onInput = (evt: Event) => {
+      if (roomInputRef.current?.contains(evt.target as Node)) readForRef.current = locationKey;
+    };
+    element.addEventListener('beforeinput', onInput);
+    return () => element.removeEventListener('beforeinput', onInput);
+  }, [goesIntoThread, locationKey]);
   // Back from a thread is the room at the message the thread starts at, in
   // place of the thread in the history, as in v1.9.3.
   const handleCloseThread = useCallback(() => {
@@ -456,11 +476,7 @@ export function RoomView({
                           visit={visit}
                           eventId={liveHandoff ? undefined : eventId}
                           onJump={handleJump}
-                          onLinkedRead={
-                            eventId && !threadRootId && asksIntoThread(opening)
-                              ? handleLinkedRead
-                              : undefined
-                          }
+                          onLinkedRead={goesIntoThread ? handleLinkedRead : undefined}
                           liveHandoff={liveHandoff}
                           onOpenThread={openThread}
                           roomInputRef={roomInputRef}

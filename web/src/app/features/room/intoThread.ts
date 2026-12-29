@@ -13,3 +13,12 @@ export const asksIntoThread = (state: unknown): boolean =>
 /** The first message of the thread that a message is in, or starts. */
 export const threadRootOf = (item: EventItem): string | undefined =>
   item.threadRoot ?? (item.threadSummary && item.eventId) ?? undefined;
+
+/** The thread that the address shows a message in already. */
+export const threadShown = (
+  { pathname, search }: { pathname: string; search: string },
+  eventId: string
+): string | undefined =>
+  pathname.split('/').some((part) => part === eventId || part === encodeURIComponent(eventId))
+    ? new URLSearchParams(search).get('thread') ?? undefined
+    : undefined;

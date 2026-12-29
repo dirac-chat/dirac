@@ -66,7 +66,7 @@ import {
 import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
 import { scrollWithRows } from '../../../utils/dom';
-import { INTO_THREAD } from '../intoThread';
+import { INTO_THREAD, threadShown } from '../intoThread';
 import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
@@ -972,7 +972,8 @@ export function MergedSearch({
   // A result opened: the room at it, and the list's place kept for the way
   // back. One function for every group, so that none is drawn again for it.
   const open = useRef<OpenMessage>(undefined);
-  open.current = (roomId, eventId, threadRootId, asItSays) => {
+  open.current = (roomId, eventId, knownRootId, asItSays) => {
+    const threadRootId = knownRootId ?? (asItSays ? threadShown(location, eventId) : undefined);
     const scroll = scrollRef.current;
     if (scroll) {
       placeNow.current = {

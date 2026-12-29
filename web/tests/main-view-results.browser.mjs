@@ -9,6 +9,7 @@ import { fingerOn } from './support/touch.mjs';
 const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
 const TRAIL = '!trail:example.org';
+const ATTIC = '!attic:example.org';
 const GUILD = '!guild:example.org';
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -441,6 +442,83 @@ await mainViewSuite((check) => {
       }
     )
   );
+
+  /** Beside its room, "Open" of an old message that starts a thread, which is read slowly. */
+  const slowly = {
+    at: `/home/${TRAIL}?search=1&mode=encrypted&term=note`,
+    world: [
+      ...inIndex(TRAIL),
+      ['setFindings', [found('note-7', 'Trail note 7', { room: TRAIL })]],
+      starts(TRAIL, '$note-7'),
+    ],
+  };
+  const openSlowly = async (view) => {
+    await view.button('Keep off').click();
+    await view.message('Trail note 260').waitFor();
+    await view.world('holdTimelines');
+    await opens(view, 'note-7').click();
+    await eventually(() => address(view).includes('/$note-7'), true);
+    await view.page.waitForTimeout(300);
+  };
+
+  check('a room chosen while the message is still read is gone to', slowly, async (view) => {
+    const { page } = view;
+    const inSpace = (roomId) => ({
+      roomId,
+      children: [{ roomId: ATTIC, via: [], suggested: false, ts: 1 }],
+    });
+    await view.world('setSpaces', ['!guild:example.org', '!crafts:example.org'].map(inSpace));
+    await view.world('holdRoom', ATTIC);
+    await openSlowly(view);
+    await page.keyboard.press('Control+k');
+    const box = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
+    await box.fill('attic');
+    await page.locator(`button[data-room-id="${ATTIC}"]`).waitFor();
+    await page.keyboard.press('Enter');
+    await box.waitFor({ state: 'detached' });
+    await page.waitForTimeout(200);
+    assert.ok(address(view).includes('/$note-7'), 'which space it opens in is still looked up');
+    await view.world('releaseTimelines');
+    await page.waitForTimeout(500);
+    assert.ok(!address(view).includes('thread='), address(view));
+    await view.world('releaseRoom', ATTIC);
+    await view.message('Boxes are upstairs').waitFor();
+    await page.goBack();
+    await eventually(() => address(view).includes('/$note-7'), true);
+  });
+
+  check('whoever writes while the message is still read stays there', slowly, async (view) => {
+    await openSlowly(view);
+    await view.composer.click();
+    await view.page.keyboard.type('Half a word');
+    await view.world('releaseTimelines');
+    await view.message('Trail note 8').waitFor();
+    await view.page.waitForTimeout(300);
+    assert.ok(!address(view).includes('thread='), address(view));
+    assert.equal(await view.composer.innerText(), 'Half a word');
+  });
+
+  check('Open again leaves the thread as it is', slowly, async (view) => {
+    const { page } = view;
+    await openSlowly(view);
+    await view.world('releaseTimelines');
+    await eventually(() => address(view).includes('thread=$note-7'), true);
+    await view.message('Trail note 7').waitFor();
+    await page.evaluate(() => {
+      window.roomShown = 0;
+      const look = () => {
+        if (!location.hash.includes('thread=')) window.roomShown += 1;
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const entries = await page.evaluate(() => history.length);
+    await opens(view, 'note-7').click();
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => window.roomShown), 0);
+    assert.equal(await page.evaluate(() => history.length), entries);
+    assert.ok(address(view).includes('thread=$note-7'), address(view));
+  });
 
   check(
     'a message opened stays in the room when a thread starts at it later',
