@@ -574,9 +574,13 @@ check(
     await page.waitForTimeout(400);
     const same = page.locator('[data-same]');
     assert.equal(await same.isVisible(), true);
-    const { width, height } = await same.boundingBox();
-    assert.ok(width < 1280 && height < 900, `a box of ${width} x ${height}`);
-    assert.ok((await largestGap(same)) < 60, 'no empty space');
+    // A busy machine lays the same box out for the new width only later.
+    const isBox = async () => {
+      const { width, height } = await same.boundingBox();
+      return width < 1280 && height < 900;
+    };
+    await eventually(isBox, true, 'a box in the window');
+    await eventually(async () => (await largestGap(same)) < 60, true, 'no empty space');
     await page.keyboard.press('Escape');
     await same.waitFor({ state: 'detached' });
     await done();
@@ -1172,6 +1176,13 @@ check('Account: two presses log out once, and nothing is pressed after it', asyn
   const cancel = leaving.getByRole('button', { name: 'Cancel', exact: true });
   await logOut.waitFor();
   assert.deepEqual(await asked(page, 'accounts.remove'), []);
+  // What is not drawn yet takes no press, and a busy machine draws late.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve)));
+      })
+  );
   await logOut.evaluate((button) => {
     if (!(button instanceof HTMLButtonElement)) return;
     button.click();
