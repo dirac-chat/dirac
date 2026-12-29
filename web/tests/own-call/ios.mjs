@@ -118,6 +118,8 @@ const it = await iosApp({
 step('the app is on the simulator');
 const { browser, makePeer } = await peerMaker(chromium);
 const results = [];
+/** Tries that prove nothing, as the browser was lost in them (`inCall`). */
+let voids = 0;
 const note = (name, passed, details) => {
   results.push(passed);
   // With the time, for the app's own log.
@@ -311,6 +313,19 @@ const atServer = async (userId) => {
   const on = (source) => tracks.some((one) => one.source === source && !one.muted);
   return { microphone: on('MICROPHONE'), camera: on('CAMERA') };
 };
+/** How long after `from` the server had both of somebody's on: ms, or `Infinity`. */
+const sendsAgain = async (userId, from, timeout = 30_000 * SLOW) => {
+  let after = Infinity;
+  await eventually(
+    async () => {
+      const { microphone, camera } = await atServer(userId);
+      if (microphone && camera) after = Date.now() - from;
+      return after < Infinity;
+    },
+    { timeout, interval: 300 }
+  ).catch(() => {});
+  return after;
+};
 
 /**
  * Keeps link previews off once the app asks, which it does whenever it likes and over everything;
@@ -337,8 +352,12 @@ try {
   const app = { name: 'phone', decoded: () => it.js('return window.__decoded') };
   await it.js('window.location.hash = arguments[0]', `#/home/${encodeURIComponent(room)}/`);
   await it.waitFor('[data-testid="room-call"]');
+  // One more browser is much for a slow Mac: only where a third person comes.
+  const three = ['again', 'freeze', 'restart'].some((name) => cases.includes(name));
   const [first, second] = await Promise.all(
-    ['first', 'second'].map((name, at) => makePeer(name, accounts[at + 1], users[at + 1].userId))
+    (three ? ['first', 'second'] : ['first']).map((name, at) =>
+      makePeer(name, accounts[at + 1], users[at + 1].userId)
+    )
   );
   /** Whom the media server let go since `from`, when and why. */
   const letGo = (from) =>
@@ -350,7 +369,9 @@ try {
           users.findIndex(({ userId }) => identity.startsWith(`${userId}:`))
         ],
         reason,
-      }));
+      }))
+      // Also somebody nobody here knows.
+      .map((one) => ({ ...one, who: one.who ?? 'a stranger' }));
   /** Whose membership of the call was written since `from`, when, and whether they are in it by that. */
   const memberships = async (from) =>
     (await users[1].latest(room, 100))
@@ -373,7 +394,8 @@ try {
   // A browser on a slow Mac can be in the call and send nothing, whatever its buttons show: it
   // joins again, as somebody would who is not heard, twice at most.
   const sends = async (peer) => (await peer.outgoing()).some((one) => one.sends.length > 0);
-  for (const peer of [first, second]) {
+  const peers = [first, ...(three ? [second] : [])];
+  for (const peer of peers) {
     const joinOnce = peer.join.bind(peer);
     const joinAndSend = async (times) => {
       const at = await joinOnce();
@@ -390,7 +412,7 @@ try {
     };
     peer.join = () => joinAndSend(2);
   }
-  await Promise.all([first.open(room), second.open(room)]);
+  await Promise.all(peers.map((peer) => peer.open(room)));
   step('all are in the room');
   await shot('room');
 
@@ -452,10 +474,10 @@ try {
       const from = await enter();
       const back = await everyoneDecodes([app, first], from);
       const at = await second.join();
-      const three = await everyoneDecodes([app, first, second], at);
-      note(`again ${run}`, back.worst < LIMIT && three.worst < LIMIT, {
+      const all = await everyoneDecodes([app, first, second], at);
+      note(`again ${run}`, back.worst < LIMIT && all.worst < LIMIT, {
         back: back.times,
-        three: three.times,
+        three: all.times,
       });
       await shot(`again-${run}`);
       await second.leave();
@@ -474,6 +496,74 @@ try {
     if (!(await first.gaveUp())) await first.leave();
     await leave();
     await pause(2_000);
+  };
+
+  /** The browser's page ticks, so that it can be told later when it stood still. */
+  const ticks = () =>
+    first.page.evaluate(() => {
+      const kept = /** @type {any} */ (window);
+      clearInterval(kept.__ticking);
+      kept.__ticks = [Date.now()];
+      kept.__ticking = setInterval(() => kept.__ticks.push(Date.now()), 500);
+    });
+  /** When it did for longer than ten seconds: from when, and until when. */
+  const stops = async () => {
+    // With this moment: a page that only just goes on has not ticked yet.
+    const all = await first.page.evaluate(() => [
+      .../** @type {any} */ (window).__ticks,
+      Date.now(),
+    ]);
+    return all.flatMap((at, index) => (at - all[index - 1] > 10_000 ? [[all[index - 1], at]] : []));
+  };
+
+  /**
+   * A case of a call of two. Where it is not `right` it is void, and begins once more, only if the
+   * browser alone was at fault, by what others say of it: both heard each other as it began; then
+   * its page stood still, and the media server let it go, by its own log; the app never left the
+   * call; and what the app's log and the server say of the app is right (`safe`). Once in a run:
+   * where the browser is lost again, that is a finding.
+   */
+  const inCall = async (name, act) => {
+    const met = await inTwo();
+    await ticks();
+    const since = Date.now();
+    const { right, safe, details } = await act();
+    const gone = letGo(since);
+    const told = gone.map((one) => `${one.at - since} ${one.who} ${one.reason}`);
+    if (right) {
+      // The app may lose its line and come back in time: a finding of its own.
+      note(name, right, { ...details, gone: told });
+      await out();
+      return;
+    }
+    const members = await memberships(since);
+    const still = await stops();
+    const lost = gone.filter(({ who, reason }) => who === 'first' && reason === LOST);
+    const browserAlone =
+      met.worst < Infinity &&
+      lost.some(({ at }) => still.some(([from, until]) => from < at && until > at - 60_000)) &&
+      // The app joins anew under its own name where its line was lost, too.
+      gone.every(
+        ({ who, reason }) =>
+          who === 'first' || (who === 'phone' && [LOST, 'DUPLICATE_IDENTITY'].includes(reason))
+      ) &&
+      members.every(({ who }) => who === 'first');
+    const seen = {
+      ...details,
+      met: met.worst,
+      gone: told,
+      members,
+      stoodStill: still.map(([from, until]) => `${from - since} to ${until - since}`),
+    };
+    if (!safe || !browserAlone || voids > 0) {
+      note(name, false, seen);
+      await out();
+      return;
+    }
+    voids += 1;
+    step(`void ${name}: the browser itself was lost: ${JSON.stringify(seen)}`);
+    await out();
+    await inCall(name, act);
   };
 
   if (cases.includes('screen')) {
@@ -517,64 +607,110 @@ try {
     note('look', Object.values(seen).flat().length === 0, seen);
     await out();
   }
-  if (cases.includes('devices')) {
-    await inTwo();
-    // When the page shows that nobody hears the user.
-    await it.js(`window.__shown = undefined;
+  if (cases.includes('devices'))
+    await inCall('devices', async () => {
+      // When the page shows that nobody hears the user.
+      await it.js(`window.__shown = undefined;
       new MutationObserver((_, watch) => {
         if (!document.querySelector('button[aria-label="Unmute Microphone"]')) return;
         window.__shown = Date.now();
         watch.disconnect();
       }).observe(document.body, { subtree: true, childList: true, attributes: true });`);
-    const before = lastSounds().length;
-    await press('Mute Microphone');
-    const pressed = await it.js('return window.__pressed;');
-    const muted = await stillDecoded([first], app, Date.now() + REST);
-    const [last] = lastSounds().slice(before);
-    const shownAt = await it.js('return window.__shown;');
-    const sound = last && {
-      afterWord: last.after,
-      afterPress: last.at - pressed,
-      beforeShown: shownAt - last.at,
-    };
-    await press('Turn Off Camera');
-    const dark = await stillDecoded([first], app, Date.now() + REST);
-    const from = Date.now();
-    await press('Turn On Camera');
-    await press('Unmute Microphone');
-    const back = await everyoneDecodes(pair, from);
-    note(
-      'devices',
-      !muted.sound &&
-        muted.picture &&
+      const before = lastSounds().length;
+      await press('Mute Microphone');
+      const pressed = await it.js('return window.__pressed;');
+      const muted = await stillDecoded([first], app, Date.now() + REST);
+      // Beside all the browser is asked, the media server's word on the app.
+      const server = { muted: await atServer(users[0].userId) };
+      const [last] = lastSounds().slice(before);
+      const shownAt = await it.js('return window.__shown;');
+      const sound = last && {
+        afterWord: last.after,
+        afterPress: last.at - pressed,
+        beforeShown: shownAt - last.at,
+      };
+      await press('Turn Off Camera');
+      const dark = await stillDecoded([first], app, Date.now() + REST);
+      server.dark = await atServer(users[0].userId);
+      const from = Date.now();
+      await press('Turn On Camera');
+      await press('Unmute Microphone');
+      const [back, on] = await Promise.all([
+        everyoneDecodes(pair, from),
+        sendsAgain(users[0].userId, from),
+      ]);
+      server.on = on;
+      server.atEnd = await atServer(users[0].userId);
+      const safe =
+        !muted.sound &&
         !dark.sound &&
         !dark.picture &&
-        back.worst < LIMIT &&
         !!sound &&
         stopped(sound.afterWord) &&
         sound.afterPress < AFTER_PRESS &&
-        sound.beforeShown >= 0,
-      { muted, sound, dark, back: back.times }
-    );
-    await out();
-  }
-  if (cases.includes('hold')) {
-    await inTwo();
-    const held = await stillDecoded([first], app, (await ask('hold', true)) + REST);
-    const heard = await firstAfter(app, first, Date.now() - 2_000);
-    const back = await everyoneDecodes(pair, await ask('hold', false));
-    for (let time = 0; time < 5; time += 1) {
-      await ask('hold', true);
-      await ask('hold', false);
-    }
-    const after = await everyoneDecodes(pair, Date.now() + 1_000);
-    note(
-      'hold',
-      !held.sound && !held.picture && !heard.sound && back.worst < LIMIT && after.worst < LIMIT,
-      { held, heard: !!heard.sound, back: back.times, after: after.times }
-    );
-    await out();
-  }
+        sound.beforeShown >= 0 &&
+        !server.muted.microphone &&
+        server.muted.camera &&
+        !server.dark.microphone &&
+        !server.dark.camera &&
+        server.on < LIMIT &&
+        server.atEnd.microphone &&
+        server.atEnd.camera;
+      return {
+        right: safe && muted.picture && back.worst < LIMIT,
+        safe,
+        details: { muted, sound, dark, back: back.times, server },
+      };
+    });
+  if (cases.includes('hold'))
+    await inCall('hold', async () => {
+      const before = lastSounds().length;
+      const held = await stillDecoded([first], app, (await ask('hold', true)) + REST);
+      const server = { held: await atServer(users[0].userId) };
+      const [last] = lastSounds().slice(before);
+      const heard = await firstAfter(app, first, Date.now() - 2_000);
+      const resumed = await ask('hold', false);
+      const [back, on] = await Promise.all([
+        everyoneDecodes(pair, resumed),
+        sendsAgain(users[0].userId, resumed),
+      ]);
+      server.on = on;
+      for (let time = 0; time < 5; time += 1) {
+        await ask('hold', true);
+        await ask('hold', false);
+      }
+      const settled = Date.now() + 1_000;
+      const [after, onAfter] = await Promise.all([
+        everyoneDecodes(pair, settled),
+        pause(1_000).then(() => sendsAgain(users[0].userId, settled)),
+      ]);
+      server.onAfter = onAfter;
+      server.atEnd = await atServer(users[0].userId);
+      const safe =
+        !held.sound &&
+        !held.picture &&
+        !heard.sound &&
+        !!last &&
+        stopped(last.after) &&
+        !server.held.microphone &&
+        !server.held.camera &&
+        server.on < LIMIT &&
+        server.onAfter < LIMIT &&
+        server.atEnd.microphone &&
+        server.atEnd.camera;
+      return {
+        right: safe && back.worst < LIMIT && after.worst < LIMIT,
+        safe,
+        details: {
+          held,
+          sound: last && { afterWord: last.after },
+          heard: !!heard.sound,
+          back: back.times,
+          after: after.times,
+          server,
+        },
+      };
+    });
   if (cases.includes('away')) {
     await inTwo();
     let gone = { sound: false, picture: true };
@@ -1149,6 +1285,7 @@ try {
     }
   }
   code = results.length > 0 && results.every(Boolean) ? 0 : 1;
+  step(`void tries: ${voids}`);
 } catch (error) {
   console.error(error);
   await shot('error').catch(() => {});

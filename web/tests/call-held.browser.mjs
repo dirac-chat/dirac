@@ -1,7 +1,7 @@
 // A call that a phone call holds (iOS, Android). Its microphone, camera and sound go
-// off, the call's controls and its bar say so and offer to go on at once, no
+// off, the call's controls and its bar say so and offer to go on, no
 // button switches anything meanwhile, and what the user had on comes back
-// after. On Android nothing offers to go on at once. On a phone the notice
+// after. On Android nothing offers to go on. On a phone the notice
 // fits. Needs no homeserver.
 
 import assert from 'node:assert/strict';
@@ -63,11 +63,12 @@ try {
       .getByText(
         userAgent
           ? 'It resumes automatically when your phone call ends.'
-          : 'This call is on hold until your phone call ends.'
+          : 'It may resume automatically.'
       )
       .waitFor();
     await page.locator('#status').getByTestId('held-call').getByText('Call on hold').waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), userAgent ? 0 : 2);
+    const go = { name: 'Resume', exact: true };
+    assert.equal(await page.getByRole('button', go).count(), userAgent ? 0 : 2);
     assert.deepEqual(await call(page, 'sent'), [{ audio_enabled: false, video_enabled: false }]);
     await call(page, 'report', false, false);
     await shows(page, 'view', HELD, 'nothing is on or can be switched');
@@ -75,7 +76,7 @@ try {
     const box = await notice.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= width, `${width}: the notice fits`);
     if (!userAgent) {
-      const resume = await notice.getByRole('button', { name: 'Resume now' }).boundingBox();
+      const resume = await notice.getByRole('button', go).boundingBox();
       assert.ok(resume.x + resume.width <= width, `${width}: and its button`);
     }
 

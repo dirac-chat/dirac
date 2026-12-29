@@ -434,7 +434,7 @@ const parts = [
         const spoken = await holds('the microphone');
         assert.ok(spoken.sound > 0, 'the tone was heard until then');
         assert.match(await notice.innerText(), /It resumes automatically/);
-        assert.equal(await page.getByRole('button', { name: 'Resume now' }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Resume', exact: true }).count(), 0);
         await eventually(async () => (await callOf()).notification.text === 'Call on hold', {
           timeout: 5_000,
         });

@@ -194,11 +194,18 @@ fn ring_settled(number: &str, refused: Option<isize>) {
         tracing::info!(code, "the system does not show the ring");
         // Answered on the page's card meanwhile, it is a call like any other
         // that the system does not take.
-        if let Some((id, hold)) = calls(|calls| calls.ring_refused(number)) {
+        let (alone, goes_on) = calls(|calls| {
+            let alone = calls.id(number).is_some_and(|id| calls.is_refused(&id));
+            (alone, calls.ring_refused(number))
+        });
+        if let Some((id, hold)) = goes_on {
             if let Some(hold) = hold {
                 tell(&id, hold);
             }
-            sound_by_ourselves();
+            // The user may have gone on with it already.
+            if !alone {
+                sound_by_ourselves();
+            }
         }
         return;
     }

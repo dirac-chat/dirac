@@ -310,16 +310,14 @@ impl Calls {
     /// The system has not said for a while whether it takes the call it ended.
     /// It may be slow to refuse it, and the call go on; or the user ended it
     /// there. Until it is said the call is held, and nobody heard or seen. A
-    /// ring is over.
+    /// ring has nothing on, and only waits.
     pub fn no_answer_yet(&mut self, number: &str) -> Option<(String, Asked)> {
         if !self.ended_early(number) {
             return None;
         }
         let id = self.id(number)?;
         let call = self.all.get_mut(&id)?;
-        if call.shown.is_none() {
-            return self.unanswered(number);
-        }
+        call.shown.as_ref()?;
         (!std::mem::replace(&mut call.held, true)).then_some((id, Asked::Hold(true)))
     }
 
@@ -1008,7 +1006,8 @@ mod tests {
         calls.asked("a", Asked::Hold(true));
         assert_eq!(calls.goes_on_alone("a"), None);
 
-        // One that was refused in time is not held, and a ring is declined.
+        // One that was refused in time is not held, and a ring only waits: it
+        // may be refused too, and then nobody declined it.
         let mut calls = Calls::default();
         calls.show("a", "1", shown(false, true));
         calls.asked("a", Asked::End);
@@ -1017,7 +1016,8 @@ mod tests {
         calls.ring("b", "ada garden", "2");
         calls.asked("b", Asked::End);
         let declined = Some(("b".to_owned(), Asked::Decline));
-        assert_eq!(calls.no_answer_yet("2"), declined);
+        assert_eq!(calls.no_answer_yet("2"), None);
+        assert_eq!(calls.unanswered("2"), declined);
     }
 
     #[test]

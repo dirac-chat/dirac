@@ -9,13 +9,14 @@ import { resumeShellCall } from '../../utils/shellCall';
 
 const WHY = {
   resumes:
-    'This call is on hold until your phone call ends. No one here can see or hear you. Resuming now puts your phone call on hold instead.',
+    'No one here can see or hear you while this call is on hold. It may resume automatically. If you’re on another call, tapping Resume puts that call on hold.',
   waits:
     'No one here can see or hear you while this call is on hold. It resumes automatically when your phone call ends.',
 };
 
 /**
- * Above a call's buttons, or its bar (`short`), while a phone call holds the call. The system
+ * Above a call's buttons, or its bar (`short`), while a phone call holds the call, or iOS does not
+ * say whether it takes it: no text here may count on another call. The system
  * decides when it goes on, also when the user asks for it here, where they can. It shows once it
  * is true: from when nothing of the user is sent any more.
  */
@@ -45,7 +46,7 @@ export function HeldNotice({ control, short }: { control: RunningControl; short?
           </Box>
           {resumes && (
             <Box shrink="No">
-              <Act onClick={() => resumeShellCall().catch(() => undefined)}>Resume now</Act>
+              <Act onClick={() => resumeShellCall().catch(() => undefined)}>Resume</Act>
             </Box>
           )}
         </Box>

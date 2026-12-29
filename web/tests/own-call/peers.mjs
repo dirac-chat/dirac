@@ -121,8 +121,13 @@ class DiracPeer {
 
   /** Joins; when the last press for it was. */
   async join() {
+    // A call that was cut off says so in the place of the button, until that is closed.
+    const call = this.page.getByTestId('room-call');
+    const lost = this.page.getByRole('button', { name: 'Reconnect', exact: true });
+    await call.or(lost).first().waitFor(PATIENCE);
+    if ((await call.count()) === 0) await this.press('Close');
     const at = Date.now();
-    await this.page.getByTestId('room-call').click(PATIENCE);
+    await call.click(PATIENCE);
     return at;
   }
 
