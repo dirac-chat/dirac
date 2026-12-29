@@ -274,6 +274,8 @@ const longestGap = (samples, tracks, from, to) => {
         let most = 0;
         within.forEach(({ at, tracks: given }) => {
           const now = given[track] ?? before;
+          // Firefox counts anew when somebody comes to the call.
+          if (now < before) before = now;
           if (now > before + (kind === 'audio' ? 1e-5 : 0)) {
             most = Math.max(most, at - since);
             since = at;
