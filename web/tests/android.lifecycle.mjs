@@ -64,6 +64,8 @@ const PATIENCE = 90_000;
 const adb = (...args) =>
   execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    // The system log runs to many megabytes.
+    maxBuffer: 256 * 1024 * 1024,
   }).toString();
 const shell = (command) => adb('shell', command).trim();
 const pid = () => {
