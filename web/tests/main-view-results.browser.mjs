@@ -443,25 +443,40 @@ await mainViewSuite((check) => {
     )
   );
 
+  /** The Trail's messages, more than it loads by itself as it opens. */
+  const longTrail = [
+    'history',
+    TRAIL,
+    Array.from({ length: 600 }, (_, index) => ({
+      id: `$note-${index + 1}`,
+      sender: ADA,
+      text: `Trail note ${index + 1}`,
+      ts: NOW - (601 - index) * 60 * MINUTE,
+    })),
+    60,
+  ];
   /** Beside its room, "Open" of an old message that starts a thread, which is read slowly. */
   const slowly = {
     at: `/home/${TRAIL}?search=1&mode=encrypted&term=note`,
     world: [
       ...inIndex(TRAIL),
       ['setFindings', [found('note-7', 'Trail note 7', { room: TRAIL })]],
+      longTrail,
       starts(TRAIL, '$note-7'),
     ],
   };
-  const openSlowly = async (view) => {
+  const openSlowly = async (view, id = 'note-7') => {
     await view.button('Keep off').click();
-    await view.message('Trail note 260').waitFor();
+    await view.message('Trail note 600').waitFor();
     await view.world('holdTimelines');
-    await opens(view, 'note-7').click();
-    await eventually(() => address(view).includes('/$note-7'), true);
+    await opens(view, id).click();
+    await eventually(() => view.world('timesAsked', `$${id}`), 1);
     await view.page.waitForTimeout(300);
+    assert.ok(address(view).includes(`/$${id}`), address(view));
+    assert.ok(!address(view).includes('thread='), address(view));
   };
-
-  check('a room chosen while the message is still read is gone to', slowly, async (view) => {
+  /** Chooses the Attic, a room in two spaces: which one it opens in is looked up until `releaseRoom`. */
+  const chooseAttic = async (view) => {
     const { page } = view;
     const inSpace = (roomId) => ({
       roomId,
@@ -469,7 +484,6 @@ await mainViewSuite((check) => {
     });
     await view.world('setSpaces', ['!guild:example.org', '!crafts:example.org'].map(inSpace));
     await view.world('holdRoom', ATTIC);
-    await openSlowly(view);
     await page.keyboard.press('Control+k');
     const box = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
     await box.fill('attic');
@@ -477,15 +491,51 @@ await mainViewSuite((check) => {
     await page.keyboard.press('Enter');
     await box.waitFor({ state: 'detached' });
     await page.waitForTimeout(200);
+  };
+
+  check('a room chosen while the message is still read is gone to', slowly, async (view) => {
+    await openSlowly(view);
+    await chooseAttic(view);
     assert.ok(address(view).includes('/$note-7'), 'which space it opens in is still looked up');
     await view.world('releaseTimelines');
-    await page.waitForTimeout(500);
+    await view.page.waitForTimeout(500);
     assert.ok(!address(view).includes('thread='), address(view));
     await view.world('releaseRoom', ATTIC);
     await view.message('Boxes are upstairs').waitFor();
-    await page.goBack();
+    await view.page.goBack();
     await eventually(() => address(view).includes('/$note-7'), true);
   });
+
+  check(
+    'a room chosen while a message that is gone is still looked for is gone to',
+    {
+      ...slowly,
+      world: [
+        ...inIndex(TRAIL),
+        longTrail,
+        ['setFindings', [found('lost', 'Trail note lost', { room: TRAIL })]],
+      ],
+    },
+    async (view) => {
+      const { page } = view;
+      await openSlowly(view, 'lost');
+      await chooseAttic(view);
+      await view.world('releaseTimelines');
+      // Asked for once, and not again and again as long as the room is left.
+      await page.waitForTimeout(1500);
+      assert.equal(await view.world('timesAsked', '$lost'), 1);
+      assert.ok(address(view).includes('/$lost'), address(view));
+      await view.world('releaseRoom', ATTIC);
+      await view.message('Boxes are upstairs').waitFor();
+      assert.equal(await view.world('timesAsked', '$lost'), 1);
+      // Back to it, the room gives way to its latest messages as ever.
+      await page.goBack();
+      await view.message('Trail note 600').waitFor();
+      await eventually(() => address(view).includes('/$lost'), false);
+      await page.waitForTimeout(500);
+      assert.equal(await view.world('timesAsked', '$lost'), 2);
+    }
+  );
 
   check('whoever writes while the message is still read stays there', slowly, async (view) => {
     await openSlowly(view);

@@ -57,6 +57,7 @@ import { getEventDisplayBody, plainBodyOf } from '../../utils/room';
 import { useSetting, useTimeZone, type SettingValue } from '../../state/preferences';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
+import { onceStaying } from '../../state/leftRoom';
 import { onUpdateReload, takeCarriedPosition } from '../../state/updateCarry';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
@@ -3699,14 +3700,16 @@ export function RoomTimeline({
   // out of reach) gives way to the live one, and the user is told.
   const streamError = useStreamError('timeline', params, account);
   useEffect(() => {
-    if (live || status !== 'ended') return;
-    if (streamError && !wasCancelled(streamError)) {
-      const lost = store.get(editDraftsAtom).find((kept) => kept.eventId === focusedEventId);
-      if (lost && isGone(streamError)) {
-        giveUpEdit(lost, 'The original message is no longer available.', 'error');
-      } else pushNotice(unreachableText(streamError), 'error');
-    }
-    onJump(undefined);
+    if (live || status !== 'ended') return undefined;
+    return onceStaying(scrollRef.current, () => {
+      if (streamError && !wasCancelled(streamError)) {
+        const lost = store.get(editDraftsAtom).find((kept) => kept.eventId === focusedEventId);
+        if (lost && isGone(streamError)) {
+          giveUpEdit(lost, 'The original message is no longer available.', 'error');
+        } else pushNotice(unreachableText(streamError), 'error');
+      }
+      onJump(undefined);
+    });
   }, [
     live,
     status,

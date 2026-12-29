@@ -62,7 +62,7 @@ const later = () =>
 
 // Imported once the page is there.
 test('the room that is left', async (t) => {
-  const { chooseRoom, followAddress, showRoom } = await import('./leftRoom');
+  const { chooseRoom, followAddress, onceStaying, showRoom } = await import('./leftRoom');
 
   const address = (pathname: string, key: string) => ({
     pathname,
@@ -195,5 +195,42 @@ test('the room that is left', async (t) => {
     assert.equal(one.element.inert, false);
     same();
     one.hide();
+  });
+
+  await t.test('what a room does by itself waits until it stays, and goes with it', async () => {
+    const one = show('@me:x', '!one:x', 'one');
+    const element = one.element as unknown as Element;
+    let done = 0;
+    const act = () => {
+      done += 1;
+    };
+    onceStaying(element, act);
+    assert.equal(done, 1, 'at once in a room that is not left');
+
+    // Another room chosen before the first is found: it is left all the time.
+    const first = chooseRoom('@me:x', '!two:x');
+    onceStaying(element, act);
+    first();
+    const second = chooseRoom('@me:x', '!three:x');
+    await later();
+    await later();
+    assert.equal(done, 1);
+    second();
+    await later();
+    await later();
+    assert.equal(done, 2, 'once, as it stays after all');
+    router.tell();
+    await later();
+    assert.equal(done, 2);
+
+    // The room goes: nothing is done any more.
+    const third = chooseRoom('@me:x', '!two:x');
+    const forget = onceStaying(element, act);
+    forget();
+    one.hide();
+    third();
+    await later();
+    await later();
+    assert.equal(done, 2);
   });
 });

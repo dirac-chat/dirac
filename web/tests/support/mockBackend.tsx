@@ -86,7 +86,7 @@ export const backendError = (
   matrix?: BackendErrorData['matrix']
 ): BackendError => new BackendError({ code, message, matrix });
 
-const toErrorData = (error: unknown): BackendErrorData => {
+export const toErrorData = (error: unknown): BackendErrorData => {
   if (error instanceof BackendError) {
     return { code: error.code, message: error.message, matrix: error.matrix };
   }
@@ -319,6 +319,9 @@ export class MockBackend {
 
   /** Every command the page ran, in order. */
   readonly calls: Call[] = [];
+
+  /** Every subscription the page asked for, also of a stream asked for before. */
+  readonly subscribed: { stream: string; params: unknown }[] = [];
 
   /** Commands and streams the page asked for that no fixture answers. */
   readonly unhandled: string[] = [];
@@ -603,6 +606,7 @@ export class MockBackend {
         this.request(up.id, up.method, up.params, up.account, client);
         break;
       case 'sub': {
+        this.subscribed.push({ stream: up.stream, params: up.params });
         const withheld = this.withheld.get(up.stream as StreamName);
         if (withheld === 'silent') break;
         if (withheld) {
