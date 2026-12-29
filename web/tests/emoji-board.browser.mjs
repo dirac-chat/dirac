@@ -1169,7 +1169,10 @@ check(
     // A load that fails leaves the reader without it, and the next one loads.
     const code = /\/emoji-catalog(-[^/]*\.js|\.ts)/;
     await page.route(code, (route) => route.abort());
+    const refused = page.waitForEvent('requestfailed', (request) => code.test(request.url()));
     await page.getByRole('button', { name: 'Enable' }).click();
+    // Whoever asks while it still loads shares that load.
+    await refused;
     await page.waitForTimeout(100);
     assert.equal(await loaded(), false);
     await page.getByText('none', { exact: true }).waitFor();

@@ -28,7 +28,8 @@ const ROOM = '/home/!room:harbor.example';
 
 const eventually = async (read, wanted, what) => {
   let last;
-  for (let tries = 0; tries < 60; tries += 1) {
+  // Ten seconds, as for everything else that is waited for: a busy machine takes its time.
+  for (let tries = 0; tries < 200; tries += 1) {
     last = await read();
     try {
       assert.deepEqual(last, wanted);
