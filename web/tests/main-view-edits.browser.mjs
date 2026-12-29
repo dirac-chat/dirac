@@ -626,11 +626,14 @@ mainViewSuite((check) => {
     await view.sees(view.message('Later 39'));
     const mine = 'I can order the planks';
     const scrolled = () => view.timeline.evaluate((timeline) => timeline.scrollTop);
-    // As a finger does it.
-    await view.timeline.evaluate((timeline) => {
-      timeline.scrollTop = 0;
-    });
-    await view.sees(view.message(mine));
+    // As a finger does it: on to the top, also when older messages come in above.
+    const goUp = async () => {
+      await view.timeline.evaluate((timeline) => {
+        timeline.scrollTop = 0;
+      });
+      return view.inSight(view.message(mine));
+    };
+    await eventually(goUp, true, 'the message further up');
     await pickOnPhone(view, mine);
     const box = page.locator('[data-room-composer]');
     await box.getByLabel('Emoji', { exact: true }).tap();
