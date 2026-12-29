@@ -8,6 +8,7 @@ import { eventually, mainViewSuite } from './support/mainView.mjs';
 const HARBOR = '!harbor:example.org';
 const GARDEN = '!garden:example.org';
 const TRAIL = '!trail:example.org';
+const ADA = '@ada:example.org';
 // On an iPhone or iPad the timeline is laid out from its bottom
 // (`timelinePlace.ts`). Its flicks are only in the app (`ios-scroll.app.mjs`);
 // all else has to be the same here too.
@@ -473,6 +474,126 @@ await mainViewSuite((check) => {
           await view.sees(view.message('Late note 30').last(), 'the newest message');
         }
       );
+
+    check(
+      `the message being read stays as the window changes its size${on}`,
+      { screen },
+      async (view) => {
+        // Every third one is long: in a narrower window it takes more lines.
+        await view.world(
+          'history',
+          TRAIL,
+          Array.from({ length: 260 }, (_, index) => ({
+            id: `$note-${index + 1}`,
+            sender: ADA,
+            text: `Trail note ${index + 1}${index % 3 ? '' : ' and some more words'.repeat(14)}`,
+          })),
+          200
+        );
+        await view.openRoom('Trail Notes');
+        await view.message('Trail note 260').waitFor();
+        /** Where each row stands, from the one that reaches into the top of the view on. */
+        const places = () =>
+          view.timeline.evaluate((timeline) => {
+            const { top, bottom } = timeline.getBoundingClientRect();
+            return Array.from(timeline.querySelectorAll('[data-item-id]'))
+              .map((row) => ({
+                id: row.getAttribute('data-item-id'),
+                box: row.getBoundingClientRect(),
+              }))
+              .filter(({ box }) => box.bottom > top && box.top < bottom)
+              .map(({ id, box }) => ({ id, top: Math.round(box.top - top) }));
+          });
+        const atRest = async () => {
+          let last = await places();
+          for (let still = 0; still < 5; ) {
+            // Drawn anew: without it WebKit in a test can leave the page waiting for its next frame.
+            await view.page.evaluate(
+              () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+            );
+            const next = await places();
+            still = JSON.stringify(next) === JSON.stringify(last) ? still + 1 : 0;
+            last = next;
+          }
+          return last;
+        };
+        for (const turns of [3, 10]) {
+          for (let turn = 0; turn < turns; turn += 1) {
+            await view.wheel(-500);
+            await view.page.waitForTimeout(60);
+          }
+          for (const [what, width, height] of [
+            ['lower', 1280, 480],
+            ['higher', 1280, 800],
+            ['narrower', 900, 800],
+            ['wider', 1280, 800],
+            ['turned', 800, 1180],
+            ['turned back', 1280, 800],
+          ]) {
+            const before = await atRest();
+            await view.page.setViewportSize({ width, height });
+            await view.page.waitForTimeout(100);
+            const after = await atRest();
+            // The one cut off at the top is held. It can go out of view on the way, as it takes
+            // fewer lines for a moment: the next is then, nearer by those lines at most.
+            const nearby = [1, 110];
+            const stays = before
+              .slice(0, 2)
+              .some(({ id, top }, index) =>
+                after.some((row) => row.id === id && Math.abs(row.top - top) <= nearby[index])
+              );
+            const seen = [before, after].map((rows) => JSON.stringify(rows.slice(0, 3)));
+            assert.ok(stays, `${what}: ${seen.join(' became ')}`);
+          }
+        }
+      }
+    );
+
+    for (const { where, held } of [
+      { where: 'beside a linked message', held: true },
+      { where: 'where the user has scrolled to', held: false },
+    ])
+      for (const { as, shorter } of [
+        { as: 'as it grows', shorter: 0 },
+        { as: 'as it grows and a keyboard opens', shorter: 200 },
+      ])
+        check(
+          `a row the page scrolls into view ${where} stays in view, ${as}${on}`,
+          { at: `/home/${TRAIL}/$note-130`, screen },
+          async (view) => {
+            await view.sees(view.message('Trail note 130'), 'the linked message');
+            await view.settled('Trail note');
+            if (!held) {
+              await view.wheel(-430);
+              // Long enough that what comes next is not taken for the wheel's.
+              await view.page.waitForTimeout(1_000);
+              await view.settled('Trail note');
+            }
+            // As an edit is opened: all of it in the same moment.
+            const text = await view.timeline.evaluate((timeline, less) => {
+              const { bottom } = timeline.getBoundingClientRect();
+              const row = Array.from(timeline.querySelectorAll('[data-item-id]')).find(
+                (one) => one.getBoundingClientRect().bottom > bottom + 5
+              );
+              if (!(row instanceof HTMLElement) || !(timeline instanceof HTMLElement)) {
+                throw new Error('No row is cut off');
+              }
+              row.style.paddingBottom = '90px';
+              if (less) timeline.style.maxHeight = `${timeline.clientHeight - less}px`;
+              row.scrollIntoView({ block: 'end' });
+              return row.innerText.match(/Trail note \d+/)?.[0];
+            }, shorter);
+            await view.page.evaluate(
+              () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+            );
+            await view.settled('Trail note');
+            await view.sees(view.message(text), 'the row scrolled into view');
+            const box = await view.message(text).boundingBox();
+            const frame = await view.timeline.boundingBox();
+            const below = frame.y + frame.height - (box.y + box.height);
+            assert.ok(below >= 85, `${text} has the ${below} px below it in view`);
+          }
+        );
 
     check(
       `a view made shorter below a linked message follows the room${on}`,
@@ -1253,7 +1374,6 @@ await mainViewSuite((check) => {
     assert.equal(first.roomId, HARBOR);
   });
 
-  const ADA = '@ada:example.org';
   const BRAM = '@bram:example.org';
 
   const event = (id, sender, body) => ({ id, sender, body });
