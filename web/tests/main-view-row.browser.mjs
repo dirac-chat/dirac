@@ -676,6 +676,43 @@ await mainViewSuite((check) => {
     assert.equal(await view.button('Copy Text').count(), 0);
   });
 
+  check(
+    'a right click that selects the words under it, as on a Mac, opens the menu',
+    { at },
+    async (view) => {
+      const { page } = view;
+      await view.sees(view.message(TIDES));
+      const selection = () => page.evaluate(() => String(window.getSelection()));
+      // What Safari and Chrome do there between the press and the menu, but in text already selected.
+      await page.evaluate(() =>
+        window.addEventListener('mousedown', ({ button, target, clientX, clientY }) => {
+          const chosen = window.getSelection();
+          const inChosen =
+            !chosen.isCollapsed &&
+            Array.from(chosen.getRangeAt(0).getClientRects()).some(
+              ({ left, right, top, bottom }) =>
+                clientX >= left && clientX <= right && clientY >= top && clientY <= bottom
+            );
+          if (button === 2 && !inChosen && target instanceof Node) chosen.selectAllChildren(target);
+        })
+      );
+      for (const text of [TIDES, PIER]) {
+        await view.message(text).click({ button: 'right', position: { x: 20, y: 8 } });
+        await view.button('Copy Text').waitFor();
+        assert.equal(await selection(), '', 'the words are not left selected');
+        await page.keyboard.press('Escape');
+        await view.button('Copy Text').waitFor({ state: 'detached' });
+      }
+      // What the user selected keeps the menu of the browser, which copies it.
+      const chosen = await selectStart(view, TIDES);
+      assert.ok(chosen.length > 5, chosen);
+      await view.message(TIDES).click({ button: 'right', position: { x: 20, y: 8 } });
+      await page.waitForTimeout(150);
+      assert.equal(await view.button('Copy Text').count(), 0);
+      assert.equal(await selection(), chosen);
+    }
+  );
+
   // --- With the keyboard alone ----------------------------------------------
 
   check(
