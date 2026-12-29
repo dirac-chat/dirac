@@ -21,16 +21,21 @@
 // With LINE=1 the first account is sent to a port where the command itself has
 // something that leads to the media server: LINE_PORTS names both.
 // MEDIA_LOG is where that server writes why it let somebody go.
+// In the folder SHOTS it keeps what both servers wrote, and how busy the machine
+// was, without a person, room, device, address, key or token (serverLog.mjs).
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
-import { networkInterfaces } from 'node:os';
-import { join, resolve } from 'node:path';
+import { loadavg, networkInterfaces } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
+import { homeserverLine, mediaLine, newLines } from '../web/tests/support/serverLog.mjs';
 import { badMediaServer } from './bad-media-server.mjs';
 
 const HOMESERVER = 24008;
@@ -155,6 +160,46 @@ export const orders = ({ read, done, acts, freeze }) => {
   };
 };
 
+/**
+ * Keeps in `to` what the servers in `data` write, as `serverLog.mjs` tells it, and how busy the
+ * machine is. What it gives back is called again and again; `names` are the accounts so far.
+ */
+const keepLogs = (data, to, names) => {
+  const sources = [
+    ['livekit', 'livekit.log', mediaLine],
+    // The one it writes itself, and what it says before it does.
+    ['synapse', 'homeserver.log', homeserverLine],
+    ['synapse', 'synapse.log', homeserverLine],
+  ].map(([name, file, clean]) => ({ name, read: newLines(join(data, file)), clean }));
+  const last = { livekit: [], synapse: [] };
+  const write = (name, lines) => {
+    if (!to || lines.length === 0) return;
+    const called = basename(data).replace(/[^A-Za-z0-9]+/g, '-');
+    appendFileSync(join(to, `${called}-${name}.log`), `${lines.join('\n')}\n`);
+  };
+  let looked = Date.now();
+  let told = 0;
+  const look = () => {
+    sources.forEach(({ name, read, clean }) => {
+      const lines = read().map((line) => clean(line, names())).filter(Boolean);
+      write(name, lines);
+      last[name] = [...last[name], ...lines].slice(-15);
+    });
+    const now = Date.now();
+    // It is called every second: later than that, this process stood still, too.
+    const late = now - looked - 1_000;
+    if (late > 1_000 || now - told >= 10_000) {
+      const busy = loadavg().map((one) => one.toFixed(1)).join(' ');
+      write('machine', [
+        `${new Date(now).toISOString()} load ${busy}${late > 1_000 ? `, stood still for ${late} ms` : ''}`,
+      ]);
+      told = now;
+    }
+    looked = now;
+  };
+  return { look, last };
+};
+
 const run = async ([folder, separator, ...command]) => {
   const { LIVEKIT_SERVER: livekit, SYNAPSE_PYTHON: python } = process.env;
   if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
@@ -178,10 +223,14 @@ const run = async ([folder, separator, ...command]) => {
       `rtc: {tcp_port: ${LIVEKIT + 1}, udp_port: ${LIVEKIT + 2}, use_external_ip: false}\n`,
     { mode: 0o600 }
   );
+  ['livekit', 'synapse', 'homeserver'].forEach((name) =>
+    rmSync(join(data, `${name}.log`), { force: true }));
   const running = [];
   const start = (name, program, args) => {
-    const log = openSync(join(data, `${name}.log`), 'w', 0o600);
-    const one = spawn(program, args, { cwd: data, stdio: ['ignore', log, log] });
+    // A server that starts anew writes on.
+    const log = openSync(join(data, `${name}.log`), 'a', 0o600);
+    const env = { ...process.env, TZ: 'UTC' };
+    const one = spawn(program, args, { cwd: data, env, stdio: ['ignore', log, log] });
     running.push(one);
     return one;
   };
@@ -198,6 +247,8 @@ const run = async ([folder, separator, ...command]) => {
       })
     : undefined;
   const accounts = [];
+  const logs = keepLogs(data, process.env.SHOTS, () => accounts.map(({ user }) => user));
+  const keep = setInterval(logs.look, 1_000);
   let firstAt = bad ? BAD_MEDIA : LIVEKIT;
   if (process.env.LINE) firstAt = LINE;
   const service = callService({
@@ -285,11 +336,10 @@ const run = async ([folder, separator, ...command]) => {
       test.once('exit', (code) => done(code ?? 1));
     });
   } catch (error) {
-    // Never the configuration, which has the secrets.
-    ['synapse', 'livekit'].forEach((name) => {
-      const log = readFileSync(join(data, `${name}.log`), { encoding: 'utf8', flag: 'a+' });
-      console.error(`--- ${name}\n${log.split('\n').slice(-15).join('\n')}`);
-    });
+    // Never the configuration, which has the secrets, nor the servers' own words.
+    logs.look();
+    Object.entries(logs.last).forEach(([name, lines]) =>
+      console.error(`--- ${name}\n${lines.join('\n')}`));
     throw error;
   } finally {
     clearInterval(watch);
@@ -298,6 +348,10 @@ const run = async ([folder, separator, ...command]) => {
     bad?.server.closeAllConnections();
     bad?.server.close();
     running.forEach((one) => one.kill('SIGCONT') && one.kill());
+    // Synapse writes its last lines as it ends.
+    await new Promise((next) => { setTimeout(next, 3_000); });
+    clearInterval(keep);
+    logs.look();
   }
 };
 

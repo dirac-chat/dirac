@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
 import { layoutFaults } from '../web/tests/support/callLayout.mjs';
+import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
+import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
 import { callService, orders } from './ios-calls-stand.mjs';
 
 const listen = async (t, server) => {
@@ -94,6 +99,63 @@ test("a browser's log has known words alone, whatever the page says", () => {
   );
 });
 
+test("the servers' logs name no person, room, device, address, key or token", () => {
+  const secrets = [
+    '@ada:calls.test', '@ada:calls.test:ABCDEFGHIJ', 'ABCDEFGHIJ', '!hall:calls.test', '#hall:calls.test',
+    '[2001:db8::7]:7882', '192.0.2.7:7882', '192.0.2.7', 'AAECAwQFBgcICQoLDA0ODw', 'ab/cd/ef+gh==', 'PA_bCdEfGhIjKlM',
+    'eyJhbGciOiJIUzI1NiJ9.e30.x', 'calls.test', 'syt_YWRh_abcdefghij_1abcde', 'aBcDeFgHiJkLmNoP', 'ada-7f3e',
+  ];
+  const names = ['ada'];
+  for (const one of secrets) {
+    const fields = ['reason', 'transport', 'state', 'source', 'kind', 'participant', 'error', 'room', 'pID', 'url'];
+    const data = JSON.stringify(Object.fromEntries(fields.map((name) => [name, one])));
+    const media = mediaLine(
+      `2030-01-02T03:04:05.678Z\tINFO\tlivekit.${one}\trtc/${one}/participant.go:12\tgone ${one} away\t${data}`, names
+    );
+    assert.equal(media.includes(one), false, media);
+    assert.match(media, /^2030-01-02T03:04:05\.678Z INFO participant\.go:12 gone \. away (?:account 1|a stranger), error: \.$/);
+    const part = encodeURIComponent(one);
+    const asked = homeserverLine(
+      `2030-01-02 03:04:05,678 - synapse.access.http.24008 - 514 - INFO - GET-7 - 127.0.0.1 - 24008 - {${one}} ` +
+        'Processed request: 1.250sec/0.001sec (0.002sec, 0.000sec) (0.001sec/0.002sec/1) 12B 200! ' +
+        `"GET /_matrix/client/v3/rooms/${part}?access_token=${part} HTTP/1.1" "${one}" [0 dbevts]`, names
+    );
+    assert.equal(asked.includes(one), false, asked);
+    assert.match(asked, / GET \/_matrix\/client\/v3\/rooms\/\. 200 after 1\.250 s the other side had gone$/);
+    assert.equal(
+      homeserverLine(`2030-01-02 03:04:05,678 - synapse.http - 514 - WARNING - ${one} - Nothing from ${one}`, names),
+      '2030-01-02T03:04:05.678Z WARNING synapse.http Nothing from .'
+    );
+    assert.equal(homeserverLine(one, names), undefined);
+    assert.equal(mediaLine(one, names), undefined);
+    assert.equal(words(one), '.');
+  }
+  const lost = { participant: '@ada:calls.test:ONE', reason: 'PEER_CONNECTION_DISCONNECTED', isExpectedToResume: false };
+  assert.equal(
+    mediaLine(
+      `2030-01-02T03:04:05.678Z\tINFO\tlivekit\trtc/participant.go:1\tparticipant closing\t${JSON.stringify(lost)}`, names
+    ),
+    '2030-01-02T03:04:05.678Z INFO participant.go:1 participant closing ' +
+      'account 1, reason PEER_CONNECTION_DISCONNECTED, isExpectedToResume false'
+  );
+  assert.equal(homeserverLine('ValueError: @ada:calls.test', names), '  ValueError');
+});
+
+test('a log that is still written is read on by whole lines, also where it begins anew', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'stand-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const file = join(folder, 'one.log');
+  const read = newLines(file);
+  assert.deepEqual(read(), []);
+  writeFileSync(file, 'one\ntw');
+  assert.deepEqual(read(), ['one']);
+  assert.deepEqual(read(), []);
+  appendFileSync(file, 'o\nthree\n');
+  assert.deepEqual(read(), ['two', 'three']);
+  writeFileSync(file, 'four\n');
+  assert.deepEqual(read(), ['four']);
+});
+
 test('the next order can be there as soon as the last one is done, and freezes nothing', () => {
   const did = [];
   let file;
@@ -129,6 +191,50 @@ test('of a key only its number is told, and whose it is', () => {
   assert.equal(keyGiven('[key-given] own secret now'), undefined);
   assert.equal(keyGiven('[key-given] @ada:calls.test 3 now'), undefined);
   assert.equal(keyGiven('something [key-given] own 3 now'), undefined);
+});
+
+test('of the key in use both logs say when it was sent and when it came', () => {
+  const at = (time) => Date.parse(`2030-01-02T${time}Z`);
+  const said = (time, what) => `2030-01-02T${time}456Z  INFO dirac_host_tauri::own_call_ios: own call: ${what}`;
+  const app = [
+    said('10:00:00.100', 'another own key, number 2'), // of the call before
+    said('10:00:10.100', 'another own key, number 0'),
+    said('10:00:11.100', 'key 0 sent to 1'),
+    said('10:01:00.100', 'key 1 sent to 0'),
+    said('10:01:05.100', 'another own key, number 1'),
+    said('10:02:00.100', 'key 2 sent to 1'),
+    said('10:02:05.100', 'another own key, number 2'),
+  ].join('\n');
+  const browser = [
+    "10:00:01.000 another's key 2, in use",
+    "10:00:12.000 another's key 0, in use",
+    "10:00:13.000 another's key 0",
+    '10:02:10.000 own key 2, in use',
+    "10:02:30.000 another's key 2, in use",
+  ].join('\n');
+  const way = (until, changes = {}) =>
+    keyWay({ app, browser, from: at('10:00:05.000'), until: at(until), now: at('10:03:00.000'), ...changes });
+  const told = at('10:02:30.000');
+  assert.deepEqual(way('10:00:30.000'), { used: 0, sent: at('10:00:11.100'), came: at('10:00:12.000'), told });
+  // Made for nobody, as the other's membership had run out.
+  assert.deepEqual(way('10:01:30.000'), { used: 1, sent: Infinity, came: Infinity, told });
+  assert.deepEqual(way('10:02:50.000'), { used: 2, sent: at('10:02:00.100'), came: at('10:02:30.000'), told });
+  const none = way('10:02:50.000', { browser: '' });
+  assert.deepEqual([none.came, none.told], [Infinity, -Infinity]);
+  assert.equal(way('10:02:50.000', { browser: `${browser}\n10:02:59.000 the log is full` }).told, -Infinity);
+  assert.deepEqual(way('10:00:06.000'), { used: undefined, sent: Infinity, came: Infinity, told });
+  // The browser's log goes over midnight.
+  const late = keyWay({
+    app: '2030-01-02T23:59:58.000000Z  INFO x: own call: another own key, number 0',
+    browser: "23:59:59.000 another's key 0, in use",
+    from: at('23:59:00.000'), until: at('23:59:59.900'), now: at('23:59:59.900') + 5_000,
+  });
+  assert.equal(late.came, at('23:59:59.000'));
+
+  assert.equal(openedAfter({ opened: 50, start: 10, came: 30 }), 20);
+  assert.equal(openedAfter({ opened: 50, start: 10, came: 5 }), 40);
+  assert.equal(openedAfter({ opened: 50, start: 10, came: Infinity }), Infinity);
+  assert.equal(openedAfter({ opened: Infinity, start: 10, came: 30 }), Infinity);
 });
 
 test('a call\'s screen is judged by what can be seen and pressed', () => {

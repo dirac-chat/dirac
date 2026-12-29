@@ -1303,14 +1303,21 @@ impl Call {
                 .insert(device, content.clone());
         }
         let data = json!({ "type": KEYS, "encrypted": true, "messages": messages });
-        let (driver, media, devices) = (self.driver.clone(), self.media.clone(), to.len());
+        let (driver, media) = (self.driver.clone(), self.media.clone());
+        let (index, devices) = (key.index, to.len());
         spawn(async move {
             // The bridge tries again what did not go out.
             match driver.ask("send_to_device", data).await {
                 Ok(_) => media(ToMedia::Step {
-                    what: format!("key sent to {devices}"),
+                    what: format!("key {index} sent to {devices}"),
                 }),
-                Err(error) => tracing::info!(error = %error.message, "a key did not go out"),
+                Err(error) => {
+                    tracing::info!(error = %error.message, "a key did not go out");
+                    // It may have, where no answer came in time.
+                    media(ToMedia::Step {
+                        what: format!("key {index} not known to be sent"),
+                    });
+                }
             }
         });
     }

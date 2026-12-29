@@ -133,7 +133,7 @@ jobs:
       matrix:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks.
-        with: [torn, element, secret, dirac]
+        with: [dirac, torn, element, secret]
         # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
         # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
         # the 15 minutes it may wait.

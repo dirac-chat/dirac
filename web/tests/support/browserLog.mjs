@@ -102,7 +102,9 @@ export const keepBrowserLog = async (page, file, most = 5_000) => {
   let lines = 0;
   const write = (what) => {
     lines += 1;
-    if (lines <= most) appendFileSync(file, `${new Date().toISOString().slice(11, 23)} ${what}\n`);
+    // Its last line says until when nothing is missing.
+    const told = lines < most ? what : 'the log is full';
+    if (lines <= most) appendFileSync(file, `${new Date().toISOString().slice(11, 23)} ${told}\n`);
   };
   const open = new Map();
   await page.addInitScript(tellWidgets);

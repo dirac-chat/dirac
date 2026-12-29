@@ -41,6 +41,7 @@ import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { CALL_LAYOUT, layoutFaults } from '../support/callLayout.mjs';
 import { iosApp } from '../support/iosApp.mjs';
+import { keyWay, openedAfter } from '../support/keyLog.mjs';
 import { closings } from '../support/mediaLog.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
 import { decodePng } from '../support/png.mjs';
@@ -118,7 +119,7 @@ const it = await iosApp({
 step('the app is on the simulator');
 const { browser, makePeer } = await peerMaker(chromium);
 const results = [];
-/** Tries that prove nothing, as the browser was lost in them (`inCall`). */
+/** Tries that prove nothing, as the browser was lost in them (`inCall`, `pressed`); one in a run. */
 let voids = 0;
 const note = (name, passed, details) => {
   results.push(passed);
@@ -266,6 +267,15 @@ const AFTER_WORD = 200;
 const AFTER_PRESS = 800;
 /** Sound ran until the word, and stopped then. */
 const stopped = (after) => after > -1_000 && after < AFTER_WORD;
+
+/** The way of the app's key to the browser `first` in the call that began at `from` (`keyWay`). */
+const keyOf = (from, until) =>
+  keyWay({
+    app: appLog(),
+    browser: readFileSync(`${shots}/browser-first-${process.pid}.log`, 'utf8'),
+    from,
+    until,
+  });
 
 /** Presses the button that is called `name`, by its label or its text. */
 const press = (name) =>
@@ -586,15 +596,36 @@ try {
   if (cases.includes('look')) {
     await inTwo();
     const seen = {};
+    /** The call's screen once nothing on it moves any more: a sheet comes up slowly here. */
+    const atRest = async () => {
+      /** @type {any} */
+      let last;
+      let before;
+      const rests = await eventually(
+        async () => {
+          before = last;
+          last = await it.js(CALL_LAYOUT);
+          return !!before && JSON.stringify(before) === JSON.stringify(last);
+        },
+        { timeout: 10_000 * SLOW, interval: 700 }
+      ).catch(() => false);
+      const faults = layoutFaults(last);
+      if (faults.length > 0 && last) {
+        faults.push(
+          `seen: ${JSON.stringify({ all: last.window, kept: last.kept, menu: last.menu })}`
+        );
+      }
+      return { open: !!last?.menu, faults: rests ? faults : [...faults, 'it never rests'] };
+    };
     for (const way of ['PORTRAIT', 'LANDSCAPE']) {
       await it.turn(way);
       await pause(2_500 * SLOW);
-      seen[way] = layoutFaults(await it.js(CALL_LAYOUT));
+      seen[way] = (await atRest()).faults;
       await shot(`look-${process.env.DEVICE ?? 'pad'}-${way.toLowerCase()}`);
       await press('Call options');
       await pause(1_000 * SLOW);
-      const open = await it.js(CALL_LAYOUT);
-      seen[`${way}, options`] = open?.menu ? layoutFaults(open) : ['no menu came'];
+      const { open, faults } = await atRest();
+      seen[`${way}, options`] = open ? faults : ['no menu came'];
       await shot(`look-${process.env.DEVICE ?? 'pad'}-${way.toLowerCase()}-options`);
       await it.js(
         `(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown',
@@ -856,10 +887,12 @@ try {
   if (cases.includes('torn')) {
     const [port, to] = (process.env.LINE_PORTS ?? '').split(',').map(Number);
     const line = await slowLine({ port, to, ms: 0 });
+    if (!shots) throw new Error('torn: the browser has its log in SHOTS');
     for (const slow of [300, 1_500]) {
       for (const tear of [500, 3_000]) {
         line.slow(slow);
         line.seen.length = 0;
+        const begun = Date.now();
         await first.join();
         await enter();
         // Let in: its own end of the line knows a little later.
@@ -877,11 +910,36 @@ try {
         const stays = await everyoneDecodes([app, first], Date.now(), 5_000 * SLOW);
         const most = (6_000 + 8 * slow) * SLOW;
         const anew = line.seen.filter((one) => one.what === 'joins' && one.at > tornAt).length;
+        /** @param {{ sound?: number, picture?: number }} given */
+        const both = ({ sound, picture } = {}) =>
+          sound && picture ? Math.max(sound, picture) : Infinity;
+        const hears = both(back.times['phone<first']);
+        // Its sound and picture are published once more, or the server took it up as it was. What the
+        // server has of it would prove nothing: that stays for a while as it was before.
+        const newest = line.seen.findLast(({ what }) => /^(joins|resumes)$/.test(what))?.line;
+        const said = line.seen.filter((one) => one.line === newest && one.at > tornAt);
+        const publishes =
+          (
+            said.find(({ what }) => what === '< reconnect') ??
+            said.filter(({ what }) => what === '< published')[1]
+          )?.at ?? Infinity;
+        // The browser may still wait for the app's first key, through a sync of its own: its time
+        // runs from when it has that. That the key goes out in time is the app's part.
+        const opened = backAt + 200 + both(back.times['first<phone']);
+        const key = keyOf(begun, opened);
+        const took = {
+          publishes: publishes - backAt,
+          hears,
+          sendsKey: key.sent - backAt,
+          opened: openedAfter({ opened, start: backAt, came: key.came }),
+        };
         note(
           `torn after ${tear}, ${slow} each way`,
-          back.worst < most && Number.isFinite(stays.worst) && anew <= 2,
+          Object.values(took).every((one) => one < most) && stays.worst < Infinity && anew <= 2,
           {
             back: back.times,
+            took,
+            key: key.used,
             most,
             anew,
             line: line.seen
@@ -984,8 +1042,10 @@ try {
       const has = { microphone: begins !== 'muted', camera: begins !== 'muted' };
       line.slow(300);
       line.seen.length = 0;
+      const begun = Date.now();
       const met = await inTwo();
       if (met.worst === Infinity) return { passed: false, details: { neverMet: met.times } };
+      await ticks();
       if (begins === 'muted') {
         await press(buttons.mute);
         await press(buttons['camera off']);
@@ -1022,10 +1082,36 @@ try {
       line.deafen(false);
       const at = Date.now();
       await pause(4_000 * SLOW);
+      const until = Date.now();
       const { sound, picture } = await firstAfter(first, app, at);
       const right = !!sound === has.microphone && !!picture === has.camera;
       // The server needs some 20 s until it lets go whoever it has lost.
       if (!right) await pause(30_000);
+      // Where the browser only has no key yet, all that is on is there once the key is.
+      const most = (6_000 + 8 * 300) * SLOW;
+      let opens;
+      if (!right) {
+        const came = await eventually(
+          () => {
+            const { came: when } = keyOf(begun, until);
+            return Number.isFinite(when) && when;
+          },
+          { timeout: Math.max(0, until + most - Date.now()), interval: 1_000 }
+        ).catch(() => undefined);
+        opens =
+          came &&
+          (await eventually(
+            async () => {
+              const all = await firstAfter(first, app, came);
+              const on = [has.microphone && all.sound, has.camera && all.picture];
+              return (
+                (!has.microphone || all.sound) &&
+                (!has.camera || all.picture) && { after: Math.max(...on.map(Number)) - came }
+              );
+            },
+            { timeout: Math.max(0, came + most - Date.now()), interval: 500 }
+          ).catch(() => ({ after: Infinity })));
+      }
       // And it stays off.
       const ever = await firstAfter(first, app, last + REST);
       const early = (!has.microphone && !!ever.sound) || (!has.camera && !!ever.picture);
@@ -1039,16 +1125,44 @@ try {
         return time && time - from;
       };
       const calm = !early && agrees && (begins !== 'deaf' || anew === 1);
+      const stood = right ? [] : await stops();
+      const stoodBefore = (when) =>
+        stood.some(([start, end]) => start < when && end > when - 60_000);
+      const lost = gone.some(
+        ({ who, reason, at: when }) => who === 'first' && reason === LOST && stoodBefore(when)
+      );
+      // Where the browser's membership ran out and it came back, the app has to send it a new key.
+      // It did, and the browser had it too late or not at all: that is the browser's.
+      // Counted from when both were in, whoever came last.
+      const comings = right ? [] : await memberships(begun).catch(() => []);
+      const cameBack = Math.max(
+        begun,
+        ...comings.filter((one) => one.in && begun + one.at < until).map((one) => begun + one.at)
+      );
+      const key = right ? undefined : keyOf(begun, until);
+      const keyLate =
+        !!key &&
+        key.sent > cameBack &&
+        key.sent < Math.min(until, cameBack + 2_000 * SLOW) &&
+        key.came > until - 5_000 &&
+        key.told > until &&
+        (!opens || opens.after < most) &&
+        stoodBefore(until);
       return {
         passed: calm && right,
-        // The browser's own connection is not on the torn line. Where the server says that it was
-        // lost, as on a Mac that stands still, the case says nothing of the app. Any other reason of
-        // the server's may be the app's doing. The app writes its membership only as it comes into the
-        // call: one written meanwhile, whatever it says, means that it had been out.
+        // The browser's own connection is not on the torn line. Where its page stood still, and the
+        // server let it go or the app's key reached it too late over that, the case says nothing of
+        // the app. Any other reason of the server's may be the app's doing. The app writes its
+        // membership only as it comes into the call: one written meanwhile, whatever it says, means
+        // that it had been out.
         void:
           calm &&
           !right &&
-          gone.some(({ who, reason }) => who === 'first' && reason === LOST) &&
+          (lost || keyLate) &&
+          gone.every(
+            ({ who, reason }) =>
+              who === 'first' || (who === 'phone' && [LOST, 'DUPLICATE_IDENTITY'].includes(reason))
+          ) &&
           members.every(({ who }) => who === 'first'),
         details: {
           has,
@@ -1061,6 +1175,16 @@ try {
           anew,
           gone: gone.map((one) => `${one.at - from} ${one.who} ${one.reason}`),
           members: members?.map((one) => `${one.at} ${one.who} ${one.error ?? one.in}`),
+          stoodStill: stood.map(([start, end]) => `${start - from} to ${end - from}`),
+          key: key && {
+            used: key.used,
+            sent: key.sent - from,
+            came: key.came - from,
+            cameBack: cameBack - from,
+            until: until - from,
+            told: key.told - from,
+            opens: opens?.after,
+          },
           ...(right
             ? {}
             : {
@@ -1085,7 +1209,8 @@ try {
       'deaf>mute',
     ]) {
       let done = await pressed(acts);
-      if (done.void) {
+      if (done.void && voids === 0) {
+        voids += 1;
         // All of it once more, from the start. Where the browser is lost again, that is a failure.
         step(`void: torn, ${acts}: the browser was lost ${JSON.stringify(done.details)}`);
         line.slow(0);

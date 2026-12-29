@@ -166,6 +166,8 @@ final class OwnCall {
                 joined = true
                 changed()
             }
+            // Which key, and to how many. Not all steps: some name a server.
+            if what.range(of: "^key [0-9]{1,3} (sent to [0-9]{1,4}|not known to be sent)$", options: .regularExpression) != nil { log(what) }
         case "ended":
             let end = try read(Ended.self)
             log("ended \(end.code.isEmpty ? "hung up" : end.code)")
