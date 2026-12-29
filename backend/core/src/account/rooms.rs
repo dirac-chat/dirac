@@ -5,7 +5,7 @@
 //! as a keyed map and leaves filtering and sorting to the UI's replica.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Duration,
 };
@@ -434,7 +434,10 @@ fn members(devices: &[CallDevice]) -> Vec<CallMember> {
 
 /// How often the rooms with a call are summarized again: a call membership
 /// runs out by the clock, with nothing in the room changing.
+#[cfg(not(test))]
 const CALL_RECHECK: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub(super) const CALL_RECHECK: Duration = Duration::from_millis(100);
 
 /// Something that may have changed rooms.
 enum Change {
@@ -448,7 +451,7 @@ enum Change {
 
 impl Active {
     pub(super) async fn rooms_snapshot(
-        &self,
+        self: &Arc<Self>,
         sent: &mut HashMap<OwnedRoomId, RoomSummary>,
     ) -> Vec<RoomSummary> {
         sent.clear();
@@ -459,6 +462,7 @@ impl Active {
                 return None;
             }
             let summary = summarize(&room, rules, &self.book, &self.members_told).await;
+            self.look_for_callers(&room).await;
             Some((room.room_id().to_owned(), summary))
         })
         .await;
@@ -470,11 +474,12 @@ impl Active {
                 summary
             })
             .collect();
+        self.ask_for_callers();
         self.first_screen.all_rooms(sent);
         rooms
     }
 
-    pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
+    pub(super) async fn rooms_stream(self: &Arc<Self>, emitter: &Emitter) -> Result<()> {
         // Subscribe before taking the snapshot, so nothing falls in between.
         let (_, diffs) = self.client.rooms_stream();
         let clock = stream::unfold((), |()| async {
@@ -501,6 +506,7 @@ impl Active {
             }
 
             let mut touched = BTreeSet::new();
+            let mut aged = BTreeSet::new();
             let mut reset = false;
             for change in batch {
                 match change {
@@ -508,7 +514,7 @@ impl Active {
                         touched.insert(room_id);
                     }
                     Change::Touch(Touch::All) => reset = true,
-                    Change::Clock => touched.extend(
+                    Change::Clock => aged.extend(
                         sent.iter()
                             .filter(|(_, summary)| summary.call.is_some())
                             .map(|(room_id, _)| room_id.clone()),
@@ -547,10 +553,19 @@ impl Active {
             }
 
             let rules = &self.rules();
-            let mut ops = Vec::with_capacity(touched.len());
-            let read = read_rooms(touched, |room_id| async move {
+            // Time alone is no reason to ask the homeserver.
+            let rooms: BTreeMap<_, _> = aged
+                .into_iter()
+                .map(|room_id| (room_id, false))
+                .chain(touched.into_iter().map(|room_id| (room_id, true)))
+                .collect();
+            let mut ops = Vec::with_capacity(rooms.len());
+            let read = read_rooms(rooms, |(room_id, news)| async move {
                 let summary = match self.client.get_room(&room_id).filter(listed) {
                     Some(room) => {
+                        if news {
+                            self.look_for_callers(&room).await;
+                        }
                         Some(summarize(&room, rules, &self.book, &self.members_told).await)
                     }
                     None => None,
@@ -558,6 +573,7 @@ impl Active {
                 (room_id, summary)
             })
             .await;
+            self.ask_for_callers();
             for (room_id, summary) in read {
                 match summary {
                     Some(summary) => {

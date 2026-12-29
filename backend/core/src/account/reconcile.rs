@@ -623,6 +623,7 @@ impl Active {
                 if after == RoomState::Joined {
                     self.member_fetches.joined_anew(room_id);
                     self.members_told.forget(room_id);
+                    self.early_callers.forget(room_id);
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
                     // Made where no sync told of it, nor of what came then.
@@ -2847,32 +2848,45 @@ mod tests {
     /// with one response after the other.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sync_that_keeps_lagging_costs_two_questions() {
-        let asks = Arc::new(AtomicUsize::new(0));
-        let counted = asks.clone();
+        let asks = Arc::new(Mutex::new(Vec::new()));
+        let noted = asks.clone();
         let f = account_in(
             &[HALL],
             move |_| {
-                counted.fetch_add(1, SeqCst);
+                noted.lock().unwrap().push(Instant::now());
                 joined(HALL, "$j")
             },
             |_| listing(&[HALL]),
         )
         .await;
-        let settled = || f.room(HALL).membership_doubt().is_none();
+        let asked = || asks.lock().unwrap().clone();
+        // The run that asked has ended too: a doubt that comes before is its own.
+        let settled = || {
+            let hall = f.room(HALL);
+            hall.membership_doubt().is_none()
+                && !f.active.checks().retrying.contains(hall.room_id())
+        };
         f.sync(HALL, invitation()).await;
         until("the doubt to be settled", settled).await;
-        assert_eq!(asks.load(SeqCst), 1);
+        assert_eq!(asked().len(), 1);
         let answered = Instant::now();
         while answered.elapsed() < AGAIN / 2 {
             f.sync(HALL, invitation()).await;
             assert_eq!(f.room(HALL).state(), RoomState::Joined);
             sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(asks.load(SeqCst), 1, "not asked again right away");
-        assert!(!settled());
+        let over = Instant::now();
+        // On a slow machine one sync may take until the next question is due.
+        let still_in_doubt = !settled();
+        assert!(still_in_doubt || asked().len() > 1);
         until("the doubt that is left to be settled", settled).await;
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
-        assert_eq!(asks.load(SeqCst), 2);
+        let asked = asked();
+        let soon = |two: &[Instant]| two[1].duration_since(two[0]) < AGAIN;
+        assert!(!asked.windows(2).any(soon), "not asked again right away");
+        assert!(asked.len() > 1);
+        // One question for all that came before it.
+        assert!(asked.iter().filter(|at| **at > over).count() <= 1);
         f.end().await;
     }
 
