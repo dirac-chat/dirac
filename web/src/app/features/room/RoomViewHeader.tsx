@@ -19,8 +19,6 @@ import {
   SEARCH_COLUMN_MAX,
   SEARCH_COLUMN_MIN,
   TIMELINE_MIN,
-  useRoomWidth,
-  useSideSearch,
 } from './side-search/sideSearch';
 import { useMembersFit } from './useMembersFit';
 import * as css from './RoomViewHeader.css';
@@ -31,12 +29,16 @@ const BAR_WIDTH = 244;
 const BAR_KEEPS = 24;
 const BAR_END = 4;
 
-const resultsWidth = (roomWidth: number) =>
-  Math.min(SEARCH_COLUMN_MAX, Math.max(SEARCH_COLUMN_MIN, roomWidth - TIMELINE_MIN));
+const resultsWidth = (width: number) =>
+  Math.min(SEARCH_COLUMN_MAX, Math.max(SEARCH_COLUMN_MIN, width - TIMELINE_MIN));
 
 type RoomViewHeaderProps = {
   room: RoomSummary;
   direct: boolean;
+  /** The header's own, in pixels of the layout (0: not measured yet). */
+  width: number;
+  /** The results of a search are below it, beside the timeline. */
+  aboveResults: boolean;
   canInvite: boolean;
   canCall: boolean;
   /** The room shows its call. */
@@ -49,10 +51,15 @@ type RoomViewHeaderProps = {
   beside: BesideState;
 };
 
-/** The header across a room and what stands beside it: what the room is, and what can be opened. */
+/**
+ * The header across a room and what stands beside it, or across a call beside
+ * its chat: what the room is, and what can be opened.
+ */
 export function RoomViewHeader({
   room,
   direct,
+  width,
+  aboveResults,
   canInvite,
   canCall,
   callView = false,
@@ -63,15 +70,13 @@ export function RoomViewHeader({
 }: RoomViewHeaderProps) {
   const { roomId } = room;
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
-  const roomWidth = useRoomWidth();
-  const results = useSideSearch().shown;
   const [chatOpen, setChatOpen] = useAtom(callChatAtom);
   const openSearch = useSearchPage(room);
 
-  const measured = roomWidth > 0;
-  const timelineWidth = roomWidth - (results ? resultsWidth(roomWidth) : 0);
-  const compact = phone || (measured && timelineWidth < COMPACT_HEADER_BELOW);
-  const bar = !phone && roomWidth >= HEADER_BAR_MIN;
+  const measured = width > 0;
+  const besideResults = width - (aboveResults ? resultsWidth(width) : 0);
+  const compact = phone || (measured && besideResults < COMPACT_HEADER_BELOW);
+  const bar = !phone && width >= HEADER_BAR_MIN;
 
   const nameRef = useRef<HTMLDivElement>(null);
   const buttonsRef = useRef<HTMLDivElement>(null);
@@ -79,7 +84,7 @@ export function RoomViewHeader({
     nameRef,
     buttonsRef,
     compact,
-    `${roomId} ${callView} ${results} ${bar}`
+    `${roomId} ${callView} ${aboveResults} ${bar}`
   );
 
   const pinCount = pinnedEventIds?.length ?? 0;
@@ -170,8 +175,8 @@ export function RoomViewHeader({
               data-testid="room-header-search"
               className={css.Bar}
               style={{
-                width: toRem(results ? resultsWidth(roomWidth) - BAR_KEEPS : BAR_WIDTH),
-                marginRight: results ? toRem(BAR_END) : undefined,
+                width: toRem(aboveResults ? resultsWidth(width) - BAR_KEEPS : BAR_WIDTH),
+                marginRight: aboveResults ? toRem(BAR_END) : undefined,
               }}
             >
               <HeaderSearchBar key={roomId} room={room} direct={direct} />

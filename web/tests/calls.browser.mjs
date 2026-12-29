@@ -409,6 +409,49 @@ await callSuite((check) => {
     assert.equal(await call.mark(), mark, 'the same call');
   });
 
+  check(
+    'the header of a call beside its chat keeps the name and holds what it shows',
+    { ...inHarbor, screen: { viewport: { width: 1920, height: 800 } } },
+    async (view, call) => {
+      const { page } = view;
+      await call.start();
+      await view.button('Open Chat').click();
+      await view.sees(view.message(PIER));
+      const read = () =>
+        page
+          .locator('header')
+          .filter({ has: view.title })
+          .evaluate((header) => {
+            const own = header.getBoundingClientRect();
+            const search = header.querySelector('[data-testid="room-header-search"]');
+            const parts = [...header.querySelectorAll('button'), search]
+              .filter((one) => one && (one === search || !search?.contains(one)))
+              .map((one) => one.getBoundingClientRect())
+              .filter(({ width }) => width > 0)
+              .sort((a, b) => a.left - b.left);
+            return {
+              over: parts.some(({ left }, index) => index > 0 && left < parts[index - 1].right - 1),
+              out: parts.some(
+                ({ left, right }) => left < own.left - 0.5 || right > own.right + 0.5
+              ),
+              bar: !!search,
+            };
+          });
+      const asSmall = view.button('Search in this room');
+      for (const width of [1920, 1500, 1440, 1360, 1280, 1200, 1130, 1125]) {
+        await page.setViewportSize({ width, height: 800 });
+        const bar = width >= 1500;
+        await eventually(read, { over: false, out: false, bar }, `at ${width}`);
+        assert.equal(await asSmall.count(), bar ? 0 : 1, `one way to search at ${width}`);
+        const { width: name } = await view.title.boundingBox();
+        assert.ok(name >= 60, `${name} px of the name at ${width}`);
+      }
+      // Without the chat the header has the whole room again.
+      await view.button('Close chat').click();
+      await eventually(read, { over: false, out: false, bar: true }, 'the chat closed');
+    }
+  );
+
   check('the members and the chat of a call take turns', inHarbor, async (view, call) => {
     await call.start();
     const mark = await call.mark();
