@@ -86,6 +86,31 @@ test('the launcher between two windows is counted, and is no other theme', () =>
   assert.equal(start.launcherAgain, 2);
 });
 
+test('a window that slides in over the wallpaper is no other theme', () => {
+  [
+    { theme: 'dark', own: DARK, other: LIGHT, wallpaper: [235, 160, 175], icon: [40, 40, 45] },
+    { theme: 'light', own: LIGHT, other: DARK, wallpaper: [110, 60, 150], icon: [240, 240, 240] },
+  ].forEach(({ theme, own, other, wallpaper, icon }) => {
+    // `shown` of the window, from the left; an icon hides every fourth part.
+    const home = (icons, color = own, shown = 0) => {
+      const rgb = Buffer.alloc(PIXELS * 3);
+      for (let at = 0; at < PIXELS; at += 1) {
+        const behind = icons && at % 12 < 3 ? icon : wallpaper;
+        Buffer.from(at < PIXELS * shown ? color : behind).copy(rgb, at * 3);
+      }
+      return rgb;
+    };
+    const slide = (color) => [0.3, 0.5, 0.8].map((shown) => home(false, color, shown));
+    const over = frame(own, 1);
+    assert.deepEqual(said(record(home(true), over, ...slide(own), over), theme).wrong, []);
+    assert.deepEqual(
+      said(record(home(true), over, ...slide(other), over), theme).wrong,
+      [40, 60, 80],
+      `a ${theme} app with a window of the other theme`
+    );
+  });
+});
+
 test('the launcher whose icons go before the app comes is not the app', () => {
   ['light', 'dark'].forEach((theme) => {
     const own = theme === 'light' ? LIGHT : DARK;
