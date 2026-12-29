@@ -1,10 +1,10 @@
 // The Android app's start in each theme: from the first frame that is no
 // longer the launcher, every frame is in the theme the page then shows (the
 // system splash, the window behind the page, the page), whatever the
-// system's theme and the user's choice, and the system bars' icons are drawn
-// for it. The screen is recorded on the device (screenrecord) and its frames
-// decoded with ffmpeg, which must be on the PATH; without it the step says
-// so and is skipped.
+// system's theme and the user's choice, none is black, and the system bars'
+// icons are drawn for it. The screen is recorded on the device (screenrecord)
+// and its frames decoded with ffmpeg, which must be on the PATH; without it
+// the step says so and is skipped.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -23,6 +23,9 @@ export const START_CASES = [
 ];
 
 const WIDTH = 270;
+
+/** Darker than this in each color is black: the dark theme's background is #1C1C1C. */
+const BLACK = 12;
 const RECORDED = '/data/local/tmp/dirac-start.mp4';
 
 const hasFfmpeg = () => {
@@ -182,11 +185,15 @@ const decode = (file) => {
   return frames;
 };
 
-/** Light, dark and launcher pixels of a frame, against the launcher's last frame. */
+/**
+ * Light, dark and launcher pixels of a frame, against the launcher's last
+ * frame, and how many of the light and dark ones are black.
+ */
 const judge = (frame, launcher) => {
   let light = 0;
   let dark = 0;
   let same = 0;
+  let black = 0;
   for (let at = 0; at < frame.rgb.length; at += 3 * 3) {
     const r = frame.rgb[at];
     const g = frame.rgb[at + 1];
@@ -198,8 +205,26 @@ const judge = (frame, launcher) => {
     if (difference < 10) same += 1;
     else if (0.2126 * r + 0.7152 * g + 0.0722 * b >= 128) light += 1;
     else dark += 1;
+    if (Math.max(r, g, b) < BLACK) black += 1;
   }
-  return { light, dark, undrawn: same };
+  return { light, dark, undrawn: same, black };
+};
+
+/**
+ * That the screen never was black: for a moment it had none of the app's
+ * windows, nor a picture Android shows for one. In a dark theme such a frame
+ * is not of the other theme, but darker than anything the app draws there.
+ */
+const assertNeverBlack = (recording, name) => {
+  const black = recording.frames.filter((f) => f.black > (f.light + f.dark) * 0.75);
+  assert.equal(
+    black.length,
+    0,
+    black.length &&
+      `${name}: the screen was black in ${black.length} frames, ${black[0].t} to ${
+        black.at(-1).t
+      } ms after the app's first frame`
+  );
 };
 
 /** Whether the system bars' icons are dark (for a light theme), from the window's flags. */
@@ -325,7 +350,9 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
       }
       if (!record) {
         const wrong = wrongFrames(recording, expected);
-        if (wrong.length && shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
+        if (shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
+        assertNeverBlack(recording, start.name);
+        if (!wrong.length && shots) rmSync(join(shots, `start-${start.name}.mp4`));
         assert.equal(
           wrong.length,
           0,
@@ -472,7 +499,9 @@ export const checkRecreatedActivity = async ({
       writeFileSync(join(shots, `${name}.json`), JSON.stringify({ expected, times }));
     }
     const wrong = wrongFrames(recording, expected);
-    if (wrong.length && shots) copyFileSync(file, join(shots, `${name}.mp4`));
+    if (shots) copyFileSync(file, join(shots, `${name}.mp4`));
+    assertNeverBlack(recording, name);
+    if (!wrong.length && shots) rmSync(join(shots, `${name}.mp4`));
     assert.equal(
       wrong.length,
       0,
