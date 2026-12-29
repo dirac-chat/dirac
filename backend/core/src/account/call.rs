@@ -1786,6 +1786,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Somebody known only by the answer to an early question is shown in the
+    /// open call, and gets no key until the stored members have them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whoever_an_early_answer_shows_in_the_call_gets_no_key_by_it() {
+        use crate::account::members_told::tests::{ANN, ann, in_call, me, sync};
+        use std::time::Duration;
+        let members = Arc::new(Mutex::new(vec![me()]));
+        let (account, active, dir, log, room) = in_hall({
+            let members = members.clone();
+            move || (200, json!({ "chunk": *members.lock().unwrap() }))
+        })
+        .await;
+        assert!(active.fetch_members(&room, MembersFor::Lacking).await);
+        // Ann comes to the room and its call, and the sync gives the call alone.
+        let joined = ann("$ann", "Ann", "join", 1);
+        members.lock().unwrap().push(joined);
+        sync(&active, &[], &[in_call(3_600_000)], false).await;
+        room.mark_members_missing();
+        let shown = async || active.roster(&room).await.unwrap().devices().len();
+        assert_eq!(shown().await, 0);
+        let check = key_check(&active, &room).await;
+        let ann = OwnedUserId::try_from(ANN).unwrap();
+        let phone = vec![(ann.clone(), OwnedDeviceId::from("PHONE"))];
+
+        active.look_for_callers(&room).await;
+        active.ask_for_callers();
+        let answered = async {
+            while shown().await == 0 {
+                matrix_sdk::sleep::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let answered = matrix_sdk::timeout::timeout(answered, Duration::from_secs(60)).await;
+        answered.expect("Ann is not shown in the call");
+        assert_eq!(shown().await, 1);
+        assert!(check(phone.clone()).await.unwrap().devices.is_empty());
+        assert_eq!(lists(&log), 1, "the list was not asked for again");
+
+        // The call asks for them by itself, and then they get one.
+        active.load_member(&room, &ann, MembersFor::Caller).await;
+        assert_eq!(check(phone.clone()).await.unwrap().devices, phone);
+        assert_eq!(shown().await, 1);
+        assert_eq!(lists(&log), 1);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// After an absence a key waits for the sync to tell who was removed
     /// meanwhile, and asks for the list only where it does not; without an
     /// absence it waits for nothing.
