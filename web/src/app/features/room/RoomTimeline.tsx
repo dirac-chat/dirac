@@ -1538,7 +1538,8 @@ export function RoomTimeline({
   }, [place]);
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height.
-  const anchorRef = useRef<{ id: string } & RowPlace>(undefined);
+  // The scroll position tells whether anybody has scrolled since.
+  const anchorRef = useRef<{ id: string; scrollTop: number } & RowPlace>(undefined);
   const positionedRef = useRef(false);
   // The same, for what waits for the view to be placed: a room held back
   // while its count is decided (`holdOpening`) is placed later than it
@@ -1703,7 +1704,7 @@ export function RoomTimeline({
     }
     const element = elements[found];
     const id = element.getAttribute('data-item-id');
-    anchorRef.current = id ? { id, ...place.of(element) } : undefined;
+    anchorRef.current = id ? { id, scrollTop: scroll.scrollTop, ...place.of(element) } : undefined;
   }, [place]);
 
   const newerToComeRef = useRef(false);
@@ -1777,7 +1778,9 @@ export function RoomTimeline({
         }
         eventAnchor.passed = place.aboveEnd() >= BOTTOM_SLACK;
         eventAnchor.scrollTop = scroll.scrollTop;
-        eventAnchor.laid = place.of(element).laid + anchor.top - desiredTop;
+        const now = place.of(element);
+        eventAnchor.laid = now.laid + anchor.top - desiredTop;
+        eventAnchor.up = now.up;
       }
     },
     [live, pinToBottom, place, setFollowingState]
@@ -2148,6 +2151,17 @@ export function RoomTimeline({
       performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS &&
       !!scroll.querySelector(`[data-item-id="${CSS.escape(held.id)}"]`);
     if (cutShort) return;
+    // The page put the view here itself, or the browser cut it off at the end of
+    // rows that got shorter. The rows can be laid out for yet another size by now,
+    // which is told only after this (`restoreAfterResize`): the view goes back to
+    // its place before a new one is noted, or that would be lost. Not once anything
+    // has scrolled: the user, or an edit that is brought into view as it opens.
+    const noted = anchorRef.current?.scrollTop;
+    const notScrolled =
+      noted !== undefined &&
+      (Math.abs(scroll.scrollTop - noted) < 1 ||
+        (Math.abs(noted) > end + 1 && Math.abs(scroll.scrollTop) >= end - 1));
+    if (notScrolled && !held && !followingRef.current) restorePosition(true);
     place.trimRoom();
     if (joinLiveAtEnd(scroll)) return;
     if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
@@ -2214,6 +2228,7 @@ export function RoomTimeline({
     checkLoadOlder();
     scheduleMarkRead();
   }, [
+    restorePosition,
     live,
     joinLiveAtEnd,
     atFormerEnd,

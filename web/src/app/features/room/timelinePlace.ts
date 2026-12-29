@@ -57,6 +57,11 @@ export type RowPlace = {
    * and no space below them, so not by that becoming a scroll position either.
    */
   laid: number;
+  /**
+   * Counted from the bottom, how far up the view was: at most to the end of
+   * the rows, beyond which it can be pulled for a moment on an iPhone or iPad.
+   */
+  up: number;
 };
 
 /**
@@ -403,21 +408,38 @@ export class TimelinePlace {
 
   of(row: HTMLElement): RowPlace {
     const { scroll, content } = this;
-    if (!scroll || !content) return { top: 0, laid: 0 };
+    if (!scroll || !content) return { top: 0, laid: 0, up: 0 };
     const box = row.getBoundingClientRect();
     const top = box.top - scroll.getBoundingClientRect().top;
-    if (!this.fromBottom) return { top, laid: box.top - content.getBoundingClientRect().top };
+    if (!this.fromBottom) {
+      return { top, laid: box.top - content.getBoundingClientRect().top, up: 0 };
+    }
     const toEnd = content.getBoundingClientRect().bottom - box.top;
-    return { top, laid: scroll.clientHeight - toEnd + Math.max(0, this.space) };
+    return {
+      top,
+      laid: scroll.clientHeight - toEnd + Math.max(0, this.space),
+      up: Math.min(-scroll.scrollTop, scroll.scrollHeight - scroll.clientHeight),
+    };
   }
 
   /** How far the row was moved since `then` by anything but scrolling. */
   movedSince(then: RowPlace, row: HTMLElement): number {
     const now = this.of(row);
-    if (this.fromBottom || (this.tellsLate && (this.late || !this.atEdge()))) {
-      return now.laid - then.laid;
-    }
-    return now.top - then.top;
+    const byRows = this.fromBottom
+      ? !this.cutShort(then)
+      : this.tellsLate && (this.late || !this.atEdge());
+    return byRows ? now.laid - then.laid : now.top - then.top;
+  }
+
+  /**
+   * Counted from the bottom: whether the rows end before where the view was
+   * then, so that the browser itself moved it to that end.
+   */
+  private cutShort(then: RowPlace): boolean {
+    const { scroll } = this;
+    if (!scroll) return false;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    return then.up > end + 1 && -scroll.scrollTop >= end - 1;
   }
 
   /** At the end of the rows the browser itself may have moved the view: they got shorter. */
