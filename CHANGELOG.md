@@ -4,6 +4,17 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- If Dirac can’t load its configuration at startup, it now keeps trying on its own and opens as soon as it can. It tries again immediately when you’re back online or return to the page.
+- If you choose Continue without waiting for the configuration to load, links to rooms now work even after you reload the page.
+- When you sign in or add an account, Cancel now takes effect immediately. Dirac won’t add the account even if your server replies just as you press Cancel.
+- A room you marked as unread and then read just before closing Dirac now stays read when you reopen the app, even if your server didn’t respond in time.
+- When you mark a room as unread again before Dirac finishes syncing, it now stays unread on the device you’re using, just as it does on your other devices.
+- If a search result is the first message in a thread or an edit of it, Open now takes you to the thread, even in encrypted rooms. Back returns you to the results.
+- With Zoom set above 100% in Appearance, the app name and logo now move above the sign-in, registration, and password reset forms when space is tight.
+- At larger text sizes, the picture viewer now switches to compact buttons when the labels won’t fit.
+
 ## [v2.0.0-alpha.33] - 2026-12-28
 
 ### Fixes
