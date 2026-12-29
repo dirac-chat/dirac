@@ -48,6 +48,7 @@ import {
   useSearchIndexState,
 } from '../../message-search/searchIndex';
 import { SearchResultGroup } from '../../message-search/SearchResultGroup';
+import type { OpenMessage } from '../../message-search/resultTarget';
 import { searchKey } from '../../message-search/searchKeys';
 import {
   CURSOR_PAGES,
@@ -65,6 +66,7 @@ import {
 import type { IndexState } from '../../../../backend/protocol.gen';
 import { useIgnoredUsersKnown } from '../../../hooks/useIgnoredUsers';
 import { scrollWithRows } from '../../../utils/dom';
+import { INTO_THREAD, threadShown } from '../intoThread';
 import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
@@ -969,8 +971,9 @@ export function MergedSearch({
   );
   // A result opened: the room at it, and the list's place kept for the way
   // back. One function for every group, so that none is drawn again for it.
-  const open = useRef<(roomId: string, eventId: string, threadRootId?: string) => void>(undefined);
-  open.current = (roomId, eventId, threadRootId) => {
+  const open = useRef<OpenMessage>(undefined);
+  open.current = (roomId, eventId, knownRootId, asItSays) => {
+    const threadRootId = knownRootId ?? (asItSays ? threadShown(location, eventId) : undefined);
     const scroll = scrollRef.current;
     if (scroll) {
       placeNow.current = {
@@ -980,18 +983,15 @@ export function MergedSearch({
     }
     // Back, or a reload, comes to it.
     writeCursor(eventId);
-    if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
+    const options = asItSays && !threadRootId ? { state: INTO_THREAD } : undefined;
+    if (asPage) navigateRoom(roomId, eventId, options, threadRootId);
     else {
-      navigateRoom(roomId, eventId, undefined, threadRootId, {
+      navigateRoom(roomId, eventId, options, threadRootId, {
         search: sideSearchCarried(location.search, eventId),
       });
     }
   };
-  const onOpen = useCallback(
-    (roomId: string, eventId: string, threadRootId?: string) =>
-      open.current?.(roomId, eventId, threadRootId),
-    []
-  );
+  const onOpen = useCallback<OpenMessage>((...to) => open.current?.(...to), []);
   const host = useHostingSearch();
   const nothingSearched = !encryptedOn && !publicOn;
   const nothingAsked = !term && !filtered;

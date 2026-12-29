@@ -48,6 +48,7 @@ import {
   MockBackend,
   ValueFixture,
   backendError,
+  toErrorData,
   deferred,
 } from './mockBackend';
 import type { CommandHandler, Deferred } from './mockBackend';
@@ -242,6 +243,8 @@ type OpenTimeline = {
   from?: number;
   /** How many of the newest events are not in it yet. */
   behind?: number;
+  /** For one held back: why it ends once it is let go. */
+  refusal?: BackendError;
 };
 
 const sha256 = async (file: Blob): Promise<string> =>
@@ -714,10 +717,14 @@ export class World {
         const { eventId } = params.focus;
         const index = room.events.findIndex((event) => event.eventId === eventId);
         if (index < 0) {
-          open.fixture.refusal = backendError('matrix', 'Event not found.', {
+          const refusal = backendError('matrix', 'Event not found.', {
             errcode: 'M_NOT_FOUND',
             status: 404,
           });
+          if (this.heldTimelines) {
+            open.fixture.wait();
+            this.heldTimelines.push({ ...open, refusal });
+          } else open.fixture.refusal = refusal;
           return open.fixture;
         }
         open.from = Math.max(0, index - this.around);
@@ -2483,8 +2490,23 @@ export class World {
     this.heldTimelines.forEach(({ fixture }) => fixture.wait());
   }
 
+  /** How often the timeline around an event was asked for. */
+  timesAsked(eventId: string) {
+    return this.backend.subscribed.filter(({ stream, params }) => {
+      const { focus } = params as TimelineParams;
+      return stream === 'timeline' && focus.t === 'event' && focus.eventId === eventId;
+    }).length;
+  }
+
   releaseTimelines() {
-    this.heldTimelines?.forEach(({ fixture }) => fixture.resume());
+    this.heldTimelines?.forEach(({ fixture, refusal }) => {
+      if (!refusal) {
+        fixture.resume();
+        return;
+      }
+      fixture.refusal = refusal;
+      fixture.end(toErrorData(refusal));
+    });
     this.heldTimelines = undefined;
   }
 
@@ -2648,6 +2670,7 @@ export type WorldControl = Pick<
   | 'holdRoom'
   | 'holdTimelines'
   | 'releaseTimelines'
+  | 'timesAsked'
   | 'lateLoaded'
   | 'knowsAround'
   | 'bringAround'
@@ -2747,6 +2770,7 @@ export const controlOf = (world: World): WorldControl => ({
   holdRoom: world.holdRoom.bind(world),
   holdTimelines: world.holdTimelines.bind(world),
   releaseTimelines: world.releaseTimelines.bind(world),
+  timesAsked: world.timesAsked.bind(world),
   queueEdits: world.queueEdits.bind(world),
   lateLoaded: world.lateLoaded.bind(world),
   knowsAround: world.knowsAround.bind(world),

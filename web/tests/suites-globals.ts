@@ -225,6 +225,8 @@ declare global {
     releaseThumbnail?: () => void;
     releaseImageTrial?: () => void;
     restoreDecode: () => void;
+    /** Frames in which the room stood there before the thread (main-view-results). */
+    roomShown: number;
     releaseWorkerLock: any;
     removals: any;
     removed: any;

@@ -30,6 +30,7 @@ import { TimeZone, timeDateAndTime } from '../../utils/time';
 import { ImageViewerMetadataPanelTab } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { galleryItemBlurred, tilesToRelease } from './galleryThumbnails';
 import type {
@@ -59,7 +60,7 @@ const METADATA_ROW_PREVIEW_LIMIT = 700;
 const RAW_METADATA_ROW_PREVIEW_LIMIT = 64;
 const IMAGE_VIEWER_MIN_ZOOM = 0.1;
 const IMAGE_VIEWER_MAX_ZOOM = 5;
-const IMAGE_VIEWER_COMPACT_CONTROLS_QUERY = '(max-width: 750px), (hover: none), (pointer: coarse)';
+const TOUCHED = '(hover: none), (pointer: coarse)';
 const TOUCH_SWIPE_DISTANCE = 60;
 const TOUCH_SWIPE_AXIS_RATIO = 1.35;
 const COMPACT_GENERATION_ROW_KEYS = new Set(['raw', 'promptGraph', 'workflow']);
@@ -495,7 +496,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     const [preferredMetadataTab, setPreferredMetadataTab] = useSetting('viewerInfoTab');
     const [autoLoadExtraMetadata, setAutoLoadExtraMetadata] = useSetting('viewerExtraMetadata');
     const startDownload = useMediaDownload();
-    const compactControls = useMediaQuery(IMAGE_VIEWER_COMPACT_CONTROLS_QUERY);
+    const byTouch = useMediaQuery(TOUCHED);
+    const compactControls = useScreenSizeContext() === ScreenSize.Mobile || byTouch;
     const galleryItemHeight = compactControls ? GALLERY_ITEM_HEIGHT_COMPACT : GALLERY_ITEM_HEIGHT;
     const { zoom, zoomIn, zoomOut, setZoom } = useZoom(0.2);
     // Fingers on the picture, or a pinch on a touchpad: it goes where they go, at once.

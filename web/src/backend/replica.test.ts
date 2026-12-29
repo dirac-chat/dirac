@@ -794,6 +794,29 @@ test('a stream the backend ended for good before any snapshot is said not to hav
   replica.release(store);
 });
 
+test('a message the homeserver does not have is asked for once, until the user goes to it again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const asked = (focus: { t: 'event'; eventId: string } | { t: 'live' }, error: object) => {
+    const before = subsOf(transport).length;
+    const params = { roomId: '!r:b', focus, showHidden: false };
+    const store = replica.store('timeline', params, '@a:b', undefined);
+    replica.retain(store);
+    const { id } = lastOf(subsOf(transport));
+    transport.onMessage({ t: 'end', sub: id, error } as Down);
+    t.mock.timers.tick(5000);
+    const times = subsOf(transport).length - before;
+    replica.release(store);
+    return times;
+  };
+  const gone = { code: 'matrix', message: 'gone', matrix: { errcode: 'M_NOT_FOUND', status: 404 } };
+  const event = { t: 'event', eventId: '$gone' } as const;
+  assert.equal(asked(event, gone), 1);
+  assert.equal(asked(event, gone), 1, 'gone to again');
+  assert.equal(asked(event, { code: 'not_found', message: 'no room' }), 2, 'the room can come');
+  assert.equal(asked({ t: 'live' }, gone), 2);
+});
+
 test('a stream of a sign-in ended when its account starts again is opened once more, and waits for it', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { transport, client, replica } = setup();

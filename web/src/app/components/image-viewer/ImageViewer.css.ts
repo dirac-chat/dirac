@@ -1,5 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, color, config } from 'folds';
+import { NARROW_PAGE } from '../../utils/textScale';
 
 // Non-standard and absent from csstype: spread, so that it is taken all the same.
 const noWebkitUserDrag = { WebkitUserDrag: 'none' } as const;
@@ -68,6 +69,10 @@ globalStyle(`${ImageViewerMetaPanelScroll}::-webkit-scrollbar`, {
       display: 'none',
     },
   },
+});
+globalStyle(`.${NARROW_PAGE} ${ImageViewerMetaPanelScroll}`, { scrollbarWidth: 'none' });
+globalStyle(`.${NARROW_PAGE} ${ImageViewerMetaPanelScroll}::-webkit-scrollbar`, {
+  display: 'none',
 });
 
 export const ImageViewerMetaPanelInner = style([
@@ -292,6 +297,8 @@ globalStyle(`${ImageViewerGalleryScroll}::-webkit-scrollbar`, {
     },
   },
 });
+globalStyle(`.${NARROW_PAGE} ${ImageViewerGalleryScroll}`, { scrollbarWidth: 'none' });
+globalStyle(`.${NARROW_PAGE} ${ImageViewerGalleryScroll}::-webkit-scrollbar`, { display: 'none' });
 
 export const ImageViewerGalleryTrack = style([
   DefaultReset,

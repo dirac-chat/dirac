@@ -414,10 +414,37 @@ fn event_cache_sdk_error(
     }
 }
 
+/// Whether the homeserver does not have the event a timeline is around, or
+/// does not show it to the user. The SDK keeps no more of its answer (a 404).
+fn event_is_missing(error: &matrix_sdk_ui::timeline::Error) -> bool {
+    use matrix_sdk::{event_cache::EventCacheError, paginators::PaginatorError};
+    use matrix_sdk_ui::timeline::{Error, PaginationError};
+    let (Error::EventCacheError(EventCacheError::InitialPaginationError(error))
+    | Error::PaginationError(
+        PaginationError::EventCache(EventCacheError::InitialPaginationError(error))
+        | PaginationError::Pagination(error),
+    )) = error
+    else {
+        return false;
+    };
+    matches!(error, PaginatorError::EventNotFound(_))
+}
+
 /// A timeline's error says what the homeserver or the connection said, as
 /// the request's own error would, rather than the SDK's text of it.
 impl IntoBackendError for matrix_sdk_ui::timeline::Error {
     fn into_backend_error(self) -> BackendError {
+        if event_is_missing(&self) {
+            return BackendError {
+                code: ErrorCode::Matrix,
+                message: "the homeserver does not have the message".to_owned(),
+                matrix: Some(MatrixErrorInfo {
+                    errcode: "M_NOT_FOUND".to_owned(),
+                    status: 404,
+                    retry_after_ms: None,
+                }),
+            };
+        }
         match timeline_sdk_error(&self) {
             Some(error) => from_sdk(error),
             None => BackendError::internal(self.to_string()),
@@ -632,6 +659,32 @@ mod tests {
         assert_eq!(from_reqwest(&refused).message, CANNOT_REACH);
         assert!(dropped_reqwest(&refused));
         assert!(!dropped(&HttpError::RefreshedNotReplayed));
+    }
+
+    #[test]
+    fn a_message_the_homeserver_does_not_have_is_said_as_it_said_it() {
+        use matrix_sdk::{
+            event_cache::EventCacheError, paginators::PaginatorError, ruma::owned_event_id,
+        };
+        use matrix_sdk_ui::timeline::{Error, PaginationError};
+        let missing = || PaginatorError::EventNotFound(owned_event_id!("$gone"));
+        for error in [
+            Error::EventCacheError(EventCacheError::InitialPaginationError(missing())),
+            Error::PaginationError(PaginationError::EventCache(
+                EventCacheError::InitialPaginationError(missing()),
+            )),
+            Error::PaginationError(PaginationError::Pagination(missing())),
+        ] {
+            let said = Err::<(), _>(error)
+                .context("opening the timeline")
+                .unwrap_err();
+            assert_eq!(said.code, ErrorCode::Matrix);
+            let matrix = said.matrix.unwrap();
+            assert_eq!(
+                (matrix.status, matrix.errcode.as_str()),
+                (404, "M_NOT_FOUND")
+            );
+        }
     }
 
     #[test]

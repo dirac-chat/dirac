@@ -70,6 +70,10 @@ const isLeft = (view: RoomOnScreen): boolean => {
   }
 };
 
+/** Whether the element is in the view of a room that is left. */
+export const inLeftRoom = (element: Element): boolean =>
+  Array.from(onScreen).some((view) => view.element.inert && view.element.contains(element));
+
 const isFileDrag = (evt: DragEvent) => !!evt.dataTransfer?.types.includes('Files');
 /** A file let go over the room that is left goes nowhere; the browser would open it. */
 const onDrag = (evt: DragEvent) => {
@@ -121,6 +125,9 @@ function stopTyping() {
   window.removeEventListener('drop', onDrag);
 }
 
+/** What waits until it is known that the room it is in is not left after all. */
+const staying = new Set<{ element: Element; act: () => void }>();
+
 const update = () => {
   onScreen.forEach((view) => {
     const left = isLeft(view);
@@ -143,13 +150,36 @@ const update = () => {
     }
     if (!left) focused = undefined;
   });
+  // Not at once: the user can be about to choose yet another room.
+  if (staying.size > 0) {
+    setTimeout(() =>
+      staying.forEach((one) => {
+        if (inLeftRoom(one.element) || !staying.delete(one)) return;
+        // Its room can have gone from the page before it is forgotten.
+        if (one.element.isConnected) one.act();
+      })
+    );
+  }
   // The room was not left after all: what was typed for another goes nowhere.
   if (listening && !taker && onScreen.size > 0 && !Array.from(onScreen).some(isLeft)) stopTyping();
 };
 
-/** Whether the element is in the view of a room that is left. */
-export const inLeftRoom = (element: Element): boolean =>
-  Array.from(onScreen).some((view) => view.element.inert && view.element.contains(element));
+/**
+ * For what a room does by itself with its address, which would take the user
+ * back from the room they chose: at once, or, while the room is left, only once
+ * it stays after all. The result forgets it, as the room goes.
+ */
+export const onceStaying = (element: Element | null, act: () => void): (() => void) => {
+  if (!element || !inLeftRoom(element)) {
+    act();
+    return () => undefined;
+  }
+  const mine = { element, act };
+  staying.add(mine);
+  return () => {
+    staying.delete(mine);
+  };
+};
 
 /** Follows the address the router is on, or on its way to. */
 export const followAddress = (router: AddressSource): void => {

@@ -8,6 +8,7 @@ import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { chatPerson, roomAvatarMxc } from '../../state/rooms';
 import type { DebugContext } from './OpenResult';
 import { ResultRow } from './ResultRow';
+import type { OpenMessage } from './resultTarget';
 import type { ResultItem } from './useMessageSearch';
 import { useMessageLook } from './useMessageLook';
 import { profilesOf, useSenders } from './useSenders';
@@ -66,7 +67,7 @@ type SearchResultGroupProps = {
   items: ResultItem[];
   /** The words to mark. */
   highlights: string[];
-  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
+  onOpen: OpenMessage;
   /** What was searched, for a copy for developers. */
   searchTerm?: string;
   debugFilter?: SearchFilter;

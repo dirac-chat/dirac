@@ -15,7 +15,7 @@ import { DebugContext, OpenResult } from './OpenResult';
 import { MessageLook, ResultMessage } from './ResultMessage';
 import { ResultQuote } from './ResultQuote';
 import { ResultReactions } from './ResultReactions';
-import { quotedBy } from './resultTarget';
+import { OpenMessage, quotedBy } from './resultTarget';
 import type { ResultItem, SearchProfile } from './useMessageSearch';
 
 type ResultRowProps = {
@@ -34,7 +34,7 @@ type ResultRowProps = {
   hour24Clock: boolean;
   dateFormatString: string;
   openLabel?: (sender: string) => string;
-  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
+  onOpen: OpenMessage;
 };
 
 /** One message found: who wrote it and when, what it says, and the way to it. */

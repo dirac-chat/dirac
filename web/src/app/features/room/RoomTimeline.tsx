@@ -57,6 +57,7 @@ import { getEventDisplayBody, plainBodyOf } from '../../utils/room';
 import { useSetting, useTimeZone, type SettingValue } from '../../state/preferences';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
+import { onceStaying } from '../../state/leftRoom';
 import { onUpdateReload, takeCarriedPosition } from '../../state/updateCarry';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
@@ -1044,6 +1045,8 @@ type RoomTimelineProps = {
    * ones, or, without an event, for the live timeline again.
    */
   onJump: (eventId?: string, follow?: TimelineLiveHandoff) => void;
+  /** Told as soon as the event that the address names is here, before it is painted. */
+  onLinkedRead?: (item: EventItem) => void;
   liveHandoff?: TimelineLiveHandoff;
   /** Opens the thread that starts at an event. */
   onOpenThread: (eventId: string) => void;
@@ -1073,6 +1076,7 @@ export function RoomTimeline({
   visit,
   eventId,
   onJump,
+  onLinkedRead,
   liveHandoff,
   onOpenThread,
   roomInputRef,
@@ -3675,6 +3679,13 @@ export function RoomTimeline({
     onEdit(undefined);
   }, [editId, items, onEdit, onEditedItem, pushNotice]);
 
+  useLayoutEffect(() => {
+    // Not after the user has scrolled on.
+    if (!onLinkedRead || !eventId || routeJump.target() !== eventId) return;
+    const linked = findItem((item) => item.eventId === eventId);
+    if (linked) onLinkedRead(linked);
+  }, [onLinkedRead, eventId, items, findItem, routeJump]);
+
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {
     if (!eventId || !live || inThread || status !== 'ready' || loadingBack) return;
@@ -3689,14 +3700,16 @@ export function RoomTimeline({
   // out of reach) gives way to the live one, and the user is told.
   const streamError = useStreamError('timeline', params, account);
   useEffect(() => {
-    if (live || status !== 'ended') return;
-    if (streamError && !wasCancelled(streamError)) {
-      const lost = store.get(editDraftsAtom).find((kept) => kept.eventId === focusedEventId);
-      if (lost && isGone(streamError)) {
-        giveUpEdit(lost, 'The original message is no longer available.', 'error');
-      } else pushNotice(unreachableText(streamError), 'error');
-    }
-    onJump(undefined);
+    if (live || status !== 'ended') return undefined;
+    return onceStaying(scrollRef.current, () => {
+      if (streamError && !wasCancelled(streamError)) {
+        const lost = store.get(editDraftsAtom).find((kept) => kept.eventId === focusedEventId);
+        if (lost && isGone(streamError)) {
+          giveUpEdit(lost, 'The original message is no longer available.', 'error');
+        } else pushNotice(unreachableText(streamError), 'error');
+      }
+      onJump(undefined);
+    });
   }, [
     live,
     status,
