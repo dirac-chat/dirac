@@ -452,6 +452,25 @@ await callSuite((check) => {
     }
   );
 
+  check(
+    'a search sent beside the chat of a call shows its results in its place',
+    { ...inHarbor, screen: { viewport: { width: 1600, height: 800 } } },
+    async (view, call) => {
+      const { page } = view;
+      await call.start();
+      const mark = await call.mark();
+      await view.button('Open Chat').click();
+      await view.sees(view.message(PIER));
+      await page.getByTestId('room-header-search').locator('input').click();
+      await page.keyboard.type('pier');
+      await page.keyboard.press('Enter');
+      await view.sees(page.getByTestId('search-column'), 'the results');
+      assert.equal(await view.button('Close chat').count(), 0);
+      await call.sees(true);
+      assert.equal(await call.mark(), mark, 'the same call');
+    }
+  );
+
   check('the members and the chat of a call take turns', inHarbor, async (view, call) => {
     await call.start();
     const mark = await call.mark();

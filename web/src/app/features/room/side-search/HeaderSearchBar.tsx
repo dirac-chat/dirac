@@ -90,6 +90,8 @@ type HeaderSearchBarProps = {
   autoFocus?: boolean;
   /** After a search was sent or the bar was left. */
   onDone?: () => void;
+  /** The results are to show beside the room: what has their place makes way. */
+  onResults?: () => void;
 };
 
 const HeaderSearchBarMenu = lazyPart<ComponentProps<typeof HeaderSearchBarMenuComponent>>(() =>
@@ -104,7 +106,13 @@ const HeaderSearchBarMenu = lazyPart<ComponentProps<typeof HeaderSearchBarMenuCo
  * beside the room. Once results show, a filter changed here applies to them
  * at once.
  */
-export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearchBarProps) {
+export function HeaderSearchBar({
+  room,
+  direct,
+  autoFocus,
+  onDone,
+  onResults,
+}: HeaderSearchBarProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
@@ -214,6 +222,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       navigate(`${path}?${fullPageSearch(next)}`, { state: searchStart() });
       return;
     }
+    onResults?.();
     navigate(
       { pathname: location.pathname, search: `?${next.toString()}` },
       { replace: true, state: searchStart() }
@@ -229,6 +238,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     applied.delete(CURSOR_PARAM);
     // The results show, whatever lies over them.
     applied.delete(BESIDE_PARAM);
+    onResults?.();
     navigate({ pathname: location.pathname, search: `?${applied.toString()}` }, { replace: true });
   };
   const set = (key: string, value?: string) => change(withParam(draft, key, value));

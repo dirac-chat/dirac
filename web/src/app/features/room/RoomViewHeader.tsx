@@ -179,7 +179,12 @@ export function RoomViewHeader({
                 marginRight: aboveResults ? toRem(BAR_END) : undefined,
               }}
             >
-              <HeaderSearchBar key={roomId} room={room} direct={direct} />
+              <HeaderSearchBar
+                key={roomId}
+                room={room}
+                direct={direct}
+                onResults={callView ? () => setChatOpen(false) : undefined}
+              />
             </div>
           )}
         </div>
