@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.34] - 2026-12-29
+
 ### Fixes
 
 - If Dirac can’t load its configuration at startup, it now keeps trying on its own and opens as soon as it can. It tries again immediately when you’re back online or return to the page.
