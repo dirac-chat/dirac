@@ -1100,7 +1100,11 @@ impl AppBackend {
                             ),
                         ));
                     }
-                    return switch_to(user_id, removing, &listed);
+                    let switched = switch_to(user_id, removing, &listed)?;
+                    // Signed in to again: the attempt that signed it in
+                    // first cannot take it back, shown already or not.
+                    entries[order].attempt_token = None;
+                    return Ok(switched);
                 }
                 let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
                     return Err(BackendError::not_found("no such account"));
@@ -1608,6 +1612,8 @@ impl AppBackend {
             }
             destination.attempt = Some(takeover.sign_in.clone());
             destination.takeover = None;
+            // Signed in to again, as in `claim`.
+            destination.attempt_token = None;
             destination.keep_deletion_of(Some(&takeover.sign_in));
             registry
                 .accounts
@@ -2166,6 +2172,10 @@ mod tests {
         app.set_active(user).await.unwrap();
         report(&app, &slot, "original", Some(Attention::SoftLogout)).await;
         let original = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        // As if its first login was an attempt's, and it was never opened.
+        for entry in &mut app.state.lock().unwrap().registry.accounts {
+            entry.attempt_token = Some("first".to_owned());
+        }
         let target = ResumeLogin {
             slot: slot.clone(),
             sign_in: Some("original".to_owned()),
@@ -2271,6 +2281,14 @@ mod tests {
             );
         }
         report(&app, &slot, "replacement", None).await;
+        // The replacement is the user's, whoever began the first login.
+        abandoned.account = pending_key(&slot);
+        abandoned.attempt = Some("first".to_owned());
+        let error = app
+            .begin_removal(&slot, &abandoned)
+            .await
+            .expect_err("replaced");
+        assert_eq!(error.code, ErrorCode::Conflict);
         let mut requested = asking(user, RemoveReason::User);
         requested.sign_in = Some("replacement".to_owned());
         let cleanup = app.begin_removal(&slot, &requested).await.unwrap();
@@ -2976,6 +2994,24 @@ mod tests {
             .expect_err("opened");
         assert_eq!(error.code, ErrorCode::Conflict);
         assert_eq!(app.slot_of("@opened:example.org"), Some(opened));
+        // So is one that somebody signed in to again, before it is shown: an
+        // attempt whose removal failed may still ask for the first login.
+        let first = app.begin_login(Some("a".to_owned())).await.unwrap();
+        app.claim(&first, "@again:example.org", "d").await.unwrap();
+        report(&app, &first, "d", None).await;
+        let second = app.begin_login(Some("b".to_owned())).await.unwrap();
+        assert!(matches!(
+            app.claim(&second, "@again:example.org", "e").await.unwrap(),
+            Claim::Existing { .. }
+        ));
+        abandoned.account = pending_key(&first);
+        abandoned.attempt = Some("a".to_owned());
+        let error = app
+            .begin_removal(&first, &abandoned)
+            .await
+            .expect_err("signed in to again");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(app.slot_of("@again:example.org"), Some(first));
         // A blank login goes for anyone, as it holds nothing.
         let blank = app.begin_login(None).await.unwrap();
         app.begin_removal(&blank, &asking(&pending_key(&blank), RemoveReason::User))

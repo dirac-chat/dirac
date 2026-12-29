@@ -726,7 +726,7 @@ test('a sign-in of the pages that is refused leaves its slot for the next', asyn
 test('the same person signing in twice stays signed in, as the later sign-in', async () => {
   stored.clear();
   pendingAccountUsed();
-  const { backend, signIn, removals, accounts } = fakeBackend();
+  const { backend, signIn, removals, failing, accounts } = fakeBackend();
   const first = await pendingAccount(backend);
   const { login, answer } = heldLogin(backend, first);
   const second = await pendingAccount(backend);
@@ -739,7 +739,9 @@ test('the same person signing in twice stays signed in, as the later sign-in', a
   later.answer({ ...robin, switched: true });
   assert.deepEqual(await later.login, { ...robin, switched: false });
   assert.deepEqual(removals(), []);
-  // Until it opens, another may still take its place.
+  // Another may still open in its place. The backend keeps an account that
+  // was signed in to again.
+  failing.push('conflict');
   const third = await pendingAccount(backend);
   const last = heldLogin(backend, third);
   signIn(third, '@wren:example.org', 'LATER');
@@ -747,6 +749,7 @@ test('the same person signing in twice stays signed in, as the later sign-in', a
   await last.login;
   await settled();
   assert.deepEqual(removals(), [{ account: first, reason: 'abandonedLogin', token: true }]);
-  assert.equal(accounts.has('@robin:example.org'), false);
+  assert.ok(accounts.has('@robin:example.org'));
+  assert.equal(isClaimed(first), false);
   pageSignInsOver();
 });
