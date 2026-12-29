@@ -5,8 +5,9 @@
 // key, while the others go on; and the fourth is invited, joins the room and
 // at once its call, which has those in it ask for no member list. It does so
 // once more while the homeserver turns down every request for the list: the
-// others go on hearing each other. Last, a call starts in a new room while the
-// list is turned down.
+// others go on hearing each other. Then a call starts in a new room while the
+// list is turned down. Last, the fourth signs in anew while a call runs in a
+// room where others wrote since: its room list and the room show the call.
 //
 // "Heard" and "seen" are what the decoder gives out: the energy of the
 // decoded sound, the frames of the decoded picture. A packet that could not
@@ -19,6 +20,7 @@
 //   DIRAC_TEST_HOMESERVER, DIRAC_TEST_ACCOUNTS (four)
 //   DIRAC_TEST_RTC_FOCUS         the JWT service
 //   BACKEND_TEST_URL             the app (default http://127.0.0.1:8096)
+//   CALL_TEST_BROWSER            chromium (default) or firefox
 //   CALL_TEST_PORT_BASE          four free ports from here (default 8703)
 //   CALL_MEMBERS_ROUNDS          how often someone joins the room and at once
 //                                its call (default 3)
@@ -36,7 +38,7 @@
 //                                the call without a member list
 
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { chromium, firefox } from 'playwright-core';
 import {
   allowCalls,
   device,
@@ -50,6 +52,7 @@ import { report, scrubber } from './support/scrub.mjs';
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+const engine = process.env.CALL_TEST_BROWSER ?? 'chromium';
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
 const portBase = Number(process.env.CALL_TEST_PORT_BASE ?? 8703);
 const rounds = Number(process.env.CALL_MEMBERS_ROUNDS ?? 3);
@@ -62,6 +65,11 @@ if (!homeserver || accounts.length < 4 || !focus) {
   console.error(
     'call-members: DIRAC_TEST_HOMESERVER, DIRAC_TEST_RTC_FOCUS and four DIRAC_TEST_ACCOUNTS are needed'
   );
+  process.exit(1);
+}
+
+if (!['chromium', 'firefox'].includes(engine)) {
+  console.error(`call-members: no CALL_TEST_BROWSER ${engine} here`);
   process.exit(1);
 }
 
@@ -79,10 +87,23 @@ const proxies = await Promise.all(
     .slice(0, 4)
     .map((_, index) => startRtcProxy({ homeserver, focus, port: portBase + index }))
 );
-const browser = await chromium.launch({
-  headless: true,
-  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-});
+const browser =
+  engine === 'firefox'
+    ? await firefox.launch({
+        headless: true,
+        firefoxUserPrefs: {
+          'media.navigator.streams.fake': true,
+          'media.navigator.permission.disabled': true,
+          'media.autoplay.default': 0,
+          // The test's call server may be on this machine.
+          'media.peerconnection.ice.loopback': true,
+          'media.peerconnection.ice.obfuscate_host_addresses': false,
+        },
+      })
+    : await chromium.launch({
+        headless: true,
+        args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+      });
 const errors = [];
 const results = {};
 /** What the suite is at, for the error that ends it. */
@@ -153,7 +174,8 @@ const signIn = async (index, userId) => {
   const through = `http://127.0.0.1:${portBase + index}`;
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
-    permissions: ['microphone', 'camera'],
+    // Firefox knows no such permissions and asks for none here.
+    ...(engine === 'chromium' ? { permissions: ['microphone', 'camera'] } : {}),
   });
   await context.route(
     (url) => url.pathname === '/config.json',
@@ -615,6 +637,45 @@ const run = async (sessions) => {
   step = 'the end of that call';
   await hangUp(one, limitedRoom, ann);
   await hangUp(two, limitedRoom, ben);
+
+  // Someone signs in anew while a call runs in one of their rooms. Others wrote
+  // there since, so that the sync need not say who the one in the call is.
+  step = 'someone signs in anew while a call runs';
+  await four.page.context().close();
+  const laterRoom = await encryptedRoom('Later corner', [ben, dan]);
+  await goTo(one, laterRoom);
+  await one.page.getByTestId('room-title').filter({ hasText: 'Later corner' }).waitFor(PATIENCE);
+  await callButton(one).click(PATIENCE);
+  await eventually(async () => (await memberships(laterRoom, ann)).length === 1, PATIENCE);
+  for (let index = 1; index <= 30; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await ben.send(laterRoom, `Since then ${index}`);
+  }
+  const signedInAt = Date.now();
+  const anew = await signIn(3, dan.userId);
+  sessions[3] = anew;
+  const shownAt = Date.now();
+  await anew.page
+    .locator(`[data-room-id="${laterRoom}"]`)
+    .filter({ hasText: '1 Live' })
+    .waitFor(PATIENCE);
+  results.signedIn = { listShowsCall: seconds(Date.now() - shownAt) };
+  await goTo(anew, laterRoom);
+  await labeled(anew, 'Join Call');
+  clicked = Date.now();
+  await callButton(anew).click();
+  const joined = await hears(anew);
+  results.signedIn.hears = seconds(joined.heard - clicked);
+  const asksForCaller = proxies[3].passed.filter(
+    ({ at, method, path }) =>
+      at >= signedInAt &&
+      method === 'GET' &&
+      decodeURIComponent(path).endsWith(`/rooms/${laterRoom}/state/m.room.member/${ann.userId}`)
+  ).length;
+  results.signedIn.asksForCaller = asksForCaller;
+  assert.ok(asksForCaller <= 1, `the one in the call was asked for ${asksForCaller} times`);
+  await hangUp(anew, laterRoom, dan);
+  await hangUp(one, laterRoom, ann);
   assert.deepEqual(errors, []);
 };
 
