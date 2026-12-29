@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room you marked as unread and then read just before closing Dirac now stays read when you reopen the app, even if your server didn’t respond in time.
 - When you mark a room as unread again before Dirac finishes syncing, it now stays unread on the device you’re using, just as it does on your other devices.
 - If a search result is the first message in a thread or an edit of it, Open now takes you to the thread, even in encrypted rooms. Back returns you to the results.
+- When a link or search result points to a missing message, Dirac now says “The message could not be found.” If you switched rooms while waiting, you stay in the room you chose.
 - With Zoom set above 100% in Appearance, the app name and logo now move above the sign-in, registration, and password reset forms when space is tight.
 - At larger text sizes, the picture viewer now switches to compact buttons when the labels won’t fit.
 
