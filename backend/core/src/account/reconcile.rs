@@ -623,6 +623,7 @@ impl Active {
                 if after == RoomState::Joined {
                     self.member_fetches.joined_anew(room_id);
                     self.members_told.forget(room_id);
+                    self.early_callers.forget(room_id);
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
                     // Made where no sync told of it, nor of what came then.

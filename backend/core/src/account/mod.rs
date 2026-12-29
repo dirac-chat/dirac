@@ -24,6 +24,7 @@ mod deactivate;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
+mod early_callers;
 mod elsewhere;
 mod emoji;
 #[cfg(not(target_family = "wasm"))]
@@ -522,6 +523,8 @@ pub(crate) struct Active {
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// The fetches of rooms' whole member lists, see `Active::fetch_members`.
     pub member_fetches: room::MemberFetches,
+    /// The questions for people in calls not open here.
+    pub(crate) early_callers: early_callers::EarlyCallers,
     /// What the timelines told of members the stored lists lack.
     pub members_told: Arc<members_told::MembersTold>,
     /// When the user last wrote or sent, in milliseconds since the epoch,

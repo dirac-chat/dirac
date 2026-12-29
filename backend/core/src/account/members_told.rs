@@ -16,7 +16,7 @@ use dirac_protocol::{
     rooms::{Member, Membership, NamesSharedParams},
 };
 use matrix_sdk::{
-    Room, RoomMemberships,
+    Room, RoomMemberships, RoomState,
     deserialized_responses::TimelineEvent,
     room::RoomMember,
     ruma::{
@@ -342,6 +342,63 @@ impl MembersTold {
             }
         }
         stored
+    }
+
+    /// Takes in the member event of `user_id` that the homeserver answered to
+    /// a question sent at `asked`. What a sync told of them since stays.
+    pub(super) async fn answered(
+        &self,
+        room: &Room,
+        user_id: &UserId,
+        raw: Raw<AnySyncTimelineEvent>,
+        asked: Instant,
+    ) {
+        #[derive(serde::Deserialize)]
+        struct Of {
+            #[serde(rename = "type")]
+            event_type: String,
+            state_key: OwnedUserId,
+            room_id: Option<OwnedRoomId>,
+        }
+
+        let room_id = room.room_id();
+        let theirs = raw.deserialize_as_unchecked::<Of>().is_ok_and(|of| {
+            of.event_type == "m.room.member"
+                && of.state_key == user_id
+                && of.room_id.is_none_or(|of| of == room_id)
+        });
+        let Ok(event) = raw.deserialize_as_unchecked::<MemberEvent>() else {
+            return;
+        };
+        // Stored by now, it came with a sync or a list.
+        if !theirs || !matches!(room.get_member_no_sync(user_id).await, Ok(None)) {
+            return;
+        }
+        let over_profile = stored_profile(room, user_id).await.and_then(|p| p.event_id);
+        {
+            let mut rooms = self.rooms.lock().unwrap();
+            let full = rooms.values().map(HashMap::len).sum::<usize>() >= MOST_TOLD;
+            // The room may have been left meanwhile, or joined anew.
+            if full || room.state() != RoomState::Joined {
+                return;
+            }
+            let told = rooms.entry(room_id.to_owned()).or_default();
+            if told.get(user_id).is_some_and(|told| told.at > asked) {
+                return;
+            }
+            let told_now = Told {
+                event,
+                raw,
+                over: None,
+                over_profile,
+                at: asked,
+            };
+            told.insert(user_id.to_owned(), Arc::new(told_now));
+        }
+        let _ = self.changed.send(Changed {
+            room_id: room_id.to_owned(),
+            users: vec![user_id.to_owned()],
+        });
     }
 
     /// Takes in what a sync brought of the room, and says of whom what is

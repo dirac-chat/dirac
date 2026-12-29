@@ -4014,6 +4014,7 @@ impl Inner {
             deletion_look_done: watch::channel(false).0,
             opening: Default::default(),
             member_fetches: Default::default(),
+            early_callers: Default::default(),
             tasks: Default::default(),
         });
 
