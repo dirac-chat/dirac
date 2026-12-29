@@ -524,12 +524,16 @@ impl Drop for MarkHere {
                 return;
             }
             // Those before it that the homeserver has are no longer its word.
+            // Nor is a clearing still on its way, once the user marked the
+            // room unread again: it is given up (`MarkToClear::stands`).
             let id = self.id;
             let unread = marks[at].unread;
-            let mut undid = false;
+            // One of the run before that did not come back until now.
+            let mut undid = marks[at].undid && unread == flag;
             marks.retain(|mark| {
-                let over = mark.id < id && mark.taken;
-                undid |= over && mark.unread != unread;
+                let given_up = unread && !mark.unread;
+                let over = mark.id < id && (mark.taken || given_up);
+                undid |= over && mark.taken && mark.unread != unread;
                 !over
             });
             let Some(at) = marks.iter().position(|mark| mark.id == id) else {
@@ -554,7 +558,10 @@ impl Book {
         let rooms = self.marks.rooms.lock().unwrap();
         let marks = rooms.get(room.room_id());
         room.is_marked_unread()
-            || marks.is_some_and(|marks| marks.iter().any(|mark| mark.unread || mark.undid))
+            || marks.is_some_and(|marks| {
+                let open = |mark: &OwnMark| mark.unread || (mark.undid && !mark.came);
+                marks.iter().any(open)
+            })
     }
 
     /// The mark a read made now is to clear; None where the room has none.
@@ -588,6 +595,19 @@ impl Book {
         if shown.unwrap_or_else(|| room.is_marked_unread()) == unread {
             return None;
         }
+        Some(self.set_mark(room, unread, false))
+    }
+
+    /// Clears the room's unread mark as the run before did, by a read whose
+    /// clearing the homeserver had not taken by its close. The room's info may
+    /// not have that mark: one set shortly before, which the homeserver has,
+    /// and whose sync is still to come.
+    pub(crate) fn cleared_before(self: &Arc<Self>, room: &Room) -> MarkHere {
+        self.set_mark(room, false, !room.is_marked_unread())
+    }
+
+    fn set_mark(self: &Arc<Self>, room: &Room, unread: bool, undid: bool) -> MarkHere {
+        let room_id = room.room_id();
         let id = {
             let mut rooms = self.marks.rooms.lock().unwrap();
             let id = self
@@ -600,7 +620,7 @@ impl Book {
                 unread,
                 taken: false,
                 came: false,
-                undid: false,
+                undid,
             });
             if unread {
                 let mut marked = self.marks.unread.lock().unwrap();
@@ -613,11 +633,11 @@ impl Book {
         };
         self.show_mark(room_id);
         let _ = self.again.send(room_id.to_owned());
-        Some(MarkHere {
+        MarkHere {
             book: self.clone(),
             room: room.clone(),
             id,
             taken: false,
-        })
+        }
     }
 }

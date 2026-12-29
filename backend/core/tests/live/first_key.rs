@@ -3,7 +3,10 @@
 //! `DIRAC_TEST_SIGN_INS` (1) says how many devices sign in, each looked at by
 //! itself.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use super::{
     Empty, OtherClient, Ui, Value, Verdict, data_dir, device_id_of, json, json_of, live,
@@ -103,7 +106,21 @@ async fn a_device_whose_keys_are_used_up_makes_new_ones() {
     );
     let accounts = &accounts[USED_UP_ACCOUNTS];
     let other = OtherClient::login(&homeserver, &accounts[1]).await;
-    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    // Each upload: with how many one-time keys, and whether with a fallback
+    // key. One with neither only asks how many there are.
+    let uploads = Arc::new(Mutex::new(Vec::<(usize, bool)>::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let uploads = uploads.clone();
+        move |seen| {
+            if seen.path.ends_with("/keys/upload") {
+                let count = |kind: &str| seen.body[kind].as_object().map_or(0, |keys| keys.len());
+                let upload = (count("one_time_keys"), count("fallback_keys") > 0);
+                uploads.lock().unwrap().push(upload);
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
     let dir = data_dir("used-up-keys");
     let (me, device) = {
         let backend = start(&dir).await;
@@ -115,16 +132,15 @@ async fn a_device_whose_keys_are_used_up_makes_new_ones() {
         backend.shutdown().await;
         (me, device)
     };
-    let signing_in = proxy.count("/keys/upload");
+    let signing_in = std::mem::take(&mut *uploads.lock().unwrap());
     // The uploads of a start that lasts longer than a sync waits.
     let uploads_of_a_start = async || {
-        let before = proxy.count("/keys/upload");
         let backend = start(&dir).await;
         let mut ui = Ui::connect(&backend);
         ui.pump_for(Duration::from_secs(40)).await;
         drop(ui);
         backend.shutdown().await;
-        proxy.count("/keys/upload") - before
+        std::mem::take(&mut *uploads.lock().unwrap())
     };
 
     let with_all = uploads_of_a_start().await;
@@ -142,18 +158,31 @@ async fn a_device_whose_keys_are_used_up_makes_new_ones() {
     let key = claim(&other, &me, &device).await;
     let after_that = uploads_of_a_start().await;
     eprintln!(
-        "USED UP: {taken} keys taken; uploads while signing in {signing_in}, in a start with all \
-         keys {with_all}, with none {used_up}, after that {after_that}; then a key of its own {}",
+        "USED UP: {taken} keys taken; uploads while signing in {signing_in:?}, in a start with \
+         all keys {with_all:?}, with none {used_up:?}, after that {after_that:?}; then a key of \
+         its own {}",
         key.as_ref().is_some_and(|key| key["fallback"] != true)
     );
     assert!(
         key.is_some_and(|key| key["fallback"] != true),
         "no new keys"
     );
-    // Where the count is left out, it is asked for first. The last start
-    // replaces the key that was just taken.
-    assert_eq!(with_all, 0);
-    assert!(used_up <= 2 && after_that <= 1);
+    // Where the count is left out, it is asked for first, once. New keys are
+    // made once, or twice where a sync answered before they were there still
+    // has the count from before.
+    assert!(with_all.is_empty());
+    let (questions, made): (Vec<_>, Vec<_>) = used_up
+        .into_iter()
+        .partition(|upload| *upload == (0, false));
+    assert!(questions.len() <= 1, "asked again: {questions:?}");
+    assert!(made.len() <= 2, "keys made again and again: {made:?}");
+    // The last start replaces the one key that was just taken, by the same
+    // rule: a count that is not up to date must not have all of them made.
+    assert!(after_that.len() <= 2, "again and again: {after_that:?}");
+    assert!(
+        after_that.iter().all(|upload| *upload == (1, false)),
+        "more than the one: {after_that:?}"
+    );
 
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);

@@ -9392,16 +9392,17 @@ async fn a_stopped_queue_goes_on_without_sync() {
     };
     let sends_fail = Arc::new(AtomicBool::new(false));
     let syncs_fail = Arc::new(AtomicBool::new(false));
-    let sync_refused = Arc::new(AtomicBool::new(false));
+    // Which of the sync's connections were refused.
+    let refused = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let proxy = {
         let (sends_fail, syncs_fail) = (sends_fail.clone(), syncs_fail.clone());
-        let sync_refused = sync_refused.clone();
+        let refused = refused.clone();
         Proxy::start(&homeserver, move |seen| {
             let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
             let sync = seen.path.ends_with("/sync") && syncs_fail.load(Ordering::SeqCst);
             let send = seen.method == "PUT" && seen.path.contains("/send/");
-            if sync {
-                sync_refused.store(true, Ordering::SeqCst);
+            if sync && let Some(connection) = seen.body["conn_id"].as_str() {
+                refused.lock().unwrap().insert(connection.to_owned());
             }
             if sync || (send && sends_fail.load(Ordering::SeqCst)) {
                 Verdict::Answer(503, down)
@@ -9470,7 +9471,7 @@ async fn a_stopped_queue_goes_on_without_sync() {
     syncs_fail.store(true, Ordering::SeqCst);
     sends_fail.store(true, Ordering::SeqCst);
     ui.until("a sync to be refused", |_| {
-        sync_refused.load(Ordering::SeqCst).then_some(())
+        (!refused.lock().unwrap().is_empty()).then_some(())
     })
     .await;
     ui.request::<p::TimelineSend>(Some(&me), send("first"))
@@ -9500,6 +9501,18 @@ async fn a_stopped_queue_goes_on_without_sync() {
         "the retry waited {:?}",
         retried.elapsed()
     );
+
+    // A request of the other connection can be older than the outage, and is
+    // still answered, up to a long poll later: that is the homeserver heard of
+    // again, and what follows is counted from then.
+    ui.until("both connections to be refused", |_| {
+        let refused = refused.lock().unwrap();
+        ["room-list", "encryption"]
+            .iter()
+            .all(|connection| refused.contains(*connection))
+            .then_some(())
+    })
+    .await;
 
     // Without a retry, the queue waits out its pause, then waits for sync,
     // and says so, and then tries anyway.
