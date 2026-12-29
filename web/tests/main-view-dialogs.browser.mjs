@@ -634,16 +634,25 @@ await mainViewSuite((check) => {
     const { page } = view;
     const verification = page.locator('[data-phase="requested"]');
     const now = () => page.evaluate(() => performance.now());
-    const madeAt = (time) =>
-      page.evaluate((made) => {
-        const told = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'timeStamp');
-        if (told) Reflect.deleteProperty(KeyboardEvent.prototype, 'timeStamp');
-        if (made === undefined) return;
-        Object.defineProperty(KeyboardEvent.prototype, 'timeStamp', {
-          configurable: true,
-          get: () => made,
-        });
-      }, time);
+    /** The next keys, all or so many, say that they were made then. */
+    const madeAt = (time, keys = Infinity) =>
+      page.evaluate(
+        ([made, count]) => {
+          const own = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, 'timeStamp');
+          if (own) Reflect.deleteProperty(KeyboardEvent.prototype, 'timeStamp');
+          if (made === undefined) return;
+          const told = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp');
+          const pressed = new Set();
+          Object.defineProperty(KeyboardEvent.prototype, 'timeStamp', {
+            configurable: true,
+            get() {
+              if (this.type === 'keydown') pressed.add(this);
+              return pressed.size > count ? told?.get?.call(this) : made;
+            },
+          });
+        },
+        [time, keys]
+      );
     await view.message(PIER).waitFor();
     await view.composer.click();
     await page.keyboard.type('Dear a');
@@ -651,13 +660,12 @@ await mainViewSuite((check) => {
     await view.world('verify', true);
     await verification.waitFor();
     await eventually(() => focused(view), ITSELF, 'at the pause it has the focus');
-    await madeAt(before);
-    await page.keyboard.type('ll of');
-    await madeAt();
-    await eventually(() => view.composer.innerText(), 'Dear all of', 'the late keys');
-    await page.keyboard.type(' you');
+    // In one go: nothing asked in between makes a pause of its own.
+    await madeAt(before, 'll of'.length);
+    await page.keyboard.type('ll of you');
     before = await now();
-    await eventually(() => view.composer.innerText(), 'Dear all of you', 'and those after them');
+    await madeAt();
+    await eventually(() => view.composer.innerText(), 'Dear all of you', 'late keys, then others');
     await eventually(() => focused(view), ITSELF, 'at the next pause it has the focus again');
     await page.keyboard.type('x');
     await page.keyboard.press('Enter');
