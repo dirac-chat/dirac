@@ -28,14 +28,15 @@ test('the word that a press for a menu selects is not of the user', async () => 
   const { dropPressSelection, userHasSelection } = await import('./pressSelection');
   assert.equal(userHasSelection(), false);
 
-  // The right button, and a Mac's main one with Control.
-  const forMenu: [number, boolean][] = [
-    [2, false],
-    [0, true],
+  // The right button, also of a pen, and a Mac's main one with Control.
+  const forMenu: [string, number, boolean][] = [
+    ['mouse', 2, false],
+    ['pen', 2, false],
+    ['mouse', 0, true],
   ];
-  forMenu.forEach(([button, ctrlKey]) => {
+  forMenu.forEach(([pointerType, button, ctrlKey]) => {
     select(0, 0);
-    press('mouse', button, ctrlKey);
+    press(pointerType, button, ctrlKey);
     select(3, 8);
     assert.equal(userHasSelection(), false);
     dropPressSelection();

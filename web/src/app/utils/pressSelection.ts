@@ -13,7 +13,7 @@ const selected = (): Ends | undefined => {
   return { anchorNode, anchorOffset, focusNode, focusOffset };
 };
 
-/** What was selected as the mouse was pressed for a menu, until anything else is pressed. */
+/** What was selected as the mouse or a pen was pressed for a menu, until anything else is pressed. */
 let press: { before?: Ends } | undefined;
 
 /** Whether text is selected, by the user and not by the press for the menu. */
@@ -41,7 +41,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener(
     'pointerdown',
     ({ pointerType, button, ctrlKey }: PointerEvent) => {
-      const forMenu = pointerType === 'mouse' && (button === 2 || (button === 0 && ctrlKey));
+      const forMenu = pointerType !== 'touch' && (button === 2 || (button === 0 && ctrlKey));
       press = forMenu ? { before: selected() } : undefined;
     },
     options
