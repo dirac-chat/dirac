@@ -485,8 +485,10 @@ class Restart : ComponentActivity() {
   // went dark waits for it to be on again.
   override fun onStop() {
     super.onStop()
-    if (starts > 0 && (getSystemService(PowerManager::class.java).isInteractive || arrived())) finish()
+    if (starts > 0 && (screenOn() || arrived())) finish()
   }
+
+  private fun screenOn() = getSystemService(PowerManager::class.java).isInteractive
 
   // Off the main thread, which keeps this window answering while it waits.
   private fun restart() {
@@ -541,6 +543,13 @@ class Restart : ComponentActivity() {
 
   private fun startAgain() {
     if (!front || isFinishing) return
+    // Android can take longer than this wait to pause the window once the
+    // screen goes off. Nothing starts behind a dark screen: it looks again,
+    // here or once the window is resumed, until the screen is on.
+    if (!screenOn()) {
+      looper.postDelayed(again, AGAIN_MS)
+      return
+    }
     waits += 1
     // Side by side with other windows the app does not cover this one.
     if (arrived() || waits >= STARTS) finish() else startNext()

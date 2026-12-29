@@ -543,9 +543,10 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
     /override fun onCreate\(savedInstanceState: Bundle\?\) \{[^}]*?if \(Restart\.leaving\) \{\s*super\.onCreate\(null\)\s*finish\(\)\s*return\s*\}\s*Appearance\.start\(this\)/
   );
   // A start Android dropped is made again, a few times, and only while
-  // Restart is itself in front: a start under way has paused it.
+  // Restart is itself in front: a start under way has paused it. While the
+  // screen is off it waits, however late Android pauses it.
   assert.match(RESTART, /override fun onPause\(\) \{\s*front = false\s*looper\.removeCallbacks\(again\)/);
-  assert.match(RESTART, /private fun startAgain\(\) \{\s*if \(!front \|\| isFinishing\) return\s*waits \+= 1\s*[^\n]*\n\s*if \(arrived\(\) \|\| waits >= STARTS\) finish\(\) else startNext\(\)/);
+  assert.match(RESTART, /private fun startAgain\(\) \{\s*if \(!front \|\| isFinishing\) return\s*(?:\/\/[^\n]*\s*)*if \(!screenOn\(\)\) \{\s*looper\.postDelayed\(again, AGAIN_MS\)\s*return\s*\}\s*waits \+= 1\s*[^\n]*\n\s*if \(arrived\(\) \|\| waits >= STARTS\) finish\(\) else startNext\(\)/);
   // Nothing of it stays under the app, to come back up later.
   assert.match(RESTART, /override fun onStop\(\) \{\s*super\.onStop\(\)\s*if \(starts > 0 && [^\n]*arrived\(\)\)\) finish\(\)/);
   // The restart someone asks for goes the same way. The plugin names the
