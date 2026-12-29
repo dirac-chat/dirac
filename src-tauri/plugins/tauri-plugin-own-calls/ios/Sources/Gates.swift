@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import LiveKit
+import os
 
 /// The gate in the way of the microphone's sound, on WebRTC's own thread:
 /// silence goes on where it is closed.
@@ -50,6 +51,10 @@ final class VoiceGate: NSObject, AudioCustomProcessingDelegate, @unchecked Senda
 /// The gate in the way of the camera's pictures: black ones go on where it is
 /// closed.
 final class PictureGate: NSObject, VideoProcessor, @unchecked Sendable {
+    private static let went = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
+    /// When one of any connection last went on as it was, and not black.
+    static var lastPicture: TimeInterval? { went.withLock { $0 } }
+
     private static let place = malloc(1)!
     private let gate: Gate
     private let lock = NSLock()
@@ -65,7 +70,10 @@ final class PictureGate: NSObject, VideoProcessor, @unchecked Sendable {
     }
 
     func process(frame: VideoFrame) -> VideoFrame? {
-        if gate.isOpen(.picture) { return frame }
+        if gate.isOpen(.picture) {
+            Self.went.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+            return frame
+        }
         guard let buffer = nothing(of: frame.dimensions) else { return nil }
         return VideoFrame(
             dimensions: frame.dimensions, rotation: frame.rotation, timeStampNs: frame.timeStampNs, buffer: buffer

@@ -644,7 +644,7 @@ index 4b3d697..a0d7f91 100644
      override func set(track newValue: Track?) async -> Track? {
          let oldValue = await super.set(track: newValue)
 diff --git a/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift b/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift
-index 1773f20..73ec247 100644
+index 1773f20..9d2606a 100644
 --- a/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift
 +++ b/Sources/LiveKit/TrackPublications/RemoteTrackPublication.swift
 @@ -14,6 +14,9 @@
@@ -652,7 +652,7 @@ index 1773f20..73ec247 100644
   */
  
 +// Changed for Dirac by Marduk Institute, LLC: can tell the server once more what is wanted
-+// of it.
++// of it, and tells of it where that fails.
 +
  internal import LiveKitWebRTC
  
@@ -670,3 +670,12 @@ index 1773f20..73ec247 100644
      @discardableResult
      override func set(track newValue: Track?) async -> Track? {
          log("RemoteTrackPublication set track: \(String(describing: newValue))")
+@@ -298,6 +307,8 @@ extension RemoteTrackPublication {
+             }
+ 
+             log("Failed to send track settings: \(newValue), sid: \(sid), error: \(error)")
++            // Told to whoever asked, who else takes it for done.
++            throw error
+         }
+     }
+ }

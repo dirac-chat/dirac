@@ -82,7 +82,7 @@ final class OwnCall {
     private var due = false
     private var ending = false
     /// How often the microphone went on.
-    private var opened = 0
+    private var opened: [CallDevices.Device: Int] = [:]
     private var over = false
     private var awake = UIBackgroundTaskIdentifier.invalid
     var isOver: Bool { over }
@@ -193,22 +193,24 @@ final class OwnCall {
         one.connect(to.url, to.token)
     }
 
-    /// Does what was asked for at `press`. Where that turns the microphone off,
-    /// the app's log says a second later when the last of its sound went on.
+    /// Does what was asked for at `press`. Where that turns the microphone or the
+    /// camera off, the app's log says a second later when the last of it went on.
     func silences(since press: TimeInterval, _ act: () -> Void) {
-        let spoke = devices.on(.microphone)
+        let was = devices
         act()
-        guard spoke, !devices.on(.microphone) else { return }
-        let before = opened
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            // On again meanwhile, it lets sound through.
-            guard let self, before == opened else { return }
-            // After somebody spoke this is an alarm: then nothing guards the microphone.
-            guard let last = VoiceGate.shared.lastSound else {
-                return log("microphone off: no sound went through the gate")
+        for device in [CallDevices.Device.microphone, .camera] where was.on(device) && !devices.on(device) {
+            let before = opened[device]
+            let what = device == .microphone ? "sound" : "picture"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                // On again meanwhile, it lets some through.
+                guard let self, before == opened[device] else { return }
+                // After somebody spoke this is an alarm: then nothing guards the microphone.
+                guard let last = device == .microphone ? VoiceGate.shared.lastSound : PictureGate.lastPicture else {
+                    return log("\(device) off: no \(what) went through the gate")
+                }
+                let at = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime + last
+                log("\(device) off: the last \(what) went on \(Int((last - press) * 1000)) ms after the word, at \(Int(at * 1000))")
             }
-            let at = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime + last
-            log("microphone off: the last sound went on \(Int((last - press) * 1000)) ms after the word, at \(Int(at * 1000))")
         }
     }
 
@@ -291,7 +293,7 @@ final class OwnCall {
         let before = devices
         act(&devices)
         guard devices != before else { return }
-        if devices.on(.microphone), !before.on(.microphone) { opened += 1 }
+        for one in [CallDevices.Device.microphone, .camera] where devices.on(one) && !before.on(one) { opened[one, default: 0] += 1 }
         applyAll()
         tellMuted()
     }

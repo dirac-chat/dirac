@@ -1,7 +1,7 @@
 // The rules of a call that need neither LiveKit nor a phone, the same as in
 // Android's `CallDevicesTest.kt` and `GivenTest.kt`. On a Mac:
 //
-//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack,Torn}.swift ios/Tests/main.swift -o rules && ./rules
+//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn}.swift ios/Tests/main.swift -o rules && ./rules
 
 import Foundation
 
@@ -242,6 +242,83 @@ do {
     one.muteOutside()
     check("the next mute again counts more", !one.counts(knowing: 1))
 }
+
+do {
+    let gate = Gate()
+    gate.turn(.voice, true)
+    gate.turn(.picture, true)
+    let mute = Hush.taken(by: "microphone", on: false)
+    Hush.shared.begin(mute)
+    check("a mute counts before the call has done it", !gate.isOpen(.voice) && gate.isOpen(.picture))
+    Hush.shared.begin(mute)
+    Hush.shared.end(mute)
+    check("and as long as one is not done", !gate.isOpen(.voice))
+    Hush.shared.end(mute)
+    check("a word for no call leaves nothing shut", gate.isOpen(.voice) && gate.isOpen(.picture))
+    // The unmute after it is done in its turn.
+    Hush.shared.begin(mute)
+    gate.turn(.voice, false)
+    Hush.shared.end(mute)
+    check("the call has done it", !gate.isOpen(.voice))
+    gate.turn(.voice, true)
+    check("and undone it", gate.isOpen(.voice))
+    // An unmute still waits for the main thread as the next mute comes.
+    Hush.shared.begin(mute)
+    gate.turn(.voice, true)
+    check("an unmute that is done late opens nothing", !gate.isOpen(.voice))
+    gate.turn(.voice, false)
+    Hush.shared.end(mute)
+    check("and the mute stays", !gate.isOpen(.voice))
+    gate.turn(.voice, true)
+    Hush.shared.end(mute)
+    let word = ProcessInfo.processInfo.systemUptime
+    Hush.shared.begin(mute)
+    check("an end too many takes nothing from the next mute", !gate.isOpen(.voice))
+    check("when it was said", (Hush.shared.since(mute) ?? 0) >= word && Hush.shared.since([.picture]) == nil)
+    Hush.shared.end(mute)
+    check("and then no more", Hush.shared.since(mute) == nil && gate.isOpen(.voice))
+    let both: Set<Gate.Kind> = [.voice, .picture]
+    check("what takes sound and picture away", Hush.taken(by: "hold", on: true) == both
+        && Hush.taken(by: "hangUp", on: false) == both && Hush.taken(by: "close", on: false) == both)
+    check("what takes one", Hush.taken(by: "sound", on: false) == [.voice] && Hush.taken(by: "camera", on: false) == [.picture])
+    check("and outside the page", Hush.taken(outside: "hold") == both && Hush.taken(outside: "end") == both
+        && Hush.taken(outside: "mute") == [.voice] && Hush.taken(outside: "unmute").isEmpty && Hush.taken(outside: "resume").isEmpty)
+    check("turning on takes nothing", ["microphone", "camera", "sound"].allSatisfy { Hush.taken(by: $0, on: true).isEmpty }
+        && Hush.taken(by: "hold", on: false).isEmpty && Hush.taken(by: "flip", on: false).isEmpty)
+}
+
+// A server that is slow to be told of a picture, as LiveKit has it: it refuses what is asked meanwhile.
+@MainActor final class Slow {
+    var on = true, busy = false, refusals = 0, told = 0
+    func tell(_ on: Bool) async -> Bool {
+        guard !busy else { refusals += 1; return false }
+        busy = true
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        (self.on, busy, told) = (on, false, told + 1)
+        return true
+    }
+}
+let (slow, turns) = (Slow(), InTurn<Int>(pause: 5_000_000))
+var wanted = false
+let act: @MainActor (Bool) async -> Bool = { _ in await slow.tell(wanted) }
+turns.ask(1, act)
+await Task.yield()
+wanted = true
+for _ in 0 ..< 5 { turns.ask(1, act) }
+try? await Task.sleep(nanoseconds: 200_000_000)
+check("somebody who is back at once is asked for", slow.on && slow.refusals == 0)
+check("and once, however often that is said", slow.told == 2)
+var tries: [Bool] = []
+turns.ask(2, again: true) { again in tries.append(again); return tries.count == 3 }
+try? await Task.sleep(nanoseconds: 200_000_000)
+check("what fails is tried again, as it was asked", tries == [true, true, true])
+tries = []
+turns.ask(3) { again in tries.append(again); return false }
+try? await Task.sleep(nanoseconds: 50_000_000)
+turns.close()
+let sofar = tries.count
+try? await Task.sleep(nanoseconds: 100_000_000)
+check("until the connection ends", sofar > 1 && tries.count <= sofar + 1)
 
 print(failed == 0 ? "ok" : "\(failed) failed")
 exit(failed == 0 ? 0 : 1)

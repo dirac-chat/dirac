@@ -44,6 +44,26 @@ final class TestSignals {
                 log("the test asks from outside: \(what), \(does)")
             }, "chat.dirac.test.\(what)" as CFString, nil, .deliverImmediately)
         }
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            MainActor.assumeIsolated { TestSignals.shared?.busy = true }
+        }, "chat.dirac.test.busy" as CFString, nil, .deliverImmediately)
+        #endif
+    }
+
+    /// The next word of the page then finds the main thread busy for two seconds,
+    /// between the word and what the call does: `notifyutil -p chat.dirac.test.busy`.
+    private var busy = false
+
+    nonisolated static func keepBusy() {
+        #if targetEnvironment(simulator)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard shared?.busy == true else { return }
+                shared?.busy = false
+                log("the test keeps the main thread busy")
+                Thread.sleep(forTimeInterval: 2)
+            }
+        }
         #endif
     }
 

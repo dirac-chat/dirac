@@ -95,7 +95,7 @@ jobs:
       - name: Check the rules of a call
         working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
         run: |
-          swiftc Sources/{CallDevices,Gate,Given,HalfBack,Torn}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
           "$RUNNER_TEMP/rules"
       - name: Build
         env:
@@ -244,11 +244,15 @@ jobs:
             sysctl -n vm.loadavg
           }
           calls() {
+            began="$(date +%s)"
             env "$@" APPIUM_URL=http://127.0.0.1:4723 SHOTS="$shots" \
               IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
               IOS_TEST_DERIVED_DATA="$RUNNER_TEMP/wda" HEADLESS=1 \
               node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand-$*" -- node web/tests/own-call/ios.mjs
             ended=$?
+            # macOS takes a moment to write a crash down.
+            sleep 5
+            node scripts/ios-crashes.mjs 'Dirac Dev' "$began" || ended=1
             # The app's own log, which names no server, room or person. The next call begins it anew.
             cp "$(xcrun simctl get_app_container "$udid" chat.dirac.dev data)/Library/Caches/dirac.log" \
               "$shots/dirac-$(echo "${*:-calls}" | tr -c "A-Za-z0-9\n" -).log" || true
@@ -264,10 +268,8 @@ jobs:
             calls BAD_MEDIA=plain || code=$?
             calls BAD_MEDIA=disguised || code=$?
           elif [ "$WITH" = pressed ]; then
-            settle
             calls CASES=pressed LINE=1 || code=$?
           elif [ "$WITH" = torn ]; then
-            settle
             calls CASES=torn LINE=1 || code=$?
             # Off the screen, as the system's call screen would ask for it.
             calls CASES=outside || code=$?

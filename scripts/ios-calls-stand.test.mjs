@@ -8,10 +8,12 @@ import { test } from 'node:test';
 import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
 import { layoutFaults } from '../web/tests/support/callLayout.mjs';
 import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
+import { offTimes, offsIn, tooLate } from '../web/tests/support/offLog.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
 import { busiest, callService, orders } from './ios-calls-stand.mjs';
+import { crashIn } from './ios-crashes.mjs';
 
 const listen = async (t, server) => {
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
@@ -269,4 +271,57 @@ test('what keeps the machine busy is told by the programs and their share', () =
     'livekit-server 101% (1), com.apple.Web 61% (2), node 12% (1), a.b 0% (1)'
   );
   assert.equal(busiest(''), '');
+});
+
+test('each time a device is turned off is told with its press, and the late ones', () => {
+  const log = [
+    '10:00:01Z own call: microphone off: the last sound went on -3 ms after the word, at 1000090',
+    '10:00:05Z own call: camera off: the last picture went on 40 ms after the word, at 1005050',
+    '10:00:06Z own call: microphone off: no sound went through the gate',
+    '10:00:09Z own call: microphone off: the last sound went on 2534 ms after the word, at 1012540',
+    '10:00:12Z own call: microphone off: the last sound went on 0 ms after the word, at 1020000',
+  ].join('\n');
+  const offs = offsIn(log);
+  assert.equal(offs.length, 5);
+  const presses = [
+    { device: 'microphone', at: 1000000 },
+    { device: 'camera', at: 1005000 },
+    { device: 'microphone', at: 1009990 },
+    { device: 'camera', at: 1030000 },
+  ];
+  const times = offTimes(offs, presses);
+  assert.deepEqual(times, [
+    { device: 'microphone', afterWord: -3, afterPress: 90 },
+    { device: 'camera', afterWord: 40, afterPress: 50 },
+    { device: 'microphone', none: true }, // an alarm, and shown as one
+    { device: 'microphone', afterWord: 2534, afterPress: 2550 },
+    { device: 'microphone', afterWord: 0 }, // outside the page
+    { device: 'camera' }, // off already
+  ]);
+  assert.equal(presses.length, 4);
+  assert.deepEqual(tooLate(times, 200), [times[3]]);
+  assert.deepEqual(tooLate([{ device: 'camera', afterWord: 3, afterPress: 200 }], 200).length, 1);
+});
+
+test('a crash of the app is told by its kind and its place', () => {
+  const report = {
+    procName: 'Dirac Dev',
+    exception: { type: 'EXC_CRASH', signal: 'SIGABRT' },
+    termination: { indicator: 'Abort trap: 6' },
+    asi: { 'libsystem_c.dylib': ['abort() called'] },
+    faultingThread: 1,
+    threads: [{}, { name: 'render_thread', frames: [{ imageIndex: 0, symbol: 'abort' }, { imageIndex: 1, imageOffset: 12 }] }],
+    usedImages: [{ name: 'libsystem_c.dylib' }, { name: 'LiveKitWebRTC' }],
+  };
+  assert.equal(
+    crashIn(`{"app_name":"Dirac Dev"}\n${JSON.stringify(report, null, 2)}`),
+    [
+      'Dirac Dev: EXC_CRASH, SIGABRT, Abort trap: 6',
+      '  said: abort() called',
+      '  on render_thread:',
+      '    libsystem_c.dylib abort',
+      '    LiveKitWebRTC +12',
+    ].join('\n')
+  );
+  assert.match(crashIn('{}\n{"procName":"Dirac Dev"}'), /^Dirac Dev: /);
 });

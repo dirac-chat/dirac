@@ -19,10 +19,61 @@ final class Gate: @unchecked Sendable {
         lock.withLock { if on { self.on.insert(kind) } else { self.on.remove(kind) } }
     }
 
-    func isOpen(_ kind: Kind) -> Bool { lock.withLock { !over && on.contains(kind) } }
+    func isOpen(_ kind: Kind) -> Bool { !Hush.shared.holds(kind) && lock.withLock { !over && on.contains(kind) } }
 
     /// The connection ends: never open again.
     func close() { lock.withLock { over = true } }
+}
+
+/// What the user just turned off, from when the app is told and on whatever
+/// thread that is: the call itself does it in its turn on the main one, which
+/// can be busy for seconds. The page's word comes on the main thread as well, so
+/// it waits while that hangs; the system's call screen has a queue of its own.
+/// Whoever begins this ends it once the call has, or there is none.
+final class Hush: @unchecked Sendable {
+    static let shared = Hush()
+
+    private let lock = NSLock()
+    private var held: [Gate.Kind: (count: Int, since: TimeInterval)] = [:]
+
+    func holds(_ kind: Gate.Kind) -> Bool { lock.withLock { held[kind] != nil } }
+
+    /// When the first of what still holds one of `kinds` began, by the system's uptime.
+    func since(_ kinds: Set<Gate.Kind>) -> TimeInterval? { lock.withLock { kinds.compactMap { held[$0]?.since }.min() } }
+
+    func begin(_ kinds: Set<Gate.Kind>) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.withLock { for kind in kinds { held[kind, default: (count: 0, since: now)].count += 1 } }
+    }
+
+    /// An end without its beginning is nothing: it takes none from the next one.
+    func end(_ kinds: Set<Gate.Kind>) {
+        lock.withLock {
+            for kind in kinds {
+                guard let one = held[kind] else { continue }
+                held[kind] = one.count > 1 ? (count: one.count - 1, since: one.since) : nil
+            }
+        }
+    }
+
+    /// What the page's word `what` takes away. To turn on may take its time.
+    static func taken(by what: String, on: Bool) -> Set<Gate.Kind> {
+        switch (what, on) {
+        case ("microphone", false), ("sound", false): [.voice]
+        case ("camera", false): [.picture]
+        case ("hold", true), ("hangUp", _), ("close", _): [.voice, .picture]
+        default: []
+        }
+    }
+
+    /// The same for a word from outside the page (`OwnCalls.system`).
+    static func taken(outside what: String) -> Set<Gate.Kind> {
+        switch what {
+        case "mute": [.voice]
+        case "hold", "end": [.voice, .picture]
+        default: []
+        }
+    }
 }
 
 /// The one microphone there is for all connections: WebRTC gives its sound to

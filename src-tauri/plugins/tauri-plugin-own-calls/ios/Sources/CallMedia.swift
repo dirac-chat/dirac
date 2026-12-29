@@ -49,8 +49,15 @@ final class CallMedia: NSObject {
     private let gate = Gate()
     private let pictureGate: PictureGate
     private var room: Room!
-    private var peers: Set<String> = []
+    /// Nil until that is known.
+    private var peers: Set<String>?
     private var shown: [String: Dimensions] = [:]
+    /// What the server is told of each picture of the others.
+    private let asks = InTurn<ObjectIdentifier>()
+    /// Whether each was wanted when that was last told, for the log.
+    private var wanted: [ObjectIdentifier: Bool] = [:]
+    /// Those it could not be told of; one line for each, however often it is tried.
+    private var untold: Set<ObjectIdentifier> = []
     private var sendsVoice = false
     private var sendsPicture = false
     private var plays = true
@@ -277,7 +284,7 @@ final class CallMedia: NSObject {
             guard !closed else { return }
             clear()
             guard !closed else { return }
-            if lost { await tellAgain() }
+            if lost { tellAgain() }
             await microphone()
             await camera()
         }
@@ -440,19 +447,20 @@ final class CallMedia: NSObject {
 
     /// For the log: the numbers of the keys there are under the name the server
     /// gives whoever sends this. A key under another name, or with another
-    /// number than the frames have, opens nothing.
+    /// number than the frames have, opens nothing. And whether they count: what
+    /// is opened of somebody who does not is not heard or shown.
     fileprivate func keysHeld(for publication: TrackPublication) -> String {
-        guard let keys else { return "" }
         let who = room.remoteParticipants.values.first { $0.trackPublications.values.contains { $0 === publication } }
         guard let identity = who?.identity?.stringValue else { return ", of nobody who is here" }
-        return ", keys held: \(keys.numbers(of: identity))"
+        let held = keys.map { ", keys held: \($0.numbers(of: identity))" } ?? ""
+        return held + (isCounted(identity) ? "" : ", not in the call")
     }
 
     /// What somebody has on, by any of the names; nil while they are not here.
     func seen(_ names: [String]) -> Seen? {
         let who = room.remoteParticipants.values.first {
             let name = $0.identity?.stringValue ?? ""
-            return names.contains(name) && peers.contains(name)
+            return names.contains(name) && isCounted(name)
         }
         guard let who else { return nil }
         func on(_ source: Track.Source) -> Bool {
@@ -463,8 +471,11 @@ final class CallMedia: NSObject {
         )
     }
 
+    private func isCounted(_ identity: String) -> Bool { peers?.contains(identity) == true }
+
     /// Who the backend counts in the call: nobody else is heard or seen.
     func setPeers(_ identities: Set<String>) {
+        if identities != peers { state("names that count in the call: \(identities.count)") }
         peers = identities
         admitAll()
     }
@@ -483,26 +494,45 @@ final class CallMedia: NSObject {
         (publication.source == .screenShareVideo ? "share:" : "camera:") + identity
     }
 
-    private func fetch(_ participant: RemoteParticipant, _ publication: TrackPublication) {
-        Task { await ask(participant, publication) }
+    private func fetch(_ participant: RemoteParticipant, _ publication: TrackPublication, again: Bool = false) {
+        asks.ask(ObjectIdentifier(publication), again: again) { [weak self] again in
+            await self?.ask(participant, publication, again: again) ?? true
+        }
     }
 
-    private func ask(_ participant: RemoteParticipant, _ publication: TrackPublication, again: Bool = false) async {
-        guard let publication = publication as? RemoteTrackPublication, publication.track is RemoteVideoTrack,
-              let identity = participant.identity?.stringValue else { return }
+    /// Whether the server knows what is wanted of this picture now, or nothing is
+    /// left to say of it.
+    private func ask(_ participant: RemoteParticipant, _ publication: TrackPublication, again: Bool) async -> Bool {
+        guard !closed, let publication = publication as? RemoteTrackPublication, publication.track is RemoteVideoTrack,
+              let identity = participant.identity?.stringValue,
+              participant.trackPublications.values.contains(where: { $0 === publication }),
+              room.remoteParticipants.values.contains(where: { $0 === participant }) else { return true }
         let size = shown[id(identity, publication)]
-        if let size { try? await publication.set(preferredDimensions: size) }
-        try? await publication.set(enabled: size != nil)
-        if again { try? await publication.tellSettings() }
+        let one = ObjectIdentifier(publication)
+        if wanted[one] != (size != nil) {
+            wanted[one] = size != nil
+            state("a picture of somebody is \(size == nil ? "not wanted" : "asked for")")
+        }
+        do {
+            if let size { try await publication.set(preferredDimensions: size) }
+            try await publication.set(enabled: size != nil)
+            if again { try await publication.tellSettings() }
+            untold.remove(one)
+            return true
+        } catch {
+            guard untold.insert(one).inserted else { return false }
+            state("a picture could not be \(size == nil ? "left out" : "asked for"): \((error as? LiveKitError)?.type.rawValue ?? -1)")
+            return false
+        }
     }
 
     /// What LiveKit told the server of the others' pictures while the line was
     /// away is lost, and it does not know: a line can be dead for a while before
     /// anybody notices.
-    private func tellAgain() async {
+    private func tellAgain() {
         lost = false
         for participant in room.remoteParticipants.values {
-            for publication in participant.trackPublications.values { await ask(participant, publication, again: true) }
+            for publication in participant.trackPublications.values { fetch(participant, publication, again: true) }
         }
     }
 
@@ -512,7 +542,7 @@ final class CallMedia: NSObject {
         guard let identity = participant.identity?.stringValue else { return }
         for publication in participant.trackPublications.values {
             // A stream nobody encrypted is nobody's in an encrypted call.
-            let counts = peers.contains(identity) && (publication.encryptionType == .gcm) == (keys != nil)
+            let counts = isCounted(identity) && (publication.encryptionType == .gcm) == (keys != nil)
             if let track = publication.track as? RemoteAudioTrack {
                 track.volume = counts && plays ? hears?.volume(of: identity) ?? 0 : 0
             }
@@ -526,6 +556,7 @@ final class CallMedia: NSObject {
     func close() {
         guard !closed else { return }
         closed = true
+        asks.close()
         // Silent and dark at once; the rest takes the time it takes.
         gate.close()
         change.finish()
@@ -569,7 +600,7 @@ final class CallMedia: NSObject {
         state("is whole again")
         resumes = false
         // One that sends does so in between what it sends.
-        if publishes { lost = true } else { Task { await tellAgain() } }
+        if publishes { lost = true } else { tellAgain() }
         change.yield()
         hears?.changed()
     }
@@ -643,6 +674,8 @@ final class CallMedia: NSObject {
     }
 
     fileprivate func unsubscribed(_ participant: RemoteParticipant, _ publication: RemoteTrackPublication) {
+        wanted[ObjectIdentifier(publication)] = nil
+        untold.remove(ObjectIdentifier(publication))
         if publication.kind == .video, let identity = participant.identity?.stringValue {
             hears?.video(server, id(identity, publication), nil)
         }

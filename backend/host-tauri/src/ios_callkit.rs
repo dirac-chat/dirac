@@ -20,7 +20,7 @@ use std::{
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
-    AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread as _, MainThreadMarker, Message as _, define_class, msg_send,
     rc::Retained,
     runtime::{NSObject, NSObjectProtocol, ProtocolObject},
 };
@@ -58,6 +58,7 @@ fn calls<T>(act: impl FnOnce(&mut Calls) -> T) -> T {
 type Told<T> = OnceLock<Box<dyn Fn(&str, T) + Send + Sync>>;
 type Does = OnceLock<Box<dyn Fn(&'static str) -> bool + Send + Sync>>;
 static OWN_CALL: Does = OnceLock::new();
+static HUSH: OnceLock<Box<dyn Fn(&'static str, bool) + Send + Sync>> = OnceLock::new();
 static CALL_TOLD: Told<Asked> = OnceLock::new();
 static RING_TOLD: Told<bool> = OnceLock::new();
 static SOUND_TOLD: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
@@ -75,6 +76,12 @@ pub fn on_call(told: impl Fn(&str, Asked) + Send + Sync + 'static) {
 /// The first one stays.
 pub fn on_own_call(does: impl Fn(&'static str) -> bool + Send + Sync + 'static) {
     let _ = OWN_CALL.set(Box::new(does));
+}
+
+/// Who keeps such a call silent and dark, by what is asked of it, until it has
+/// done that: from `true` to `false`, on any thread. The first one stays.
+pub fn on_own_hush(hush: impl Fn(&'static str, bool) + Send + Sync + 'static) {
+    let _ = HUSH.set(Box::new(hush));
 }
 
 /// That call is over: the user hung up, or the others ended it.
@@ -506,8 +513,8 @@ fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
     }
     KIT.with(|kit| {
         act(kit.get_or_init(|| {
-            // SAFETY: objects of our own, set up on the main thread, whose
-            // queue the delegate is called on.
+            // SAFETY: objects of our own, and a serial queue on which the
+            // delegate is called.
             unsafe {
                 let configuration = CXProviderConfiguration::new();
                 configuration.setIncludesCallsInRecents(false);
@@ -517,8 +524,11 @@ fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
                 let provider =
                     CXProvider::initWithConfiguration(CXProvider::alloc(), &configuration);
                 let delegate: Retained<Delegate> =
-                    msg_send![super(Delegate::alloc(main).set_ivars(())), init];
-                provider.setDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), None);
+                    msg_send![super(Delegate::alloc().set_ivars(())), init];
+                provider.setDelegate_queue(
+                    Some(ProtocolObject::from_ref(&*delegate)),
+                    Some(&DispatchQueue::new("chat.dirac.calls", None)),
+                );
                 Kit {
                     provider,
                     controller: CXCallController::new(),
@@ -608,10 +618,41 @@ fn asked(main: MainThreadMarker, action: &CXCallAction, what: Asked) {
     unsafe { action.fulfill() };
 }
 
+/// What CallKit hands over may go to the main thread.
+struct Handed<T>(T);
+// SAFETY: the delegate uses neither the action nor its objects after this, and
+// CallKit takes an action's answer on any thread.
+unsafe impl<T> Send for Handed<T> {}
+
+/// The system's word comes on a queue of its own, and what it means for the call
+/// is done on the main thread, which can be busy for seconds. What `asked` takes
+/// from the others is taken at once.
+fn hand_over<T: 'static>(
+    asked: Option<Asked>,
+    what: T,
+    act: impl FnOnce(MainThreadMarker, T) + Send + 'static,
+) {
+    let takes = asked
+        .filter(|asked| matches!(asked, Asked::Mute(true) | Asked::Hold(true) | Asked::End))
+        .and_then(Asked::word);
+    let hush = move |begins| {
+        if let (Some(word), Some(hush)) = (takes, HUSH.get()) {
+            hush(word, begins);
+        }
+    };
+    hush(true);
+    let handed = Handed(what);
+    DispatchQueue::main().exec_async(move || {
+        let Handed(what) = { handed };
+        let main = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        act(main, what);
+        hush(false);
+    });
+}
+
 define_class!(
     // SAFETY: NSObject has no rules for its subclasses, and this one no Drop.
     #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
     #[ivars = ()]
     struct Delegate;
 
@@ -621,61 +662,80 @@ define_class!(
     unsafe impl CXProviderDelegate for Delegate {
         #[unsafe(method(providerDidReset:))]
         fn reset(&self, _provider: &CXProvider) {
-            let over = calls(Calls::reset);
-            calls(|calls| calls.all_ended_early())
-                .into_iter()
-                .for_each(wait_for_an_answer);
-            for (id, what) in over {
-                tell(self.mtm(), &id, what);
-            }
+            hand_over(Some(Asked::End), (), |main, ()| {
+                let over = calls(Calls::reset);
+                calls(|calls| calls.all_ended_early())
+                    .into_iter()
+                    .for_each(wait_for_an_answer);
+                for (id, what) in over {
+                    tell(main, &id, what);
+                }
+            });
         }
 
         #[unsafe(method(provider:performStartCallAction:))]
         fn start(&self, provider: &CXProvider, action: &CXStartCallAction) {
-            // SAFETY: the action's own number, and that it is done: the page
-            // is connecting.
-            unsafe {
-                provider
-                    .reportOutgoingCallWithUUID_startedConnectingAtDate(&action.callUUID(), None);
-                action.fulfill();
-            }
+            hand_over(
+                None,
+                (provider.retain(), action.retain()),
+                // SAFETY: the action's own number, and that it is done: the page
+                // is connecting.
+                |_, (provider, action)| unsafe {
+                    provider.reportOutgoingCallWithUUID_startedConnectingAtDate(
+                        &action.callUUID(),
+                        None,
+                    );
+                    action.fulfill();
+                },
+            );
         }
 
         #[unsafe(method(provider:performAnswerCallAction:))]
         fn answer(&self, _provider: &CXProvider, action: &CXAnswerCallAction) {
-            asked(self.mtm(), action, Asked::Answer);
+            hand_over(None, action.retain(), |main, action| {
+                asked(main, &action, Asked::Answer);
+            });
         }
 
         #[unsafe(method(provider:performEndCallAction:))]
         fn end(&self, _provider: &CXProvider, action: &CXEndCallAction) {
-            asked(self.mtm(), action, Asked::End);
+            hand_over(Some(Asked::End), action.retain(), |main, action| {
+                asked(main, &action, Asked::End);
+            });
         }
 
         #[unsafe(method(provider:performSetMutedCallAction:))]
         fn mute(&self, _provider: &CXProvider, action: &CXSetMutedCallAction) {
-            mutes(self.mtm(), action);
+            // SAFETY: a property of the action.
+            let muted = unsafe { action.isMuted() };
+            hand_over(Some(Asked::Mute(muted)), action.retain(), |main, action| {
+                mutes(main, &action);
+            });
         }
 
         #[unsafe(method(provider:performSetHeldCallAction:))]
         fn hold(&self, _provider: &CXProvider, action: &CXSetHeldCallAction) {
             // SAFETY: a property of the action.
-            asked(
-                self.mtm(),
-                action,
-                Asked::Hold(unsafe { action.isOnHold() }),
-            );
+            let what = Asked::Hold(unsafe { action.isOnHold() });
+            hand_over(Some(what), action.retain(), move |main, action| {
+                asked(main, &action, what);
+            });
         }
 
         #[unsafe(method(provider:didActivateAudioSession:))]
         fn sound(&self, _provider: &CXProvider, _session: &AVAudioSession) {
-            tracing::info!("the system gives the call its sound");
-            tell_sound(true);
+            hand_over(None, (), |_, ()| {
+                tracing::info!("the system gives the call its sound");
+                tell_sound(true);
+            });
         }
 
         #[unsafe(method(provider:didDeactivateAudioSession:))]
         fn silence(&self, _provider: &CXProvider, _session: &AVAudioSession) {
-            tracing::info!("the system takes the call's sound");
-            tell_sound(false);
+            hand_over(None, (), |_, ()| {
+                tracing::info!("the system takes the call's sound");
+                tell_sound(false);
+            });
         }
     }
 );

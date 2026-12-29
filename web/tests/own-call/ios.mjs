@@ -45,6 +45,7 @@ import { device } from '../support/homeserver.mjs';
 import { CALL_LAYOUT, layoutFaults } from '../support/callLayout.mjs';
 import { iosApp } from '../support/iosApp.mjs';
 import { keyWay, openedAfter } from '../support/keyLog.mjs';
+import { offTimes, offsIn, tooLate } from '../support/offLog.mjs';
 import { closings } from '../support/mediaLog.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
 import { decodePng } from '../support/png.mjs';
@@ -75,6 +76,11 @@ const SLOW = Number(process.env.SLOW ?? 1);
 const PATIENCE = { timeout: 60_000 * SLOW };
 /** On a slow machine only that it works, as the browsers there may need several attempts. */
 const LIMIT = SLOW === 1 ? 8_000 : 30_000 * SLOW;
+/**
+ * For how many ms sound and pictures may still go out after a press that turns them off, and after
+ * its word reached the app, on however slow a machine.
+ */
+const AT_MOST = 200;
 /** How long what was just turned off may still arrive. */
 const REST = 1_000 * SLOW;
 /** Why LiveKit's server lets somebody go whose connection it has lost. */
@@ -98,11 +104,14 @@ const HEAR = `
   return true;`;
 /** Asks the native part of the running call something, as the page does when a phone call comes. */
 const ask = async (what, on) => {
-  await it.js(
-    `window.__TAURI_INTERNALS__.invoke('plugin:own-calls|ask', { call: window.__call, what: arguments[0], on: arguments[1] })`,
+  const at = await it.js(
+    `const at = Date.now();
+     window.__TAURI_INTERNALS__.invoke('plugin:own-calls|ask', { call: window.__call, what: arguments[0], on: arguments[1] });
+     return at;`,
     what,
     on
   );
+  if (what === 'hold' && on) presses.push({ device: 'microphone', at }, { device: 'camera', at });
   return Date.now();
 };
 
@@ -129,11 +138,28 @@ const results = [];
 let voids = 0;
 /** A case that iOS gave no occasion for. */
 let unproven = false;
+/** What was turned off in the page since the last case, and how much of the app's log that knew. */
+const presses = [];
+let offsTold = 0;
+/**
+ * Prints how a case went. Whatever it is about, each time a device was turned off in it is told, and
+ * one that sent anything too long after that fails it: also in a try that was void.
+ */
 const note = (name, passed, details) => {
-  results.push(passed);
+  const all = offsIn(appLog());
+  // An app that started anew begins its log anew.
+  const off = offTimes(all.slice(all.length < offsTold ? 0 : offsTold), presses.splice(0));
+  offsTold = all.length;
+  const late = tooLate(off, AT_MOST);
+  const good = passed && late.length === 0;
+  results.push(good);
   // With the time, for the app's own log.
   console.log(
-    `${passed ? 'pass' : 'FAIL'} ${name} ${JSON.stringify(details)} ${new Date().toISOString()}`
+    `${good ? 'pass' : 'FAIL'} ${name} ${JSON.stringify({
+      ...(late.length > 0 ? { OFF_TOO_LATE: late } : {}),
+      ...details,
+      ...(off.length > 0 ? { off } : {}),
+    })} ${new Date().toISOString()}`
   );
 };
 const shot = async (name) => {
@@ -185,6 +211,17 @@ const stillDecoded = async (sides, of, after, ms = 4_000) => {
   await pause(Math.max(0, after + ms - Date.now()));
   const all = await Promise.all(sides.map((by) => firstAfter(by, of, after)));
   return { sound: all.some(({ sound }) => sound), picture: all.some(({ picture }) => picture) };
+};
+
+/**
+ * How long after `press` the last sound and picture of `of` arrived at `by`, for what is off now: with
+ * the way there and what `by` takes to decode, and by its own page, which can stand still.
+ */
+const lastArrived = async (by, of, press) => {
+  const decoded = await by.decoded();
+  const { tone, color } = SIGNALS[of.name];
+  const last = (what) => (decoded[what]?.length ? Math.max(...decoded[what]) - press : undefined);
+  return { sound: last(`tone:${tone}`), picture: last(`picture:${color}`) };
 };
 
 /** The color in the middle of each tile as the simulator shows it, from the largest tile down. */
@@ -258,24 +295,13 @@ const appLog = () => {
   ).trim();
   return readFileSync(`${data}/Library/Caches/dirac.log`, 'utf8');
 };
-/**
- * When the last sound of the microphone went on for each time it was turned off: how long after the
- * word reached the app, and at what time.
- */
+/** When the last sound of the microphone went on for each time it was turned off. */
 const lastSounds = () =>
-  [
-    ...appLog().matchAll(
-      /microphone off: the last sound went on (-?\d+) ms after the word, at (\d+)/g
-    ),
-  ].map(([, after, at]) => ({ after: Number(after), at: Number(at) }));
-/**
- * For how many ms sound may still go on after the word reached the app, and after the press in the
- * page, on however slow a machine: the app looks after a second, which is what an open microphone says.
- */
-const AFTER_WORD = 200;
-const AFTER_PRESS = 800;
-/** Sound ran until the word, and stopped then. */
-const stopped = (after) => after > -1_000 && after < AFTER_WORD;
+  offsIn(appLog())
+    .filter((one) => one.device === 'microphone' && !one.none)
+    .map(({ afterWord, at }) => ({ after: afterWord, at }));
+/** Sound ran until the word, and stopped then: the app looks after a second. */
+const stopped = (after) => after > -1_000 && after < AT_MOST;
 
 /** The way of the app's key to the browser `first` in the call that began at `from` (`keyWay`). */
 const keyOf = (from, until) =>
@@ -286,21 +312,26 @@ const keyOf = (from, until) =>
     until,
   });
 
+const TURNS_OFF = { 'Mute Microphone': 'microphone', 'Turn Off Camera': 'camera' };
 /** Presses the button that is called `name`, by its label or its text. */
-const press = (name) =>
-  eventually(
+const press = async (name) => {
+  const at = await eventually(
     () =>
       it.js(
         `const one = [...document.querySelectorAll('button')].find((b) =>
            b.getBoundingClientRect().width > 0 && !b.disabled &&
            (b.getAttribute('aria-label') ?? b.innerText.trim()) === arguments[0]);
-         if (one) window.__pressed = Date.now();
-         one?.click();
-         return !!one;`,
+         if (!one) return 0;
+         window.__pressed = Date.now();
+         one.click();
+         return window.__pressed;`,
         name
       ),
     { ...PATIENCE, what: `the button ${name}` }
   );
+  if (TURNS_OFF[name]) presses.push({ device: TURNS_OFF[name], at });
+  return at;
+};
 
 /** Asks the media server itself, as whoever runs it can. */
 const askMedia = async (method, body, video) => {
@@ -697,6 +728,7 @@ try {
       const sound = last && {
         afterWord: last.after,
         afterPress: last.at - pressed,
+        arrivedAfterPress: (await lastArrived(first, app, pressed)).sound,
         beforeShown: shownAt - last.at,
       };
       await press('Turn Off Camera');
@@ -717,7 +749,7 @@ try {
         !dark.picture &&
         !!sound &&
         stopped(sound.afterWord) &&
-        sound.afterPress < AFTER_PRESS &&
+        sound.afterPress < AT_MOST &&
         sound.beforeShown >= 0 &&
         !server.muted.microphone &&
         server.muted.camera &&
@@ -811,6 +843,44 @@ try {
     await it.js(`window.__ran = [Date.now()];
       window.__runs = setInterval(() => window.__ran.push(Date.now()), 500);`);
     const seen = {};
+    // All that turns something off, each with the app's main thread busy for two seconds right after
+    // the word came. One that is busy before gets no word of the page: that is not shown here.
+    // First, as the page's word on a hold counts only until the system has said one.
+    const busy = () => appLog().split('the test keeps the main thread busy').length - 1;
+    const busyBefore = busy();
+    const wasOff = offsIn(appLog()).length;
+    // What the browser got meanwhile, in ms after the press.
+    seen.arrivedWhileBusy = [];
+    for (const { what, off, on } of [
+      {
+        what: ['sound'],
+        off: () => press('Mute Microphone'),
+        on: () => press('Unmute Microphone'),
+      },
+      {
+        what: ['picture'],
+        off: () => press('Turn Off Camera'),
+        on: () => press('Turn On Camera'),
+      },
+      {
+        what: ['sound', 'picture'],
+        off: () => ask('hold', true),
+        on: () => ask('hold', false),
+      },
+    ]) {
+      const from = Date.now();
+      await everyoneDecodes(pair, from);
+      outside('busy');
+      await pause(500);
+      await off();
+      const { at } = presses.at(-1);
+      await pause(4_500);
+      const arrived = await lastArrived(first, app, at);
+      seen.arrivedWhileBusy.push(...what.map((one) => ({ [one]: arrived[one] })));
+      await on();
+    }
+    seen.whileBusy = offsIn(appLog()).slice(wasOff);
+    seen.timesBusy = busy() - busyBefore;
     const before = lastSounds().length;
     await it.leaveFor(async () => {
       await pause(40_000);
@@ -883,6 +953,14 @@ try {
         !!seen.button.sound &&
         seen.lastSounds.length === 2 &&
         seen.lastSounds.every(({ afterWord }) => stopped(afterWord)) &&
+        // How late each was is judged by `note`; here that it was measured, and the thread busy.
+        seen.timesBusy === 3 &&
+        // Nothing came until the thread was free again.
+        seen.arrivedWhileBusy.length === 4 &&
+        seen.arrivedWhileBusy.every((one) => Object.values(one).every((ms) => ms < 2_000)) &&
+        ['microphone', 'camera'].every(
+          (one) => seen.whileBusy.filter((off) => off.device === one && !off.none).length === 2
+        ) &&
         back.worst < LIMIT &&
         !!there &&
         !!closed,
@@ -925,10 +1003,19 @@ try {
   }
   if (cases.includes('torn') || cases.includes('pressed')) {
     // What is pressed meanwhile is a case of its own: on a slow Mac all of it takes too long for one run.
-    const [torn, presses] = ['torn', 'pressed'].map((name) => cases.includes(name));
+    const [torn, whilePressed] = ['torn', 'pressed'].map((name) => cases.includes(name));
     const [port, to] = (process.env.LINE_PORTS ?? '').split(',').map(Number);
     const line = await slowLine({ port, to, ms: 0 });
     if (!shots) throw new Error('torn: the browser has its log in SHOTS');
+    if (torn) {
+      // One that is not judged: a new simulator, and a browser's first call in it, take far longer
+      // than any after. Only that the two meet.
+      const met = await inTwo();
+      note('a call before the first case (its times are not judged)', met.worst < Infinity, {
+        times: met.times,
+      });
+      await out();
+    }
     for (const slow of torn ? [300, 1_500] : []) {
       for (const tear of [500, 3_000]) {
         line.slow(slow);
@@ -1249,7 +1336,7 @@ try {
       'on>mute;unmute',
       'deaf>mute',
     ];
-    for (const acts of presses ? all : []) {
+    for (const acts of whilePressed ? all : []) {
       let done = await pressed(acts);
       if (done.void && voids === 0) {
         voids += 1;

@@ -138,6 +138,14 @@ pub fn set_up<R: Runtime>(builder: Builder<R>) -> Builder<R> {
                     msg_send![side, system: &*NSString::from_str(what)]
                 })
             });
+            dirac_host_tauri::ios_callkit::on_own_hush(|what, begins| {
+                if let Some(side) = media_side() {
+                    // SAFETY: `hush(_:begins:)` of OwnCalls.swift, on any thread.
+                    let _: () = unsafe {
+                        msg_send![side, hush: &*NSString::from_str(what), begins: begins]
+                    };
+                }
+            });
             dirac_host_tauri::ios_callkit::on_sound(|active| {
                 if let Some(side) = media_side() {
                     // SAFETY: `sound(_:)` of OwnCalls.swift.

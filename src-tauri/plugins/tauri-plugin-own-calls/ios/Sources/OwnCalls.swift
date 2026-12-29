@@ -47,9 +47,14 @@ final class OwnCalls: NSObject {
 
     @objc static func ask(_ json: String) {
         let press = ProcessInfo.processInfo.systemUptime
+        guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)) else { return }
+        // Here and now, before what the main thread has to do first.
+        let taken = Hush.taken(by: asked.what, on: asked.on ?? false)
+        Hush.shared.begin(taken)
+        TestSignals.keepBusy()
         onMain {
-            guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)),
-                  let call, call.name == asked.call else { return }
+            defer { Hush.shared.end(taken) }
+            guard let call, call.name == asked.call else { return }
             call.silences(since: press) { call.ask(asked) }
         }
     }
@@ -62,9 +67,18 @@ final class OwnCalls: NSObject {
         guard Thread.isMainThread else { return false }
         return MainActor.assumeIsolated {
             guard let call, !call.isOver else { return false }
-            call.silences(since: ProcessInfo.processInfo.systemUptime) { call.system(what) }
+            // As the system said it, which can be long before this.
+            let word = Hush.shared.since(Hush.taken(outside: what)) ?? ProcessInfo.processInfo.systemUptime
+            call.silences(since: word) { call.system(what) }
             return true
         }
+    }
+
+    /// The same words, as the system says them and before the main thread has them:
+    /// what `what` turns off is so from here until that has done it.
+    @objc static func hush(_ what: String, begins: Bool) {
+        let taken = Hush.taken(outside: what)
+        if begins { Hush.shared.begin(taken) } else { Hush.shared.end(taken) }
     }
 
     /// What the backend tells the call `number`, in order, on any thread.
@@ -77,7 +91,10 @@ final class OwnCalls: NSObject {
 
     /// A page starts to load: the call of the one before is over.
     @objc static func pageStarted() {
+        let taken = Hush.taken(by: "close", on: false)
+        Hush.shared.begin(taken)
         onMain {
+            defer { Hush.shared.end(taken) }
             call?.close()
             call = nil
             pictures?.clear()
