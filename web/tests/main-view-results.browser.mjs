@@ -488,7 +488,11 @@ await mainViewSuite((check) => {
     await view.message('Trail note 600').waitFor();
     await view.world('holdTimelines');
     await opens(view, id).click();
-    await eventually(() => view.world('timesAsked', `$${id}`), 1);
+    await eventually(() => view.world('timesAsked', `$${id}`), 1).catch(async (error) => {
+      // After enough of them the room has the message without asking for it.
+      const pages = (await view.asked('timeline.paginate')).length;
+      throw new Error(`${pages} pages of older messages, at ${address(view)}`, { cause: error });
+    });
     await view.page.waitForTimeout(300);
     assert.ok(address(view).includes(`/$${id}`), address(view));
     assert.ok(!address(view).includes('thread='), address(view));

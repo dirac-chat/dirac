@@ -3,7 +3,7 @@
 // reaches the room behind, that Escape closes it, and that the focus is back
 // where it was.
 import assert from 'node:assert/strict';
-import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { eventually, LIKE_SAFARI, mainViewSuite, TAB } from './support/mainView.mjs';
 import { openPage, settingsOf } from './support/openSettings.mjs';
 import { enterTwice, placeOf, pressTwice } from './support/pressTwice.mjs';
 
@@ -16,6 +16,11 @@ const DRAFT = 'Half a sentence';
 
 /** The dialog itself has the focus: a key pressed by habit does nothing. */
 const ITSELF = 'the dialog';
+/**
+ * What has the focus once the dialog that a click on a button opened is gone,
+ * if not that button: Safari gives the focus to no button that is clicked.
+ */
+const CLICKED = LIKE_SAFARI ? 'nothing' : undefined;
 const NARROW = { viewport: { width: 700, height: 800 } };
 
 /** What has the focus, as a person would name it. */
@@ -63,7 +68,7 @@ const worked = async (
   const says = (what) => `${name}: ${what}`;
   if (back === 'the message box') {
     await view.composer.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type(DRAFT);
   }
   await open();
@@ -127,7 +132,7 @@ const withoutPause = async (view, goToBox, run, standsStill = false) => {
     await page.locator('[data-phase="requested"]').waitFor({ state: 'detached' });
     await goToBox(view);
     await eventually(() => focused(view), 'the message box');
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Delete');
     let last;
     let longest = 0;
@@ -224,7 +229,7 @@ await mainViewSuite((check) => {
       return words.replace(/\s/g, '');
     }, 'Wrongday');
     // Typed, as an answer before the dialog is drawn counts only from who typed in it.
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('Wrong day');
     // Enter gives the main answer.
     await page.keyboard.press('Enter');
@@ -312,7 +317,7 @@ await mainViewSuite((check) => {
       open: () => settings.getByRole('button', { name: 'Log out', exact: true }).first().click(),
       shows: 'Log out of this account?',
       start: ITSELF,
-      back: 'button: Log out',
+      back: CLICKED ?? 'button: Log out',
     });
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'detached' });
@@ -330,14 +335,14 @@ await mainViewSuite((check) => {
       open: () => settings.getByRole('switch', { name: 'Encryption' }).click(),
       shows: 'Turn on encryption?',
       start: ITSELF,
-      back: 'button: Encryption',
+      back: CLICKED ?? 'button: Encryption',
     });
     await openPage(page, 'Advanced', undefined);
     await worked(view, 'Upgrade', {
       open: () => settings.getByRole('button', { name: 'Upgrade this room' }).click(),
       shows: 'Upgrade this room?',
       start: ITSELF,
-      back: 'button: Upgrade this room',
+      back: CLICKED ?? 'button: Upgrade this room',
     });
     assert.equal(await settings.count(), 1);
   });
@@ -774,7 +779,7 @@ await mainViewSuite((check) => {
         await opener.focus();
         for (let step = 0; menu && step < 14; step += 1) {
           if ((await focused(view)) === `button: ${menu}`) break;
-          await keyboard.press('Tab');
+          await keyboard.press(TAB);
         }
         if (byKey) await view.menuByKey();
         else await keyboard.press('Enter');
