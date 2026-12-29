@@ -25,7 +25,7 @@
 // was, without a person, room, device, address, key or token (serverLog.mjs).
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import {
   appendFileSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync,
@@ -160,6 +160,22 @@ export const orders = ({ read, done, acts, freeze }) => {
   };
 };
 
+/** The six programs that take most of the processors, each with all of its processes, and how many. */
+export const busiest = (text) => {
+  const all = new Map();
+  text.split('\n').forEach((line) => {
+    const [, share, name] = line.match(/^\s*([\d.]+)\s+(\S.*?)\s*$/) ?? [];
+    if (!name) return;
+    const { sum, count } = all.get(name) ?? { sum: 0, count: 0 };
+    all.set(name, { sum: sum + Number(share), count: count + 1 });
+  });
+  return [...all]
+    .sort(([, one], [, other]) => other.sum - one.sum)
+    .slice(0, 6)
+    .map(([name, { sum, count }]) => `${name.replace(/[^\w. -]/g, '.')} ${sum.toFixed(0)}% (${count})`)
+    .join(', ');
+};
+
 /**
  * Keeps in `to` what the servers in `data` write, as `serverLog.mjs` tells it, and how busy the
  * machine is. What it gives back is called again and again; `names` are the accounts so far.
@@ -179,6 +195,7 @@ const keepLogs = (data, to, names) => {
   };
   let looked = Date.now();
   let told = 0;
+  let asked = 0;
   const look = () => {
     sources.forEach(({ name, read, clean }) => {
       const lines = read().map((line) => clean(line, names())).filter(Boolean);
@@ -194,6 +211,13 @@ const keepLogs = (data, to, names) => {
         `${new Date(now).toISOString()} load ${busy}${late > 1_000 ? `, stood still for ${late} ms` : ''}`,
       ]);
       told = now;
+    }
+    if (to && now - asked >= 60_000) {
+      asked = now;
+      // What keeps it busy, by the programs' names alone.
+      execFile('ps', ['-Aceo', 'pcpu=,comm='], (error, text) => {
+        if (!error) write('machine', [`${new Date().toISOString()} busiest ${busiest(text)}`]);
+      });
     }
     looked = now;
   };

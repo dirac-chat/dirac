@@ -11,7 +11,7 @@ import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
-import { callService, orders } from './ios-calls-stand.mjs';
+import { busiest, callService, orders } from './ios-calls-stand.mjs';
 
 const listen = async (t, server) => {
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
@@ -260,4 +260,13 @@ test('a call\'s screen is judged by what can be seen and pressed', () => {
   assert.deepEqual(layoutFaults(screen({ stage: { x: 8, y: 20, width: 374, height: 600 } })), ['the people lie under an edge of the system']);
   assert.deepEqual(layoutFaults(screen({ wide: 420 })), ['the page goes on sideways']);
   assert.deepEqual(layoutFaults(screen({ menu: { x: 200, y: 300, width: 240, height: 200 } })), ['the menu goes over an edge']);
+});
+
+test('what keeps the machine busy is told by the programs and their share', () => {
+  const text = [' 12.4 node', '101.0 livekit-server', '  0.5 com.apple.Web', ' 60.2 com.apple.Web', '  0.0 a/b', ''];
+  assert.equal(
+    busiest(text.join('\n')),
+    'livekit-server 101% (1), com.apple.Web 61% (2), node 12% (1), a.b 0% (1)'
+  );
+  assert.equal(busiest(''), '');
 });

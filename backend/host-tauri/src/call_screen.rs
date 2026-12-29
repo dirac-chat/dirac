@@ -447,6 +447,13 @@ impl Calls {
         self.all.get(id).filter(|call| call.held).map(|_| Act::GoOn)
     }
 
+    /// The user goes on with a call that nothing holds here: whoever runs it can
+    /// have begun with a hold whose end it never heard. Gives that end.
+    pub fn is_free(&self, id: &str) -> Option<Asked> {
+        let call = self.all.get(id)?;
+        (call.shown.is_some() && !call.held).then_some(Asked::Hold(false))
+    }
+
     /// A call or ring is over. Gives the system's number for it, if the system
     /// does not know that yet.
     pub fn over(&mut self, id: &str) -> Option<String> {
@@ -1108,6 +1115,44 @@ mod tests {
         assert_eq!(calls.unanswered("1"), Some(("a".to_owned(), Asked::End)));
         assert!(!calls.any_shown());
         assert_eq!(calls.taken("a"), None, "an answer after all");
+    }
+
+    #[test]
+    fn the_user_can_always_go_on() {
+        let mut calls = Calls::default();
+        assert_eq!(calls.is_free("a"), None);
+        calls.ring("a", "ada hall", "1");
+        assert_eq!(calls.is_free("a"), None, "it only rings");
+        calls.show("b", "2", shown(false, true));
+        assert_eq!(calls.is_free("b"), Some(Asked::Hold(false)));
+
+        // A phone call: only the system ends that hold.
+        calls.asked("b", Asked::Hold(true));
+        assert_eq!(calls.is_free("b"), None);
+        assert_eq!(calls.go_on("b"), Some(Act::GoOn));
+        calls.asked("b", Asked::Hold(false));
+        assert_eq!(calls.is_free("b"), Some(Asked::Hold(false)));
+
+        // Refused, the system has no part in it.
+        calls.show("c", "3", shown(false, false));
+        calls.asked("c", Asked::Hold(true));
+        calls.refused("c");
+        assert_eq!(calls.go_on("c"), None);
+        assert_eq!(calls.is_free("c"), Some(Asked::Hold(false)));
+
+        // Ended early and not held yet: the hold still comes, and can be ended.
+        calls.show("d", "4", shown(false, false));
+        assert_eq!(calls.asked("d", Asked::End), None);
+        assert_eq!(calls.goes_on_alone("d"), None);
+        assert_eq!(calls.go_on("d"), None);
+        assert_eq!(calls.is_free("d"), Some(Asked::Hold(false)));
+        assert_eq!(
+            calls.no_answer_yet("4"),
+            Some(("d".to_owned(), Asked::Hold(true)))
+        );
+        assert_eq!(calls.no_answer_yet("4"), None);
+        assert_eq!(calls.goes_on_alone("d"), Some(Asked::Hold(false)));
+        assert_eq!(calls.unanswered("4"), None);
     }
 
     #[test]

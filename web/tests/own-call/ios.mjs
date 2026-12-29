@@ -18,7 +18,8 @@
 //                           late, whether a call goes on that the system ends, and only much later says it
 //                           does not take;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
-//                           secret, which needs OBSERVER and LIVEKIT, and torn, which needs LINE_PORTS
+//                           secret, which needs OBSERVER and LIVEKIT, and torn and pressed (what is pressed
+//                           while the line is torn), which need LINE_PORTS
 //   LINE_PORTS              where the app is sent for its media server, and where that is: between them the
 //                           case `torn` has a slow line that is torn while the call is being set up
 //   FREEZE_FILE             while this file is there, whoever runs this has the media server stand
@@ -921,11 +922,13 @@ try {
       await out();
     }
   }
-  if (cases.includes('torn')) {
+  if (cases.includes('torn') || cases.includes('pressed')) {
+    // What is pressed meanwhile is a case of its own: on a slow Mac all of it takes too long for one run.
+    const [torn, presses] = ['torn', 'pressed'].map((name) => cases.includes(name));
     const [port, to] = (process.env.LINE_PORTS ?? '').split(',').map(Number);
     const line = await slowLine({ port, to, ms: 0 });
     if (!shots) throw new Error('torn: the browser has its log in SHOTS');
-    for (const slow of [300, 1_500]) {
+    for (const slow of torn ? [300, 1_500] : []) {
       for (const tear of [500, 3_000]) {
         line.slow(slow);
         line.seen.length = 0;
@@ -992,7 +995,7 @@ try {
     // What is turned on while the line is away gets out once it is back.
     // Torn, LiveKit notices, tries, and joins anew; dead, it goes on telling the server things that
     // never arrive, and then resumes at its first try.
-    for (const way of ['torn', 'dead']) {
+    for (const way of torn ? ['torn', 'dead'] : []) {
       line.slow(300);
       line.seen.length = 0;
       await inTwo();
@@ -1026,7 +1029,7 @@ try {
         () => line.seen.find(({ at, what }) => at >= after && /^(joins|resumes)$/.test(what))?.at,
         { timeout: 60_000 * SLOW, interval: 50 }
       ).catch(() => Infinity);
-    for (const way of ['torn again while it resumes', 'dead after it resumed']) {
+    for (const way of torn ? ['torn again while it resumes', 'dead after it resumed'] : []) {
       line.slow(300);
       line.seen.length = 0;
       await inTwo();
@@ -1237,14 +1240,15 @@ try {
         },
       };
     };
-    for (const acts of [
+    const all = [
       'on>mute',
       'on>camera off',
       'muted>unmute,camera on',
       'on>mute,unmute,mute',
       'on>mute;unmute',
       'deaf>mute',
-    ]) {
+    ];
+    for (const acts of presses ? all : []) {
       let done = await pressed(acts);
       if (done.void && voids === 0) {
         voids += 1;
@@ -1259,40 +1263,42 @@ try {
       line.slow(0);
       await out();
     }
-    // Off before the first packets are there: the server notes that and tells nobody, which is no
-    // reason to give up a good connection.
-    line.slow(1_500);
-    line.seen.length = 0;
-    await first.join();
-    await enter();
-    const taken = await eventually(
-      () => line.seen.filter(({ what }) => what === '< published')[1],
-      { timeout: 30_000 * SLOW, interval: 20 }
-    );
-    await pause(Math.max(0, taken.at + 1_500 - Date.now()));
-    await press(buttons.mute);
-    await press(buttons['camera off']);
-    const off = Date.now();
-    await pause(16_000);
-    const kept = !line.seen.some(({ at, what }) => at > off && what === 'joins');
-    const quiet = await atServer(users[0].userId);
-    await press(buttons.unmute);
-    await press(buttons['camera on']);
-    const again = await everyoneDecodes([app, first], Date.now(), 20_000 * SLOW);
-    note(
-      'off before the first packets',
-      kept && !quiet.microphone && !quiet.camera && Number.isFinite(again.worst),
-      {
-        kept,
-        quiet,
-        again: again.times,
-        line: line.seen
-          .filter(({ what }) => !/trickle/.test(what))
-          .map((one) => `${one.at - off} ${one.line} ${one.what}`),
-      }
-    );
-    line.slow(0);
-    await out();
+    if (torn) {
+      // Off before the first packets are there: the server notes that and tells nobody, which is no
+      // reason to give up a good connection.
+      line.slow(1_500);
+      line.seen.length = 0;
+      await first.join();
+      await enter();
+      const taken = await eventually(
+        () => line.seen.filter(({ what }) => what === '< published')[1],
+        { timeout: 30_000 * SLOW, interval: 20 }
+      );
+      await pause(Math.max(0, taken.at + 1_500 - Date.now()));
+      await press(buttons.mute);
+      await press(buttons['camera off']);
+      const off = Date.now();
+      await pause(16_000);
+      const kept = !line.seen.some(({ at, what }) => at > off && what === 'joins');
+      const quiet = await atServer(users[0].userId);
+      await press(buttons.unmute);
+      await press(buttons['camera on']);
+      const again = await everyoneDecodes([app, first], Date.now(), 20_000 * SLOW);
+      note(
+        'off before the first packets',
+        kept && !quiet.microphone && !quiet.camera && Number.isFinite(again.worst),
+        {
+          kept,
+          quiet,
+          again: again.times,
+          line: line.seen
+            .filter(({ what }) => !/trickle/.test(what))
+            .map((one) => `${one.at - off} ${one.line} ${one.what}`),
+        }
+      );
+      line.slow(0);
+      await out();
+    }
     line.close();
   }
   if (cases.includes('secret')) {

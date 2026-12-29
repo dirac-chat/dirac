@@ -132,12 +132,16 @@ jobs:
       max-parallel: 3
       matrix:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
-        # slow line to the media server that breaks.
-        with: [dirac]
+        # slow line to the media server that breaks, and `pressed`, where the user presses
+        # something meanwhile.
+        with: [dirac, pressed, torn, element, secret]
         # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
         # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
         # the 15 minutes it may wait.
-        # include:
+        include:
+          - { with: pressed, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: secret, runner: xcode-27, xcode: '27.2', ios: '27.2' }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
@@ -195,7 +199,7 @@ jobs:
         env:
           # The others need a faster Mac: beside a third person, a turning screen or a change of
           # apps the browsers lose the call here.
-          CASES: late
+          CASES: ${{ inputs.cases || 'join,devices,hold' }}
           RUNS: ${{ inputs.runs || '1' }}
           # Beside a simulator this machine is far slower than a phone.
           SLOW: 5
@@ -231,6 +235,14 @@ jobs:
           "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level info \
             --log-timestamp --log-no-colors > "$shots/appium.log" 2>&1 &
           sleep 5
+          # A new simulator has much to do at first, and would keep the test waiting for minutes.
+          settle() {
+            for _ in $(seq 48); do
+              [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break
+              sleep 10
+            done
+            sysctl -n vm.loadavg
+          }
           calls() {
             env "$@" APPIUM_URL=http://127.0.0.1:4723 SHOTS="$shots" \
               IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
@@ -251,7 +263,11 @@ jobs:
             calls BAD_MEDIA=1 || code=$?
             calls BAD_MEDIA=plain || code=$?
             calls BAD_MEDIA=disguised || code=$?
+          elif [ "$WITH" = pressed ]; then
+            settle
+            calls CASES=pressed LINE=1 || code=$?
           elif [ "$WITH" = torn ]; then
+            settle
             calls CASES=torn LINE=1 || code=$?
             # Off the screen, as the system's call screen would ask for it.
             calls CASES=outside || code=$?
@@ -265,12 +281,7 @@ jobs:
               xcrun simctl shutdown "$udid"
               udid="$(simulator 'iPhone')"
               xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
-              # A new simulator has much to do at first, and would keep the test waiting for minutes.
-              for _ in $(seq 48); do
-                [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break
-                sleep 10
-              done
-              sysctl -n vm.loadavg
+              settle
               xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
               xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
               calls CASES=look DEVICE=phone || code=$?

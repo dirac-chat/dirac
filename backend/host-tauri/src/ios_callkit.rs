@@ -13,7 +13,7 @@
 //! the call is answered or started, and takes it away for a phone call.
 
 use std::{
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -80,13 +80,15 @@ pub fn on_own_call(does: impl Fn(&'static str) -> bool + Send + Sync + 'static) 
 /// That call is over: the user hung up, or the others ended it.
 #[cfg(feature = "own-calls")]
 pub(crate) fn own_call_over(by_user: bool) {
-    if let Some(id) = calls(|calls| calls.page_call()) {
-        over(
-            id.clone(),
-            if by_user { Over::Ended } else { Over::ByOthers },
-        );
-        calls(|calls| calls.ended(&id));
-    }
+    on_main(move |_| {
+        if let Some(id) = calls(|calls| calls.page_call()) {
+            over(
+                id.clone(),
+                if by_user { Over::Ended } else { Over::ByOthers },
+            );
+            calls(|calls| calls.ended(&id));
+        }
+    });
 }
 
 /// Whether the user is muted in that call, by whoever sends their sound; None
@@ -126,7 +128,8 @@ fn sound_by_ourselves() {
     }
 }
 
-fn tell(id: &str, asked: Asked) {
+/// Only on the main thread: elsewhere an own call would not do it.
+fn tell(_: MainThreadMarker, id: &str, asked: Asked) {
     tracing::info!(?asked, "asked for on the system's call screen");
     match asked {
         Asked::Answer | Asked::Decline => {
@@ -165,17 +168,11 @@ pub async fn ring(id: String, place: String, name: String, video: bool) -> bool 
         }
         let answer = Mutex::new(Some(answer));
         let ours = number.UUIDString().to_string();
-        let done = RcBlock::new(move |error: *mut NSError| {
-            // SAFETY: null, or an error for as long as the block runs.
-            let error = unsafe { error.as_ref() }.map(|error| error.code());
-            let (ours, answer) = (ours.clone(), answer.lock().unwrap().take());
-            // Apple does not say on which thread this is.
-            on_main(move |_| {
-                ring_settled(&ours, error);
-                if let Some(answer) = answer {
-                    let _ = answer.send(error.is_none());
-                }
-            });
+        let done = on_answer(move |main, error| {
+            ring_settled(main, &ours, error);
+            if let Some(answer) = answer.lock().unwrap().take() {
+                let _ = answer.send(error.is_none());
+            }
         });
         let update = describe(&name, video);
         // SAFETY: an own number, an own update, and a block that takes what
@@ -188,7 +185,7 @@ pub async fn ring(id: String, place: String, name: String, video: bool) -> bool 
 }
 
 /// The system has said whether it shows the ring `number`.
-fn ring_settled(number: &str, refused: Option<isize>) {
+fn ring_settled(main: MainThreadMarker, number: &str, refused: Option<isize>) {
     if let Some(code) = refused {
         // Do Not Disturb, for one.
         tracing::info!(code, "the system does not show the ring");
@@ -200,7 +197,7 @@ fn ring_settled(number: &str, refused: Option<isize>) {
         });
         if let Some((id, hold)) = goes_on {
             if let Some(hold) = hold {
-                tell(&id, hold);
+                tell(main, &id, hold);
             }
             // The user may have gone on with it already.
             if !alone {
@@ -214,7 +211,7 @@ fn ring_settled(number: &str, refused: Option<isize>) {
         calls.taken(&id).map(|ended| (id, ended))
     });
     if let Some((id, ended)) = ended {
-        tell(&id, ended);
+        tell(main, &id, ended);
     }
 }
 
@@ -253,10 +250,12 @@ pub fn show(id: String, shown: Shown) {
 pub fn go_on(id: String) {
     on_main(move |main| {
         if let Some(resumes) = calls(|calls| calls.goes_on_alone(&id)) {
-            tell(&id, resumes);
+            tell(main, &id, resumes);
             sound_by_ourselves();
         } else if let Some(act) = calls(|calls| calls.go_on(&id)) {
             perform(main, &id, act);
+        } else if let Some(resumes) = calls(|calls| calls.is_free(&id)) {
+            tell(main, &id, resumes);
         }
     });
 }
@@ -410,46 +409,8 @@ fn number_of(action: &CXAction) -> String {
 /// all do in the simulator, which has no call screen.
 fn request(main: MainThreadMarker, changes: Changes, action: Retained<CXAction>) {
     with_kit(main, move |kit| {
-        let done = RcBlock::new(move |error: *mut NSError| {
-            #[cfg(target_abi = "sim")]
-            answers_late();
-            let starts = match &changes {
-                Changes::Starts(id) => Some(id),
-                _ => None,
-            };
-            // SAFETY: null, or an error for as long as the block runs.
-            if let Some(error) = unsafe { error.as_ref() } {
-                tracing::warn!(
-                    code = error.code(),
-                    start = starts.is_some(),
-                    "the system refused a change of a call"
-                );
-                // Whatever it goes on showing, nobody is heard who may not know it.
-                if let Changes::Mutes(ours) = &changes
-                    && let Some(id) = calls(|calls| calls.not_done(ours))
-                {
-                    tell(&id, Asked::Mute(true));
-                }
-                if let Some(id) = starts {
-                    let (alone, hold, goes_on) = calls(|calls| {
-                        let alone = calls.is_refused(id);
-                        (alone, calls.refused(id), calls.shown(id).is_some())
-                    });
-                    if let Some(hold) = hold {
-                        tell(id, hold);
-                    }
-                    // Nobody activates the session for it then, unless it was
-                    // hung up before the system answered, or the user went on
-                    // with it already.
-                    if goes_on && !alone {
-                        sound_by_ourselves();
-                    }
-                }
-            } else if let Some(id) = starts
-                && let Some(ended) = calls(|calls| calls.taken(id))
-            {
-                tell(id, ended);
-            }
+        let done = on_answer(move |main, error| {
+            request_settled(main, &changes, error);
         });
         // SAFETY: an own action, and a block that takes what CallKit gives it.
         unsafe {
@@ -457,6 +418,62 @@ fn request(main: MainThreadMarker, changes: Changes, action: Retained<CXAction>)
                 .requestTransactionWithAction_completion(&action, &done);
         }
     });
+}
+
+/// What the system calls with its answer, an error's code or none, on a queue of
+/// its own: `settled` runs on the main thread. As it has to be `Send`, it can
+/// bring no marker of that thread along.
+fn on_answer(
+    settled: impl Fn(MainThreadMarker, Option<isize>) + Send + Sync + 'static,
+) -> RcBlock<dyn Fn(*mut NSError)> {
+    let settled = Arc::new(settled);
+    RcBlock::new(move |error: *mut NSError| {
+        #[cfg(target_abi = "sim")]
+        answers_late();
+        // SAFETY: null, or an error for as long as the block runs.
+        let error = unsafe { error.as_ref() }.map(|error| error.code());
+        let settled = settled.clone();
+        on_main(move |main| settled(main, error));
+    })
+}
+
+/// The system has said whether it does what it was asked for.
+fn request_settled(main: MainThreadMarker, changes: &Changes, refused: Option<isize>) {
+    let starts = match changes {
+        Changes::Starts(id) => Some(id),
+        _ => None,
+    };
+    if let Some(code) = refused {
+        tracing::warn!(
+            code,
+            start = starts.is_some(),
+            "the system refused a change of a call"
+        );
+        // Whatever it goes on showing, nobody is heard who may not know it.
+        if let Changes::Mutes(ours) = changes
+            && let Some(id) = calls(|calls| calls.not_done(ours))
+        {
+            tell(main, &id, Asked::Mute(true));
+        }
+        if let Some(id) = starts {
+            let (alone, hold, goes_on) = calls(|calls| {
+                let alone = calls.is_refused(id);
+                (alone, calls.refused(id), calls.shown(id).is_some())
+            });
+            if let Some(hold) = hold {
+                tell(main, id, hold);
+            }
+            // Nobody activates the session for it then, unless it was hung up
+            // before the system answered, or the user went on with it already.
+            if goes_on && !alone {
+                sound_by_ourselves();
+            }
+        }
+    } else if let Some(id) = starts
+        && let Some(ended) = calls(|calls| calls.taken(id))
+    {
+        tell(main, id, ended);
+    }
 }
 
 /// A slow machine, for a test in the simulator: the system's answer comes that
@@ -518,27 +535,27 @@ fn with_kit(main: MainThreadMarker, act: impl FnOnce(&Kit)) {
 /// 19 s on a slow machine.
 fn wait_for_an_answer(number: String) {
     tracing::info!("the system ended a call it has not taken yet");
-    let after = |seconds, act: Box<dyn FnOnce() + Send>| {
+    let after = |seconds, act: Box<dyn FnOnce(MainThreadMarker) + Send>| {
         if let Ok(then) = DispatchTime::try_from(Duration::from_secs(seconds)) {
-            let _ = DispatchQueue::main().after(then, act);
+            let _ = DispatchQueue::main().after(then, move || on_main(act));
         }
     };
     let late = number.clone();
     after(
         2,
-        Box::new(move || {
+        Box::new(move |main| {
             if let Some((id, what)) = calls(|calls| calls.no_answer_yet(&late)) {
                 tracing::warn!("the system does not say whether it takes a call");
-                tell(&id, what);
+                tell(main, &id, what);
             }
         }),
     );
     after(
         60,
-        Box::new(move || {
+        Box::new(move |main| {
             if let Some((id, ended)) = calls(|calls| calls.unanswered(&number)) {
                 tracing::warn!("the system never said whether it takes a call");
-                tell(&id, ended);
+                tell(main, &id, ended);
             }
         }),
     );
@@ -546,7 +563,7 @@ fn wait_for_an_answer(number: String) {
 
 /// The system mutes one of its calls, or not: because the user wants it there,
 /// or because we asked for it, which can be long ago by now.
-fn mutes(action: &CXSetMutedCallAction) {
+fn mutes(main: MainThreadMarker, action: &CXSetMutedCallAction) {
     // SAFETY: a property of the action.
     let muted = unsafe { action.isMuted() };
     let ours = calls(|calls| calls.answered(&number_of(action), muted));
@@ -556,12 +573,12 @@ fn mutes(action: &CXSetMutedCallAction) {
         "the system mutes a call or not"
     );
     let Some((id, told, act)) = ours else {
-        return asked(action, Asked::Mute(muted));
+        return asked(main, action, Asked::Mute(muted));
     };
     if let Some(told) = told {
-        tell(&id, told);
+        tell(main, &id, told);
     }
-    if let (Some(act), Some(main)) = (act, MainThreadMarker::new()) {
+    if let Some(act) = act {
         perform(main, &id, act);
     }
     // SAFETY: the action CallKit handed over is done.
@@ -569,7 +586,7 @@ fn mutes(action: &CXSetMutedCallAction) {
 }
 
 /// The system wants something done with one of its calls.
-fn asked(action: &CXCallAction, what: Asked) {
+fn asked(main: MainThreadMarker, action: &CXCallAction, what: Asked) {
     // SAFETY: a property of the action CallKit hands over.
     let number = unsafe { action.callUUID() }.UUIDString().to_string();
     let told = calls(|calls| {
@@ -580,10 +597,9 @@ fn asked(action: &CXCallAction, what: Asked) {
         wait_for_an_answer(number);
     }
     if let Some((id, what)) = told {
-        tell(&id, what);
+        tell(main, &id, what);
         if what == Asked::Hold(false)
             && let Some(act) = calls(|calls| calls.after_hold(&id))
-            && let Some(main) = MainThreadMarker::new()
         {
             perform(main, &id, act);
         }
@@ -610,7 +626,7 @@ define_class!(
                 .into_iter()
                 .for_each(wait_for_an_answer);
             for (id, what) in over {
-                tell(&id, what);
+                tell(self.mtm(), &id, what);
             }
         }
 
@@ -627,23 +643,27 @@ define_class!(
 
         #[unsafe(method(provider:performAnswerCallAction:))]
         fn answer(&self, _provider: &CXProvider, action: &CXAnswerCallAction) {
-            asked(action, Asked::Answer);
+            asked(self.mtm(), action, Asked::Answer);
         }
 
         #[unsafe(method(provider:performEndCallAction:))]
         fn end(&self, _provider: &CXProvider, action: &CXEndCallAction) {
-            asked(action, Asked::End);
+            asked(self.mtm(), action, Asked::End);
         }
 
         #[unsafe(method(provider:performSetMutedCallAction:))]
         fn mute(&self, _provider: &CXProvider, action: &CXSetMutedCallAction) {
-            mutes(action);
+            mutes(self.mtm(), action);
         }
 
         #[unsafe(method(provider:performSetHeldCallAction:))]
         fn hold(&self, _provider: &CXProvider, action: &CXSetHeldCallAction) {
             // SAFETY: a property of the action.
-            asked(action, Asked::Hold(unsafe { action.isOnHold() }));
+            asked(
+                self.mtm(),
+                action,
+                Asked::Hold(unsafe { action.isOnHold() }),
+            );
         }
 
         #[unsafe(method(provider:didActivateAudioSession:))]
