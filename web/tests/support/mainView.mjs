@@ -175,12 +175,12 @@ class MainView {
   }
 
   /**
-   * Opens the menu of what has the focus by the keyboard. WebKit knows no key
-   * for it, and in Firefox the tests' key makes no menu: there the page gets
-   * the event that the key makes.
+   * Opens the menu of what has the focus by the keyboard. WebKit and a Mac know
+   * no key for it, and in Firefox the tests' key makes no menu: there the page
+   * gets the event that the key makes.
    */
   async menuByKey() {
-    if (isChromium(this.context.browser())) {
+    if (isChromium(this.context.browser()) && !ON_MAC) {
       await this.page.keyboard.press('Shift+F10');
       return;
     }
@@ -524,7 +524,8 @@ export const keepsBusy = ({ context }) =>
  * browser. The suite fails if one of them does, after the others ran too.
  * A check whose options name what it needs of Chromium (`chromium: 'a finger
  * that scrolls'`) is left out in other browsers, and says so. One that plays
- * sound (`sound: true`) is left out where a browser has nothing to play it on.
+ * sound (`sound: true`) is left out where a browser has nothing to play it on,
+ * and one with `notOnMac` on a Mac, which does not have what that names.
  * `MAIN_VIEW_ONLY` runs only the checks whose name contains it;
  * `MAIN_VIEW_SCREENSHOT` names a file for a picture of the page that failed last.
  */
@@ -543,6 +544,10 @@ export async function mainViewSuite(define) {
       if (only && !name.includes(only)) continue;
       if (options.chromium && !isChromium(browser)) {
         console.log(`SKIP ${name}: it needs ${options.chromium}`);
+        continue;
+      }
+      if (options.notOnMac && ON_MAC) {
+        console.log(`SKIP ${name}: a Mac has no ${options.notOnMac}`);
         continue;
       }
       if (options.sound) hears ??= await playsSound(browser);

@@ -717,7 +717,7 @@ await mainViewSuite((check) => {
 
   check(
     'the menu key opens the menu of the row with the focus',
-    { at, chromium: 'the menu key as a test presses it' },
+    { at, chromium: 'the menu key as a test presses it', notOnMac: 'menu key' },
     async (view) => {
       const { page } = view;
       await view.world('push', HARBOR, {
