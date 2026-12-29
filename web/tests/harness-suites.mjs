@@ -150,6 +150,12 @@ const SUITES = {
   'call-layers': { prefix: 'CLIENT_PAGES', html: ['tests/client-pages.html'] },
   hooks: { prefix: 'HOOKS', html: ['tests/hooks.html'], development: true },
   'dialog-letters': { prefix: 'DIALOG_LETTERS', html: ['tests/dialog-letters.html'] },
+  // Strict mode mounts twice in React's development build alone.
+  'timeline-paging': {
+    prefix: 'TIMELINE_PAGING',
+    html: ['tests/timeline-paging.html'],
+    development: true,
+  },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'preview-strip': { prefix: 'PREVIEW_STRIP', html: ['tests/preview-strip.html'] },
   'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },

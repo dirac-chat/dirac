@@ -39,6 +39,7 @@ import type {} from './space-rooms.harness';
 import type {} from './sign-in.harness';
 import type {} from './support/mockBackend';
 import type {} from './text-editor.harness';
+import type {} from './timeline-paging.harness';
 import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';
 import type {} from './whole-app.harness';

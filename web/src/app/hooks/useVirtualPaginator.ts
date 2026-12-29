@@ -1,447 +1,247 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { OnIntersectionCallback, useIntersectionObserver } from './useIntersectionObserver';
-import {
-  canFitInScrollView,
-  getScrollInfo,
-  isInScrollView,
-  isIntersectingScrollView,
-} from '../utils/dom';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
-const PAGINATOR_ANCHOR_ATTR = 'data-paginator-anchor';
+/** Rows by their index; `end` is the first one after them. */
+export type ItemRange = { start: number; end: number };
 
-export enum Direction {
-  Backward = 'B',
-  Forward = 'F',
-}
-
-export type ItemRange = {
-  start: number;
-  end: number;
-};
-
-export type ScrollToOptions = {
-  offset?: number;
-  align?: 'start' | 'center' | 'end';
-  behavior?: 'auto' | 'instant' | 'smooth';
-  stopInView?: boolean;
-};
-
-/**
- * Scrolls the page to a specified element in the DOM.
- *
- * @param {HTMLElement} element - The DOM element to scroll to.
- * @param {ScrollToOptions} [opts] - Optional configuration for the scroll behavior (e.g., smooth scrolling, alignment).
- * @returns {boolean} - Returns `true` if the scroll was successful, otherwise returns `false`.
- */
-export type ScrollToElement = (element: HTMLElement, opts?: ScrollToOptions) => boolean;
-
-/**
- * Scrolls the page to an item at the specified index within a scrollable container.
- *
- * @param {number} index - The index of the item to scroll to.
- * @param {ScrollToOptions} [opts] - Optional configuration for the scroll behavior (e.g., smooth scrolling, alignment).
- * @returns {boolean} - Returns `true` if the scroll was successful, otherwise returns `false`.
- */
-export type ScrollToItem = (index: number, opts?: ScrollToOptions) => boolean;
-
-type HandleObserveAnchor = (element: HTMLElement | null) => void;
-
-type VirtualPaginatorOptions<TScrollElement extends HTMLElement> = {
+type Options<T extends HTMLElement> = {
+  /** How many rows are loaded, and how many of them make a page. */
   count: number;
   limit: number;
+  /** The mounted rows. Another object is looked at anew, whatever its numbers. */
   range: ItemRange;
+  /** Told which rows should be mounted. The caller may cut them, or ignore it. */
   onRangeChange: (range: ItemRange) => void;
-  getScrollElement: () => TScrollElement | null;
+  getScrollElement: () => T | null;
+  /** The element of a mounted row, if it has one. */
   getItemElement: (index: number) => HTMLElement | undefined;
+  /** An end of what is loaded is in view: the oldest row (`back`) or the newest. */
   onEnd?: (back: boolean) => void;
-  /** `false` where the caller keeps the view in its place by itself. */
+  /** Whether the view is kept in place here as rows join and leave. Else it is never scrolled. */
   restoresScroll?: boolean;
-  /** The position is the one from before the view was moved: `check` once it is right. */
+  /** Whether the scroll position is still the one from before the view was moved. */
   isLate?: () => boolean;
-  /** It may have been when the anchors were looked at. */
+  /** Whether it can have been that when the browser last looked at the anchors. */
   isUnsure?: () => boolean;
 };
 
-type VirtualPaginator = {
-  getItems: () => number[];
-  scrollToElement: ScrollToElement;
-  scrollToItem: ScrollToItem;
-  observeBackAnchor: HandleObserveAnchor;
-  observeFrontAnchor: HandleObserveAnchor;
-  /** Adds the page whose edge the view is near, if it is near one. */
-  check: () => void;
+/** What stands for the rows still to come at one end. */
+type Anchor = {
+  back: boolean;
+  element: HTMLElement | null;
+  /** The last element there was: the same one can be taken away and given again. */
+  last?: HTMLElement;
+  /** Whether rows were asked for since it came into view. */
+  asked: boolean;
 };
 
-const generateItems = (range: ItemRange) => {
-  const items: number[] = [];
-  for (let i = range.start; i < range.end; i += 1) {
-    items.push(i);
-  }
+/** A row, and where it stood in the view when others were asked for. */
+type Held = { index: number; top: number; range: ItemRange; count: number };
 
-  return items;
+/** How many heights of the view a row can be away from it and stay mounted. */
+const FAR_VIEWS = 2;
+
+const isInView = (scroll: HTMLElement, element: HTMLElement): boolean => {
+  // Hidden, it has no place at all.
+  if (element.getClientRects().length === 0) return false;
+  const view = scroll.getBoundingClientRect();
+  const box = element.getBoundingClientRect();
+  return box.bottom >= view.top && box.top <= view.bottom;
 };
 
-const getDropIndex = (
-  scrollEl: HTMLElement,
-  range: ItemRange,
-  dropDirection: Direction,
-  getItemElement: (index: number) => HTMLElement | undefined,
-  pageThreshold = 1
-): number | undefined => {
-  const fromBackward = dropDirection === Direction.Backward;
-  const items = fromBackward ? generateItems(range) : generateItems(range).reverse();
+/**
+ * How far what the list holds reaches beyond the view, at its end or its start.
+ * Measured, and not taken from the scroll position: that counts from the bottom
+ * in some lists, and rows can be out of its reach.
+ */
+const reachBeyond = (scroll: HTMLElement, view: DOMRect, atEnd: boolean): number =>
+  Math.max(
+    0,
+    ...Array.from(scroll.children, (child) => {
+      const box = child.getBoundingClientRect();
+      return atEnd ? box.bottom - view.bottom : view.top - box.top;
+    })
+  );
 
-  const { viewHeight, top, height } = getScrollInfo(scrollEl);
-  const { offsetTop: sOffsetTop } = scrollEl;
-  const bottom = top + viewHeight;
-  // Laid out from the bottom, positions count from there, and are negative.
-  const reversed = getComputedStyle(scrollEl).flexDirection === 'column-reverse';
-  const first = reversed ? viewHeight - height : 0;
-  const last = first + height;
-  const dropEdgePx = fromBackward
-    ? Math.max(top - viewHeight * pageThreshold, first)
-    : Math.min(bottom + viewHeight * pageThreshold, last);
-  if (dropEdgePx === first || dropEdgePx === last) return undefined;
-
-  let dropIndex: number | undefined;
-
-  items.find((item) => {
-    const el = getItemElement(item);
-    if (!el) {
-      dropIndex = item;
-      return false;
+/**
+ * The outermost row to stay at the newer end (`atEnd`) or the older one, as
+ * others join at the opposite end. A row without an element does not hold those
+ * beyond it, but does not leave either if all that can be seen is near. With
+ * all of them far, the one next to where the others join stays.
+ */
+const outermostToStay = <T extends HTMLElement>(
+  { range, getItemElement }: Options<T>,
+  scroll: HTMLElement,
+  atEnd: boolean
+): number => {
+  const view = scroll.getBoundingClientRect();
+  const far = FAR_VIEWS * view.height;
+  const outermost = atEnd ? range.end - 1 : range.start;
+  // No row can be far: none has to be looked for, however many are mounted.
+  if (reachBeyond(scroll, view, atEnd) <= far) return outermost;
+  let nearestFar: number | undefined;
+  for (let index = outermost; index >= range.start && index < range.end; index += atEnd ? -1 : 1) {
+    const box = getItemElement(index)?.getBoundingClientRect();
+    if (box) {
+      const isFar = atEnd ? box.top >= view.bottom + far : box.bottom <= view.top - far;
+      if (!isFar) return nearestFar === undefined ? outermost : index;
+      nearestFar = index;
     }
-    const { clientHeight } = el;
-    const offsetTop = el.offsetTop - sOffsetTop;
-    const offsetBottom = offsetTop + clientHeight;
-    const isInView = fromBackward ? offsetBottom > dropEdgePx : offsetTop < dropEdgePx;
-    if (isInView) return true;
-    dropIndex = item;
-    return false;
-  });
-
-  return dropIndex;
+  }
+  return nearestFar ?? outermost;
 };
 
-type RestoreAnchorData = [number | undefined, HTMLElement | undefined];
-const getRestoreAnchor = (
-  range: ItemRange,
-  getItemElement: (index: number) => HTMLElement | undefined,
-  direction: Direction
-): RestoreAnchorData => {
-  let scrollAnchorEl: HTMLElement | undefined;
-  const scrollAnchorItem = (
-    direction === Direction.Backward ? generateItems(range) : generateItems(range).reverse()
-  ).find((i) => {
-    const el = getItemElement(i);
-    if (el) {
-      scrollAnchorEl = el;
-      return true;
+/** The mounted row next to where others join, and its place in the view. */
+const holdRow = <T extends HTMLElement>(
+  { range, count, getItemElement }: Options<T>,
+  scroll: HTMLElement,
+  back: boolean
+): Held | undefined => {
+  for (
+    let index = back ? range.start : range.end - 1;
+    index >= range.start && index < range.end;
+    index += back ? 1 : -1
+  ) {
+    const box = getItemElement(index)?.getBoundingClientRect();
+    if (box) return { index, top: box.top - scroll.getBoundingClientRect().top, range, count };
+  }
+  return undefined;
+};
+
+/**
+ * Of a long list only some rows are mounted. This tells when a page of rows is
+ * to join them, and which leave at the other end: once an anchor, the element
+ * that stands for the rows still to come at an end, comes into view.
+ *
+ * Each arrival of an anchor asks once, whatever becomes of it. It is looked at
+ * again when `range` is another object or the caller hands over other
+ * functions, so that a view with too little in it is filled page by page, and
+ * by `check`.
+ */
+export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) => {
+  const { count, range, restoresScroll = true } = options;
+  const { onRangeChange, onEnd, getScrollElement, getItemElement, isLate, isUnsure } = options;
+
+  const latest = useRef(options);
+  const olderRef = useRef<Anchor>({ back: true, element: null, asked: false });
+  const newerRef = useRef<Anchor>({ back: false, element: null, asked: false });
+  const observerRef = useRef<IntersectionObserver>(undefined);
+  const lookedAtRef = useRef(range);
+  const heldRef = useRef<Held>(undefined);
+
+  // Before the frame is drawn, and before the caller puts right what is left.
+  useLayoutEffect(() => {
+    latest.current = options;
+    const held = heldRef.current;
+    if (!held || held.range === range) return;
+    heldRef.current = undefined;
+    // With other rows loaded the same index is another row.
+    if (!restoresScroll || held.count !== count) return;
+    if (held.range.start === range.start && held.range.end === range.end) return;
+    const scroll = getScrollElement();
+    const row = getItemElement(held.index);
+    if (!scroll || !row) return;
+    const by = row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - held.top;
+    if (by !== 0) scroll.scrollTo({ top: scroll.scrollTop + by, behavior: 'instant' });
+  });
+
+  const ask = useCallback((anchor: Anchor) => {
+    const now = latest.current;
+    const { back } = anchor;
+    const { start, end } = now.range;
+    // eslint-disable-next-line no-param-reassign
+    anchor.asked = true;
+    if (back ? start <= 0 : end >= now.count) {
+      now.onEnd?.(back);
+      return;
     }
-    return false;
-  });
-  return [scrollAnchorItem, scrollAnchorEl];
-};
+    const scroll = now.getScrollElement();
+    if (!scroll) return;
+    const stays = outermostToStay(now, scroll, back);
+    if (now.restoresScroll ?? true) heldRef.current = holdRow(now, scroll, back);
+    now.onRangeChange(
+      back
+        ? { start: Math.max(0, start - now.limit), end: stays + 1 }
+        : { start: stays, end: Math.min(now.count, end + now.limit) }
+    );
+  }, []);
 
-const getRestoreScrollData = (scrollTop: number, restoreAnchorData: RestoreAnchorData) => {
-  const [anchorItem, anchorElement] = restoreAnchorData;
-  if (!anchorItem || !anchorElement) {
-    return undefined;
-  }
-  return {
-    scrollTop,
-    anchorItem,
-    anchorOffsetTop: anchorElement.offsetTop,
-  };
-};
-
-const useObserveAnchorHandle = (
-  intersectionObserver: ReturnType<typeof useIntersectionObserver>,
-  anchorType: Direction
-): HandleObserveAnchor =>
-  // `intersectionObserver` is a stable handle, so this callback ref is created
-  // once per anchor type and the anchor stays registered across observer
-  // re-creation (the handle re-attaches its targets itself).
-  useMemo<HandleObserveAnchor>(() => {
-    let anchor: HTMLElement | null = null;
-    return (element) => {
-      if (element === anchor) return;
-      if (anchor) intersectionObserver.unobserve(anchor);
-      anchor = element;
-      if (!element) return;
-      element.setAttribute(PAGINATOR_ANCHOR_ATTR, anchorType);
-      intersectionObserver.observe(element);
-    };
-  }, [intersectionObserver, anchorType]);
-
-export const useVirtualPaginator = <TScrollElement extends HTMLElement>(
-  options: VirtualPaginatorOptions<TScrollElement>
-): VirtualPaginator => {
-  const { count, limit, range, onRangeChange, getScrollElement, getItemElement, onEnd } = options;
-  const { restoresScroll = true, isLate, isUnsure } = options;
-
-  const initialRenderRef = useRef(true);
-
-  const restoreScrollRef = useRef<{
-    scrollTop: number;
-    anchorOffsetTop: number;
-    anchorItem: number;
-  }>(undefined);
-
-  const scrollToItemRef = useRef<{
-    index: number;
-    opts?: ScrollToOptions;
-  }>(undefined);
-
-  const propRef = useRef({
-    range,
-    limit,
-    count,
-  });
-  if (propRef.current.count !== count) {
-    // Clear restoreScrollRef on count change
-    // As restoreScrollRef.current.anchorItem might changes
-    restoreScrollRef.current = undefined;
-  }
-  propRef.current = {
-    range,
-    count,
-    limit,
-  };
-
-  const getItems = useMemo(() => {
-    const items = generateItems(range);
-    return () => items;
-  }, [range]);
-
-  const scrollToElement = useCallback<ScrollToElement>(
-    (element, opts) => {
-      const scrollElement = getScrollElement();
-      if (!scrollElement) return false;
-
-      if (opts?.stopInView && isInScrollView(scrollElement, element)) {
-        return false;
-      }
-      let scrollTo = element.offsetTop;
-      if (opts?.align === 'center' && canFitInScrollView(scrollElement, element)) {
-        const scrollInfo = getScrollInfo(scrollElement);
-        scrollTo =
-          element.offsetTop -
-          Math.round(scrollInfo.viewHeight / 2) +
-          Math.round(element.clientHeight / 2);
-      } else if (opts?.align === 'end' && canFitInScrollView(scrollElement, element)) {
-        const scrollInfo = getScrollInfo(scrollElement);
-        scrollTo = element.offsetTop - Math.round(scrollInfo.viewHeight) + element.clientHeight;
-      }
-
-      scrollElement.scrollTo({
-        top: scrollTo - (opts?.offset ?? 0),
-        behavior: opts?.behavior,
-      });
-      return true;
-    },
-    [getScrollElement]
-  );
-
-  const scrollToItem = useCallback<ScrollToItem>(
-    (index, opts) => {
-      const { range: currentRange, limit: currentLimit, count: currentCount } = propRef.current;
-
-      if (index < 0 || index >= currentCount) return false;
-      // index is not in range change range
-      // and trigger scrollToItem in layoutEffect hook
-      if (index < currentRange.start || index >= currentRange.end) {
-        onRangeChange({
-          start: Math.max(index - currentLimit, 0),
-          end: Math.min(index + currentLimit, currentCount),
-        });
-        scrollToItemRef.current = {
-          index,
-          opts,
-        };
-        return true;
-      }
-
-      // find target or it's previous rendered element to scroll to
-      const targetItems = generateItems({ start: currentRange.start, end: index + 1 });
-      const targetItem = targetItems.reverse().find((i) => getItemElement(i) !== undefined);
-      const itemElement = targetItem && getItemElement(targetItem);
-
-      if (!itemElement) {
-        const scrollElement = getScrollElement();
-        scrollElement?.scrollTo({
-          top: opts?.offset ?? 0,
-          behavior: opts?.behavior,
-        });
-        return true;
-      }
-      return scrollToElement(itemElement, opts);
-    },
-    [getScrollElement, scrollToElement, getItemElement, onRangeChange]
-  );
-
-  const paginate = useCallback(
-    (direction: Direction) => {
-      const scrollEl = getScrollElement();
-      const { range: currentRange, limit: currentLimit, count: currentCount } = propRef.current;
-      let { start, end } = currentRange;
-
-      if (direction === Direction.Backward) {
-        restoreScrollRef.current = undefined;
-        if (start === 0) {
-          onEnd?.(true);
-          return;
-        }
-        if (scrollEl && restoresScroll) {
-          restoreScrollRef.current = getRestoreScrollData(
-            scrollEl.scrollTop,
-            getRestoreAnchor({ start, end }, getItemElement, Direction.Backward)
-          );
-        }
-        if (scrollEl) {
-          end = getDropIndex(scrollEl, currentRange, Direction.Forward, getItemElement, 2) ?? end;
-        }
-        start = Math.max(start - currentLimit, 0);
-      }
-
-      if (direction === Direction.Forward) {
-        restoreScrollRef.current = undefined;
-        if (end === currentCount) {
-          onEnd?.(false);
-          return;
-        }
-        if (scrollEl && restoresScroll) {
-          restoreScrollRef.current = getRestoreScrollData(
-            scrollEl.scrollTop,
-            getRestoreAnchor({ start, end }, getItemElement, Direction.Forward)
-          );
-        }
-        end = Math.min(end + currentLimit, currentCount);
-        if (scrollEl) {
-          start =
-            getDropIndex(scrollEl, currentRange, Direction.Backward, getItemElement, 2) ?? start;
-        }
-      }
-
-      onRangeChange({
-        start,
-        end,
-      });
-    },
-    [getScrollElement, getItemElement, onEnd, onRangeChange, restoresScroll]
-  );
-
-  // Whether pagination anchors are in the view, by where they are now.
+  /** Looks where the anchors are now. With both in view the older one goes first. */
   const check = useCallback(() => {
-    const scrollElement = getScrollElement();
-    if (!scrollElement || isLate?.()) return;
-    const backAnchor = scrollElement.querySelector(
-      `[${PAGINATOR_ANCHOR_ATTR}="${Direction.Backward}"]`
-    ) as HTMLElement | null;
-    const frontAnchor = scrollElement.querySelector(
-      `[${PAGINATOR_ANCHOR_ATTR}="${Direction.Forward}"]`
-    ) as HTMLElement | null;
+    const scroll = latest.current.getScrollElement();
+    if (!scroll || latest.current.isLate?.()) return;
+    const anchor = [olderRef.current, newerRef.current].find(
+      ({ element }) => element && isInView(scroll, element)
+    );
+    if (anchor) ask(anchor);
+  }, [ask]);
 
-    if (backAnchor && isIntersectingScrollView(scrollElement, backAnchor)) {
-      paginate(Direction.Backward);
-      return;
-    }
-    if (frontAnchor && isIntersectingScrollView(scrollElement, frontAnchor)) {
-      paginate(Direction.Forward);
-    }
-  }, [getScrollElement, paginate, isLate]);
-
-  const handlePaginatorElIntersection: OnIntersectionCallback = useCallback(
-    (entries) => {
-      if (isUnsure?.()) {
-        check();
-        return;
-      }
-      const anchorB = entries.find(
-        (entry) => entry.target.getAttribute(PAGINATOR_ANCHOR_ATTR) === Direction.Backward
-      );
-      if (anchorB?.isIntersecting) {
-        paginate(Direction.Backward);
-      }
-      const anchorF = entries.find(
-        (entry) => entry.target.getAttribute(PAGINATOR_ANCHOR_ATTR) === Direction.Forward
-      );
-      if (anchorF?.isIntersecting) {
-        paginate(Direction.Forward);
-      }
-    },
-    [paginate, check, isUnsure]
-  );
-
-  const intersectionObserver = useIntersectionObserver(
-    handlePaginatorElIntersection,
-    useCallback(
-      () => ({
-        root: getScrollElement(),
-      }),
-      [getScrollElement]
-    )
-  );
-
-  const observeBackAnchor = useObserveAnchorHandle(intersectionObserver, Direction.Backward);
-  const observeFrontAnchor = useObserveAnchorHandle(intersectionObserver, Direction.Forward);
-
-  // Restore scroll when local pagination.
-  // restoreScrollRef.current only gets set
-  // when paginate() changes range itself
-  useLayoutEffect(() => {
-    const scrollEl = getScrollElement();
-    if (!restoreScrollRef.current || !scrollEl) return;
-    const {
-      anchorOffsetTop: oldOffsetTop,
-      anchorItem,
-      scrollTop: oldScrollTop,
-    } = restoreScrollRef.current;
-    const anchorEl = getItemElement(anchorItem);
-
-    if (!anchorEl) return;
-    const { offsetTop } = anchorEl;
-    const offsetAddition = offsetTop - oldOffsetTop;
-    const restoreTop = oldScrollTop + offsetAddition;
-
-    scrollEl.scrollTo({
-      top: restoreTop,
-      behavior: 'instant',
-    });
-    restoreScrollRef.current = undefined;
-  }, [range, getScrollElement, getItemElement]);
-
-  // When scrollToItem index was not in range.
-  // Scroll to item after range changes.
-  useLayoutEffect(() => {
-    if (scrollToItemRef.current === undefined) return;
-    const { index, opts } = scrollToItemRef.current;
-    scrollToItem(index, {
-      ...opts,
-      behavior: 'instant',
-    });
-    scrollToItemRef.current = undefined;
-  }, [range, scrollToItem]);
-
-  // Continue pagination to fill view height with scroll items
-  // check if pagination anchor are in visible view height
-  // and trigger pagination
   useEffect(() => {
-    if (initialRenderRef.current) {
-      // Do not trigger pagination on initial render
-      // anchor intersection observable will trigger pagination on mount
-      initialRenderRef.current = false;
-      return;
+    const anchors = [olderRef.current, newerRef.current];
+    const observer = new IntersectionObserver(
+      (entries) => {
+        // What it saw before it was stopped can still be told.
+        if (observerRef.current !== observer) return;
+        const late = latest.current.isLate?.();
+        const scroll = latest.current.getScrollElement();
+        const looks = scroll && latest.current.isUnsure?.();
+        entries.forEach(({ target, isIntersecting }) => {
+          const anchor = anchors.find(({ element }) => element === target);
+          if (!anchor?.element) return;
+          const inView = looks ? isInView(scroll, anchor.element) : isIntersecting;
+          if (!inView) anchor.asked = false;
+          else if (!late && !anchor.asked) ask(anchor);
+        });
+      },
+      { root: getScrollElement() }
+    );
+    observerRef.current = observer;
+    anchors.forEach((anchor) => {
+      // eslint-disable-next-line no-param-reassign
+      anchor.asked = false;
+      if (anchor.element) observer.observe(anchor.element);
+    });
+    // As the list opens, what the browser tells first is soon enough: the
+    // caller has yet to scroll it to its place.
+    if (lookedAtRef.current !== range) {
+      lookedAtRef.current = range;
+      check();
     }
-    check();
-  }, [range, check]);
-
-  return {
-    getItems,
-    scrollToItem,
-    scrollToElement,
-    observeBackAnchor,
-    observeFrontAnchor,
+    return () => {
+      observer.disconnect();
+      observerRef.current = undefined;
+    };
+  }, [
+    count,
+    range,
+    onRangeChange,
+    onEnd,
+    getScrollElement,
+    getItemElement,
+    restoresScroll,
+    isLate,
+    isUnsure,
+    ask,
     check,
-  };
+  ]);
+
+  const setElement = useCallback((anchor: Anchor, element: HTMLElement | null) => {
+    if (anchor.element) observerRef.current?.unobserve(anchor.element);
+    /* eslint-disable no-param-reassign */
+    anchor.element = element;
+    if (!element) return;
+    if (element !== anchor.last) anchor.asked = false;
+    anchor.last = element;
+    /* eslint-enable no-param-reassign */
+    observerRef.current?.observe(element);
+  }, []);
+  const observeBackAnchor = useCallback(
+    (element: HTMLElement | null) => setElement(olderRef.current, element),
+    [setElement]
+  );
+  const observeFrontAnchor = useCallback(
+    (element: HTMLElement | null) => setElement(newerRef.current, element),
+    [setElement]
+  );
+
+  return { observeBackAnchor, observeFrontAnchor, check };
 };
