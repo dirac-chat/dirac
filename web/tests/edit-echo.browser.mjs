@@ -8,7 +8,10 @@
 // again, with the page reloaded while the homeserver has the message but
 // the app does not know it yet (sending it again gives back the message as
 // first sent: the edit must still follow it), and in an encrypted room,
-// where the other side is Dirac too. It needs what the `app` suite needs.
+// where the other side is Dirac too. Last, the page is reloaded once a sync
+// brought the message and while every answer to its send is held: it shows
+// once, as it did before, also with an edit. It needs what the `app` suite
+// needs.
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
@@ -55,8 +58,8 @@ const secret = await createRoom('Secrets', true);
 // The next message the proxy sees is held: its request before the
 // homeserver has it ('request'), the same then refused once with an error
 // that leaves open whether it arrived ('fail'), or the homeserver's answer
-// once it has it ('answer').
-/** @type {{ kind: 'request' | 'fail' | 'answer', gate: ReturnType<typeof holdRequests>, taken: () => void } | undefined} */
+// once it has it ('answer'), also each time it is sent again ('answers').
+/** @type {{ kind: 'request' | 'fail' | 'answer' | 'answers', gate: ReturnType<typeof holdRequests>, taken: () => void } | undefined} */
 let armed;
 /** When a held answer went on, and the page was reloaded and loaded. */
 /** @type {Record<string, number>} */
@@ -71,8 +74,8 @@ const proxy = await matrixProxy(
     const hold = armed;
     armed = undefined;
     hold.taken();
-    if (hold.kind === 'answer') {
-      heldAnswers.set(url.pathname, hold.gate.pending);
+    if (hold.kind === 'answer' || hold.kind === 'answers') {
+      heldAnswers.set(url.pathname, { until: hold.gate.pending, again: hold.kind === 'answers' });
       return undefined;
     }
     await hold.gate.pending;
@@ -83,8 +86,8 @@ const proxy = await matrixProxy(
   async (method, url) => {
     const held = heldAnswers.get(url.pathname);
     if (!held || !isMessageSend(method, url)) return;
-    heldAnswers.delete(url.pathname);
-    await held;
+    if (!held.again) heldAnswers.delete(url.pathname);
+    await held.until;
     times.answered = Date.now();
   }
 );
@@ -318,6 +321,61 @@ try {
   );
   await checkNoFlash(page, 'draft D ready', 'final D ready', id);
   console.log('edit-echo: an edit of an encrypted message on its way reaches the other side');
+
+  // A sync brought the message, its send is not answered, and the page is
+  // reloaded: the timeline has it from the homeserver and from the queue.
+  const reloadUnanswered = async (room, name, text) => {
+    await page.waitForTimeout(2_000);
+    await page.reload();
+    await open(page, room, name);
+    await page
+      .getByTestId('timeline')
+      .locator('[data-item-id]')
+      .filter({ hasText: text })
+      .first()
+      .waitFor(PATIENCE);
+    // The queue's one comes after the homeserver's, if it comes.
+    await page.waitForTimeout(3_000);
+  };
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [room, name, text] of [
+    [secret, 'Secrets', 'once E ready'],
+    [plain, 'Plans', 'once F ready'],
+  ]) {
+    /* eslint-disable no-await-in-loop */
+    await open(page, room, name);
+    const { gate, taken } = arm('answers');
+    await page.locator('[data-editable-name="RoomInput"]').click();
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+    await taken;
+    await reloadUnanswered(room, name, text);
+    gate.release();
+    await page.waitForTimeout(2_000);
+    await checkNoFlash(page, 'no other text', text);
+    const row = page.getByTestId('timeline').getByText(text, { exact: true });
+    assert.equal(await row.count(), 1, `"${text}" once it was answered`);
+    /* eslint-enable no-await-in-loop */
+  }
+  console.log('edit-echo: a message shows once after a reload before its answer');
+
+  await open(page, secret, 'Secrets');
+  await sendAndEdit(
+    page,
+    secret,
+    'draft G ready',
+    'final G ready',
+    'answers',
+    () =>
+      peer
+        .getByTestId('timeline')
+        .locator('[data-item-id]')
+        .filter({ hasText: 'final G ready' })
+        .waitFor(PATIENCE),
+    () => reloadUnanswered(secret, 'Secrets', 'final G ready')
+  );
+  await checkNoFlash(page, 'draft G ready', 'final G ready');
+  console.log('edit-echo: so does one that was edited before the reload');
 
   assert.deepEqual(errors, []);
   console.log('edit-echo: passed');
