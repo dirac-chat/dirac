@@ -573,6 +573,9 @@ class Restart : ComponentActivity() {
     // Whether this process has an opening: a tapped notification or a share.
     private var opened = false
 
+    // The windows of Restart there are, in its own process.
+    private var windows = 0
+
     // Whether an activity that gave its intent to Restart stays until
     // Restart covers it. Android 10 and 11 take the picture they show for a
     // starting activity away with that activity: the screen was at times
@@ -681,12 +684,20 @@ class Restart : ComponentActivity() {
   private var cleared = false
   private var starts = 0
   private var waits = 0
+  // Counts the restarts this window is used for (\`onNewIntent\`).
+  private var round = 0
 
   override fun onCreate(state: Bundle?) {
+    windows += 1
     // The window's background and system bars in the theme the app shows
     // (scripts/prepare-android-appearance.mjs), as MainActivity's.
     Appearance.start(this)
     super.onCreate(state)
+    restartOnceDrawn()
+  }
+
+  private fun restartOnceDrawn() {
+    val mine = round
     val view = window.decorView
     view.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
       private var done = false
@@ -695,15 +706,30 @@ class Restart : ComponentActivity() {
         if (done) return
         done = true
         // After this frame is on screen, not while it is drawn.
-        view.post { restart() }
+        view.post { if (mine == round) restart() }
       }
     })
+    view.invalidate()
   }
 
-  // The old process was opened once more: the newest opening is the one.
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    if (opens(next(intent)) || !opens(next(this.intent))) setIntent(intent)
+    if (intent.getIntExtra(PID, 0) != this.intent.getIntExtra(PID, 0)) {
+      // Another process starts over, and this window was left behind by the
+      // restart of an earlier one (Home): it begins anew, with nothing of
+      // that one's.
+      setIntent(intent)
+      looper.removeCallbacks(again)
+      round += 1
+      gone = false
+      cleared = false
+      starts = 0
+      waits = 0
+      restartOnceDrawn()
+    } else if (opens(next(intent)) || !opens(next(this.intent))) {
+      // The old process was opened once more: the newest opening is the one.
+      setIntent(intent)
+    }
   }
 
   override fun onResume() {
@@ -754,6 +780,7 @@ class Restart : ComponentActivity() {
 
   // Off the main thread, which keeps this window answering while it waits.
   private fun restart() {
+    val mine = round
     val old = intent.getIntExtra(PID, 0)
     val ready = intent.getStringExtra(READY)?.let { File(it) }
     Thread {
@@ -788,7 +815,7 @@ class Restart : ComponentActivity() {
           SystemClock.sleep(10)
         }
       }
-      runOnUiThread { oldIsGone(ended) }
+      runOnUiThread { if (mine == round) oldIsGone(ended) }
     }.start()
   }
 
@@ -861,7 +888,9 @@ class Restart : ComponentActivity() {
 
   override fun onDestroy() {
     super.onDestroy()
-    Process.killProcess(Process.myPid())
+    windows -= 1
+    // Not under a further window, which another restart has opened meanwhile.
+    if (windows == 0) Process.killProcess(Process.myPid())
   }
 }
 `;

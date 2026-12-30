@@ -520,6 +520,8 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // What covers it while it waits does not end it, and there is only one.
   assert.doesNotMatch(restart, /noHistory/);
   assert.match(restart, /android:launchMode="singleTask"/);
+  // One left behind by Home begins anew for the next process that starts over.
+  assert.match(RESTART, /if \(intent\.getIntExtra\(PID, 0\) != this\.intent\.getIntExtra\(PID, 0\)\) \{[^}]*setIntent\(intent\)[^}]*gone = false\s*cleared = false\s*starts = 0\s*waits = 0\s*restartOnceDrawn\(\)\s*\}/);
   // In the app's theme: its window covers the restart in the app's colors.
   assert.doesNotMatch(restart, /android:theme=/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
