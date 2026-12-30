@@ -132,12 +132,13 @@ export function PinsColumn({
   };
   // One that was back and is gone again is unpinned after all. Not one that
   // goes right after the refusal: that is still the list of before it, which
-  // came later than the refusal did, and the message comes back.
+  // came later than the refusal did, and the message comes back at once. One
+  // that comes back later was pinned anew.
   const moved = [...refused].filter(([id, { back }]) => back !== pinnedEventIds.includes(id));
   if (moved.length > 0) {
     const now = new Map(refused);
     moved.forEach(([id, one]) => {
-      if (one.back && Date.now() - one.at > LATE_LIST_MS) now.delete(id);
+      if (Date.now() - one.at > LATE_LIST_MS) now.delete(id);
       else now.set(id, { ...one, back: !one.back });
     });
     setRefused(now);
