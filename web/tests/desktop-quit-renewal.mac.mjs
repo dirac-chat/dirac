@@ -103,13 +103,17 @@ const dock = (pid) => {
 };
 /** The ways to quit, each away from the driver's own wait. */
 const WAYS = {
-  menu: () => {
-    session
-      .execute('macos: keys', { keys: [{ key: 'q', modifierFlags: 16 }] })
-      .catch(() => undefined);
+  menu: async () => {
+    await session.click(
+      (
+        await session.find('//XCUIElementTypeMenuBarItem[@title="Dirac Dev"]', 'xpath')
+      )[0]
+    );
+    const [item] = await session.find('//XCUIElementTypeMenuItem[@title="Quit Dirac"]', 'xpath');
+    session.click(item).catch((error) => console.log(`the driver, after Quit: ${error.message}`));
   },
   dock,
-  // Its window has a space of its own there.
+  // The window stays there: hidden, it would leave its space behind, black.
   'full screen': dock,
 };
 
@@ -138,9 +142,10 @@ try {
     const release = await renewalUnderWay(gate);
     shot(`${way}, before`);
     assert.ok(windows(pid) > 0);
+    await quit(pid);
     const at = Date.now();
-    quit(pid);
-    await until(() => !windows(pid), `the window to go (${way})`, 8000);
+    const stays = way === 'full screen';
+    if (!stays) await until(() => !windows(pid), `the window to go (${way})`, 3000);
     const gone = Date.now() - at;
     await sleep(2000);
     shot(`${way}, quit`);
@@ -149,7 +154,7 @@ try {
         pids().includes(pid),
         `${way}: ended after ${Date.now() - at} ms, the renewal under way`
       );
-      assert.equal(windows(pid), 0, `${way}: the window came back`);
+      assert.equal(windows(pid) > 0, stays, `${way}: windows on the screen: ${windows(pid)}`);
       await sleep(250);
     }
     release();
@@ -164,11 +169,14 @@ try {
     await sleep(5000);
     assert.equal(gate.refused, 0, `${way}: a spent refresh token was sent`);
     console.log(
-      `ok: ${way}: the window is gone after ${gone} ms, ended after ${ended} ms, the login lives`
+      `ok: ${way}: the window ${
+        stays ? 'stays' : `is gone after ${gone} ms`
+      }, ended after ${ended} ms, the login lives`
     );
   }
 } catch (error) {
   console.error(error);
+  shot('failed');
   console.log(`the app: ${JSON.stringify(pids().map((pid) => [pid, windows(pid)]))}`);
   failed = error;
 } finally {

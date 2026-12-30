@@ -55,10 +55,17 @@ pub fn mark_ending(app: &AppHandle) {
 
 /// Takes the windows off the screen as the app quits: it may still wait for a
 /// session renewal to be stored (`dirac_host_tauri::end`), and its windows
-/// answer nothing meanwhile. On the main thread, which waits next: on Linux
-/// `hide` would leave it to a turn of the main loop that never comes.
+/// answer nothing meanwhile. On the main thread, which waits next: what is
+/// asked of the system here is sent at once, as no turn of the main loop
+/// comes to do it (on Linux not even `hide` itself is carried out before one).
 pub fn leave_the_screen(app: &AppHandle) {
     for window in app.webview_windows().values() {
+        // In full screen on macOS a hidden window leaves its space behind,
+        // black, until the app has ended.
+        #[cfg(target_os = "macos")]
+        if window.is_fullscreen().unwrap_or(false) {
+            continue;
+        }
         #[cfg(target_os = "linux")]
         let hidden = window
             .gtk_window()
@@ -72,6 +79,11 @@ pub fn leave_the_screen(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     if let Some(display) = gtk::gdk::Display::default() {
         display.flush();
+    }
+    // SAFETY: a class method without arguments, on the main thread.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let _: () = objc2::msg_send![objc2::class!(CATransaction), flush];
     }
 }
 
