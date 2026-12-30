@@ -4,10 +4,11 @@
 // share. Android gives such an opening to whichever process it still counts as
 // the app's, and the restart itself starts the app as well.
 //
-// What Android gives to the old process in the very moment that one ends is
-// lost to anybody (see chat.dirac.backend.Restart): an opening Android started
-// less than GONE_MS before it noted the end of the old process may be missing,
-// and is told; MISSED of them at most.
+// Two moments of a few milliseconds are lost to anybody (see
+// chat.dirac.backend.Restart), and one opening that came in one of them may be
+// missing, which is told: Android was carrying it out as it was asked to end
+// the old activity (within ENDING_MS), or started it in the old process between
+// the signal that ends that one and its note of the end.
 //
 // Same needs as android.restart-renewal.mjs, with a homeserver of any kind;
 // one account. It clears the app's data first. ANDROID_TEST_DELAYS takes other
@@ -29,7 +30,8 @@ if (!homeserver || !account) {
 const DELAYS = process.env.ANDROID_TEST_DELAYS?.split(',').map(Number) ?? [
   -400, -150, 0, 100, 200, 300, 400, 500, 600, 750, 900, 1200, 1600, 2200,
 ];
-const GONE_MS = 60;
+// 2 to 20 were measured, on a busy machine.
+const ENDING_MS = 25;
 const MISSED = 1;
 const serial = process.env.ANDROID_SERIAL;
 
@@ -95,7 +97,7 @@ for (const [what, { command, arrived, delays = DELAYS }] of Object.entries(openi
     assert.equal(await arrived(page, n), false, `${what}: there before it came`);
     const old = pid();
     // At times the log is busy.
-    shell('logcat -c || { sleep 1; logcat -c; }');
+    shell('logcat -b all -c || { sleep 1; logcat -b all -c; }');
     // The opening is ready to go on the device, so that nothing but the
     // moment itself decides when it comes.
     const opening = spawn(
@@ -132,29 +134,47 @@ for (const [what, { command, arrived, delays = DELAYS }] of Object.entries(openi
       () => true,
       () => false
     );
-    const log = shell('logcat -d -v time -s ActivityManager:I ActivityTaskManager:I').split('\n');
+    const log = shell(
+      'logcat -d -v time -s ActivityManager:I ActivityTaskManager:I Process:I'
+    ).split('\n');
     const own = pkg.replaceAll('.', '\\.');
     const starts = log.filter((line) => new RegExp(`Start proc \\d+:${own}/`).test(line)).length;
     const opened = at(log, /START u0 .*(OPEN_NOTIFICATION|action\.SEND)/);
     const died = at(log, new RegExp(`(Process ${own} \\(pid ${old}\\) has died|Killing ${old}:)`));
+    const signal = at(log, new RegExp(`Sending signal\\. PID: ${old} `));
     const after = opened !== undefined && died !== undefined ? opened - died : NaN;
     // A share that came before the restart began is the page's by then, which
     // carries what it has along itself when its own button is pressed.
     const began = at(log, /START u0 .*backend\.Restart/);
     const pages = what === 'a share' && !came && opened <= began;
-    const excused = !came && after <= 0 && after > -GONE_MS;
+    const events = shell("logcat -d -b events -v time | grep -E '(wm|am)_'").split('\n');
+    const ending = at(
+      events,
+      /(wm|am)_(finish|destroy)_activity.*MainActivity,.*finish-and-remove-task/
+    );
+    const excused =
+      !came && (Math.abs(opened - ending) <= ENDING_MS || (opened >= signal && opened <= died));
     if (excused) missed += 1;
     const verdict = (came && 'ok') || (pages && 'the page had it') || 'LOST';
     console.log(
       `${verdict}: ${what} asked for ${delay} ms after the Restart, ${after} ms after the old process, ` +
-        `${starts} new process${starts === 1 ? '' : 'es'}`
+        `which was sent its end ${died - signal} ms before, ${starts} new process${
+          starts === 1 ? '' : 'es'
+        }`
     );
+    if (!came) {
+      // How it went: what was started, and what Android did with the activities.
+      [...log, ...events]
+        .filter((line) => line.includes(pkg) || line.includes(`PID: ${old} `))
+        .sort((a, b) => a.slice(0, 18).localeCompare(b.slice(0, 18)))
+        .forEach((line) => console.log(line.slice(0, 300)));
+    }
     if (!came && !excused && !pages) failures.push(`${what}, ${delay} ms: lost`);
     if (starts !== 1) failures.push(`${what}, ${delay} ms: ${starts} new processes`);
     if (what === 'a share') await page.reload();
   }
 }
-if (missed > MISSED) failures.push(`${missed} came as the old process ended`);
+if (missed > MISSED) failures.push(`${missed} came as the old activity or process ended`);
 assert.deepEqual(failures, []);
-console.log(`every opening arrived, but for ${missed} as the old process ended`);
+console.log(`every opening arrived, but for ${missed} as the old activity or process ended`);
 process.exit(0);
