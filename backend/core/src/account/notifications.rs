@@ -960,6 +960,7 @@ async fn unshielded(
             &parsed.event_id,
             parsed.sender.as_str(),
             event,
+            info.is_some(),
         )
         .await
         {
@@ -1986,15 +1987,17 @@ impl Active {
                 continue;
             }
             let mut event = item["event"].clone();
+            let Ok(raw) = serde_json::value::to_raw_value(&event) else {
+                continue;
+            };
+            let raw = Raw::<AnySyncTimelineEvent>::from_json(raw);
+            let mut page = TimelineEvent::from_plaintext(raw.clone());
             if event["type"] == ENCRYPTED
-                && let Ok(raw) = serde_json::value::to_raw_value(&event)
+                && let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
+                && let Ok(json) = serde_json::from_str(read.raw().json().get())
             {
-                let raw = Raw::<AnySyncTimelineEvent>::from_json(raw);
-                if let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
-                    && let Ok(read) = serde_json::from_str(read.raw().json().get())
-                {
-                    event = read;
-                }
+                event = json;
+                page = read;
             }
             self.search_saw(room_id, &event).await;
             let kind = RoomKind {
@@ -2036,7 +2039,7 @@ impl Active {
                 let message = super::unread::edited(&event["content"])
                     .map(|target| target.to_string())
                     .unwrap_or_else(|| event_id.to_owned());
-                event = match self.as_it_reads(&room, event, ts).await {
+                event = match self.as_it_reads(&room, event, &page, ts).await {
                     Some(event) => event,
                     None => {
                         if let Ok(message) = OwnedEventId::try_from(message.as_str()) {
@@ -2102,6 +2105,7 @@ impl Active {
         &self,
         room: &Room,
         event: serde_json::Value,
+        page: &TimelineEvent,
         ts: u64,
     ) -> Option<serde_json::Value> {
         let target = super::unread::edited(&event["content"]);
@@ -2118,7 +2122,7 @@ impl Active {
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
             return Some(event);
         };
-        super::unread::listed_reads(&cache, id, target.is_some(), event, ts).await
+        super::unread::listed_reads(&cache, id, target.is_some(), page, ts).await
     }
 
     pub(super) async fn notifications_stream(

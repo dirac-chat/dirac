@@ -201,6 +201,15 @@ pub(super) fn came_encrypted(event: &TimelineEvent) -> bool {
     event.kind.is_utd() || event.kind.encryption_info().is_some()
 }
 
+/// Whether the edit bundled with an event came encrypted, as the SDK noted
+/// when it decrypted both.
+pub(super) fn bundled_edit_came_encrypted(event: &TimelineEvent) -> bool {
+    event
+        .kind
+        .unsigned_encryption_map()
+        .is_some_and(|bundled| bundled.contains_key(&UnsignedEventLocation::RelationsReplace))
+}
+
 /// Takes the new content from an edit that is not one of its message: the
 /// copy still tells which edit it is and whether that was deleted.
 fn without_new_content(edit: &mut Value) {
@@ -227,12 +236,8 @@ pub(super) fn edit_copy(encrypted: bool, edit: &TimelineEvent) -> Option<Value> 
 /// those of [`edit_copy`].
 pub(super) fn event_copy(event: &TimelineEvent) -> Option<Value> {
     let mut copy = raw_value(event.raw())?;
-    let edit_came_encrypted = event
-        .kind
-        .unsigned_encryption_map()
-        .is_some_and(|bundled| bundled.contains_key(&UnsignedEventLocation::RelationsReplace));
     if came_encrypted(event)
-        && !edit_came_encrypted
+        && !bundled_edit_came_encrypted(event)
         && let Some(edit) = copy.pointer_mut(BUNDLED_EDIT)
     {
         without_new_content(edit);
@@ -812,7 +817,7 @@ fn scan_lock(user_id: &UserId, room_id: &RoomId) -> ScanLock {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
 
@@ -820,7 +825,7 @@ mod tests {
 
     /// An event as the SDK gives one it decrypted, `with_edit`: and the edit
     /// bundled with it.
-    fn decrypted(event: &Value, with_edit: bool) -> TimelineEvent {
+    pub(in crate::account) fn decrypted(event: &Value, with_edit: bool) -> TimelineEvent {
         let info = json!({
             "sender": event["sender"], "sender_device": null, "forwarder": null,
             "algorithm_info": { "MegolmV1AesSha2": {
