@@ -66,7 +66,7 @@ const anew = (timeout) => until('a new process', () => born().at(-1), timeout);
 
 const inFront = () =>
   /ResumedActivity[:=] *ActivityRecord\{\S+ \S+ (\S+)/.exec(
-    shell('dumpsys activity activities'),
+    shell('dumpsys activity activities')
   )?.[1] ?? '';
 
 /** How much of the screen's middle is black, of a picture Android takes. */
@@ -96,12 +96,12 @@ const attach = async () => {
       .webViews()
       .filter((view) => view.pkg() === pkg && view.pid() === current)
       .at(-1)
-      ?.page(),
+      ?.page()
   );
   await page.waitForFunction(
     () => document.readyState === 'complete' && document.body.innerText.trim().length > 0,
     null,
-    { timeout: PATIENCE },
+    { timeout: PATIENCE }
   );
   return page;
 };
@@ -144,7 +144,7 @@ const standing = async (page, ms, wanted) => {
           })
           .catch(reject);
       }),
-    [userId, ms, wanted],
+    [userId, ms, wanted]
   );
 };
 const ready = async (page) => {
@@ -181,9 +181,9 @@ const { port } = new URL(gate.url);
 const throughRenewal = async (before, what, start) => {
   let page = before;
   const failures = [];
-  let release;
+  let release = () => {};
   gate.hold = new Promise((resolve) => {
-    release = resolve;
+    release = () => resolve(undefined);
   });
   const renewed = gate.renewed;
   shell('logcat -c');
@@ -220,7 +220,7 @@ const throughRenewal = async (before, what, start) => {
   console.log(
     `${what}, a renewal under way: held ${held} ms, a new process after ${back} ms, ` +
       `${covered} looks at the restart's window, the account is ${after}, ` +
-      `${gate.refused} refused renewals, ${gate.taken} requests with the new token`,
+      `${gate.refused} refused renewals, ${gate.taken} requests with the new token`
   );
   if (!covered) failures.push("the restart's window was never in front");
   if (!/^ready(, (verify|recover))*$/.test(after)) failures.push(`the account is ${after}`);
@@ -240,6 +240,7 @@ const throughRenewal = async (before, what, start) => {
 
 // The page's Restart, and an activity made in a process that had one, as a
 // notification or a share makes it, which starts over the same way.
+/** @type {[string, (page: any, carry?: any) => any][]} */
 const ways = [
   ['the Restart button', press],
   [
