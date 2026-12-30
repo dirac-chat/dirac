@@ -60,6 +60,17 @@ type PinsColumnProps = BesideListProps & {
   canPin: boolean;
 };
 
+/** How long after a refusal the list may still come without the message. */
+const LATE_LIST_MS = 5_000;
+
+/** A message the homeserver did not unpin. */
+interface Refused {
+  told: string;
+  /** When it was refused. */
+  at: number;
+  back: boolean;
+}
+
 /** The pinned messages of a room, the one pinned last first. */
 export function PinsColumn({
   room,
@@ -105,9 +116,7 @@ export function PinsColumn({
   }, [away]);
   // One unpinned is gone at once. Those the homeserver refused, with what is
   // told of it, and whether they are back in the list already.
-  const [refused, setRefused] = useState<ReadonlyMap<string, { told: string; back: boolean }>>(
-    new Map()
-  );
+  const [refused, setRefused] = useState<ReadonlyMap<string, Refused>>(new Map());
   const unpin = (eventIds: readonly string[]) => {
     setRefused((now) => new Map([...now].filter(([id]) => !eventIds.includes(id))));
     eventIds.forEach((eventId) =>
@@ -115,35 +124,41 @@ export function PinsColumn({
         if (wasCancelled(error)) return;
         // Told once: here, or in the room where the list is out of sight.
         const told = failureText('The message was not unpinned', error);
-        if (seen.current) setRefused((now) => new Map([...now, [eventId, { told, back: false }]]));
-        else pushNotice(told, 'error');
+        if (seen.current) {
+          setRefused((now) => new Map([...now, [eventId, { told, at: Date.now(), back: false }]]));
+        } else pushNotice(told, 'error');
       })
     );
   };
-  // One that was back and is gone again is unpinned after all.
+  // One that was back and is gone again is unpinned after all. Not one that
+  // goes right after the refusal: that is still the list of before it, which
+  // came later than the refusal did, and the message comes back at once. One
+  // that comes back later was pinned anew.
   const moved = [...refused].filter(([id, { back }]) => back !== pinnedEventIds.includes(id));
   if (moved.length > 0) {
     const now = new Map(refused);
-    moved.forEach(([id, { told, back }]) =>
-      back ? now.delete(id) : now.set(id, { told, back: true })
-    );
+    moved.forEach(([id, one]) => {
+      if (Date.now() - one.at > LATE_LIST_MS) now.delete(id);
+      else now.set(id, { ...one, back: !one.back });
+    });
     setRefused(now);
   }
+  const told = [...refused].filter(([, { back }]) => back);
 
   const rows = [...pinnedEventIds].reverse();
   // The next one takes the place of one that is unpinned.
   const onlyMeant = useMeantPress(rows);
   return (
     <BesideFrame {...frame} title="Pinned Messages" scrollRef={scrollRef}>
-      <div className={refused.size > 0 ? `${css.Note} ${css.NoteAbove}` : undefined}>
+      <div className={told.length > 0 ? `${css.Note} ${css.NoteAbove}` : undefined}>
         <Announced>
-          {refused.size > 0 && (
+          {told.length > 0 && (
             <Text as="span" size="T300" className={css.NoteWords}>
-              {[...refused.values()][refused.size - 1].told}
+              {told[told.length - 1][1].told}
             </Text>
           )}
         </Announced>
-        {refused.size > 0 && <Act onClick={() => unpin([...refused.keys()])}>Retry</Act>}
+        {told.length > 0 && <Act onClick={() => unpin(told.map(([id]) => id))}>Retry</Act>}
       </div>
       <div className={css.Rows} onClickCapture={onlyMeant}>
         {rows.map((eventId) => (
