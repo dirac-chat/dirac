@@ -24,7 +24,7 @@ final class TestSignals {
     nonisolated static let size = (width: 640, height: 360)
 
     private let voice = Tone()
-    private var painter: Timer?
+    private var painter: Painter?
     private var silence: AVAudioPlayer?
     private let notes = Notes()
     /// LiveKit holds them weakly.
@@ -118,14 +118,31 @@ final class TestSignals {
 
     func picture() async -> LocalVideoTrack {
         let track = await LocalVideoTrack.createBufferTrack(name: "pattern", source: .camera)
-        var at = 0
-        painter?.invalidate()
-        painter = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { _ in
-            guard let capturer = track.capturer as? BufferCapturer, let frame = Self.frame(at) else { return }
+        painter = Painter(track)
+        return track
+    }
+
+    /// Its pictures come on a thread of their own, as a camera's do: they go on
+    /// while the app's main one is busy.
+    private final class Painter: @unchecked Sendable {
+        private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "chat.dirac.test.camera"))
+        private let track: LocalVideoTrack
+        private var at = 0
+
+        init(_ track: LocalVideoTrack) {
+            self.track = track
+            timer.schedule(deadline: .now() + 1.0 / 15, repeating: 1.0 / 15)
+            timer.setEventHandler { [weak self] in self?.paint() }
+            timer.resume()
+        }
+
+        deinit { timer.cancel() }
+
+        private func paint() {
+            guard let capturer = track.capturer as? BufferCapturer, let frame = TestSignals.frame(at) else { return }
             at += 1
             capturer.capture(frame)
         }
-        return track
     }
 
     /// A white bar over blue.

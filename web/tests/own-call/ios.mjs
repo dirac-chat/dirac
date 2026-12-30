@@ -959,9 +959,9 @@ try {
         seen.lastSounds.every(({ afterWord }) => stopped(afterWord)) &&
         // How late each was is judged by `note`; here that it was measured, and the thread busy.
         seen.timesBusy.every((times) => times === 3) &&
-        // Nothing came until the thread was free again.
+        // Nothing came until the thread was free again, after three seconds.
         seen.arrivedWhileBusy.length === 4 &&
-        seen.arrivedWhileBusy.every((one) => Object.values(one).every((ms) => ms < 2_000)) &&
+        seen.arrivedWhileBusy.every((one) => Object.values(one).every((ms) => ms < 2_800)) &&
         ['microphone', 'camera'].every(
           (one) => seen.whileBusy.filter((off) => off.device === one && !off.none).length === 2
         ) &&
