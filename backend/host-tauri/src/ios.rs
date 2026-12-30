@@ -204,7 +204,7 @@ fn left(process: &Arc<Process>) {
 /// gives the app time: one the homeserver carried out whose answer was never
 /// stored, as iOS ended the suspended app, would leave the session with tokens
 /// the homeserver no longer takes.
-async fn renewals_ended(process: &Process) {
+pub(crate) async fn renewals_ended(process: &Process) {
     if let Some(backend) = process.started() {
         backend.renewals_ended().await;
     }
@@ -293,6 +293,52 @@ fn give_time_back(turn: Option<u64>) {
     };
     let Some(time) = time else { return };
     on_main(move |main| UIApplication::sharedApplication(main).endBackgroundTask(time));
+}
+
+/// Time asked of iOS for one thing the app does off the screen, beside what
+/// `AWAY` holds: given back when it is dropped, or when iOS wants it back.
+pub(crate) struct Time(Arc<Mutex<Option<usize>>>);
+
+impl Time {
+    /// On the main thread; elsewhere, or if iOS gives none, there is none.
+    pub(crate) fn ask(name: &str) -> Self {
+        let held = Arc::new(Mutex::new(None));
+        let Some(main) = MainThreadMarker::new() else {
+            return Self(held);
+        };
+        let up = RcBlock::new({
+            let held = held.clone();
+            move || {
+                tracing::warn!("iOS gives the app no more time");
+                Self::give_back(&held);
+            }
+        });
+        let time = UIApplication::sharedApplication(main)
+            .beginBackgroundTaskWithName_expirationHandler(
+                Some(&NSString::from_str(name)),
+                Some(&up),
+            );
+        // SAFETY: a constant UIKit defines.
+        if time == unsafe { UIBackgroundTaskInvalid } {
+            tracing::warn!("iOS gives the app no time");
+        } else {
+            *held.lock().unwrap() = Some(time);
+        }
+        Self(held)
+    }
+
+    fn give_back(held: &Mutex<Option<usize>>) {
+        let Some(time) = held.lock().unwrap().take() else {
+            return;
+        };
+        on_main(move |main| UIApplication::sharedApplication(main).endBackgroundTask(time));
+    }
+}
+
+impl Drop for Time {
+    fn drop(&mut self) {
+        Self::give_back(&self.0);
+    }
 }
 
 /// Runs `act` on the main thread: now if this is it.
