@@ -622,10 +622,16 @@ await mainViewSuite((check) => {
         const timeline = document.querySelector('[data-testid="timeline"]');
         const drawn = () => timeline.querySelectorAll('[data-item-id] > [data-copy="skip"]').length;
         const frame = () => new Promise(requestAnimationFrame);
-        timeline.scrollBy(0, -40);
-        const before = drawn();
         let pause = 0;
         let then = performance.now();
+        // The page hears of the first step a frame later: until then the row
+        // that came under the mouse with it may still get a bar.
+        timeline.scrollBy(0, -40);
+        await frame();
+        await frame();
+        pause = performance.now() - then;
+        then = performance.now();
+        const before = drawn();
         const from = timeline.scrollTop;
         for (let step = 0; step < 24; step += 1) {
           timeline.scrollBy(0, -40);
