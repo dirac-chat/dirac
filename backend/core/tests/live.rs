@@ -14117,6 +14117,32 @@ async fn an_edited_message_keeps_what_it_said_before() {
     })
     .await;
 
+    // Nor is one of its own type without a proper new content, the newest
+    // of all.
+    ui.request::<p::RawRequest>(
+        Some(&kim),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-no-content"),
+            Some(json!({
+                "msgtype": "m.text",
+                "body": "* no content",
+                "m.new_content": null,
+                "m.relates_to": { "rel_type": "m.replace", "event_id": message_id },
+            })),
+        ),
+    )
+    .await;
+    ui.request::<p::TimelineSend>(Some(&kim), send("one last thing"))
+        .await;
+    ui.wait(timeline, "the message after the edit without content", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "one last thing" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+
     // A timeline focused on the message, which loads none of its edits but
     // the latest one bundled with it, finds the earlier ones in the room's
     // event cache.
@@ -14307,6 +14333,120 @@ async fn an_edited_message_keeps_what_it_said_before() {
         let member = r.keyed.get(&kim)?;
         (member["displayName"] == "@someone:example.org" && member["nameAmbiguous"] == true)
             .then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In an encrypted room too an edited message says what it said before, in the
+/// room and in a timeline focused on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_encrypted_message_keeps_what_it_said_before() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("sealed-drafts");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Sealed Drafts",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&me),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            content: json!({ "msgtype": "m.text", "body": "first draft" }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    let (item_id, message_id) = ui
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "first draft" && item["eventId"].is_string())
+                .map(|(item, _)| {
+                    let field = |name: &str| item[name].as_str().unwrap().to_owned();
+                    (field("id"), field("eventId"))
+                })
+        })
+        .await;
+    let before = |r: &support::Replica, text: &str, earlier: &[&str]| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| {
+                *body == text
+                    && item["edited"] == true
+                    && item["previousContents"].as_array().is_some_and(|contents| {
+                        contents.iter().map(|content| &content["body"]).eq(earlier)
+                    })
+            })
+            .then_some(())
+    };
+    for (text, earlier) in [
+        ("second draft", &["first draft"][..]),
+        ("last draft", &["first draft", "second draft"][..]),
+    ] {
+        ui.request::<p::TimelineEdit>(
+            Some(&me),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: item_id.clone(),
+                content: json!({ "msgtype": "m.text", "body": text }),
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+        ui.wait(timeline, "the edit with what came before", |r| {
+            before(r, text, earlier)
+        })
+        .await;
+    }
+    let focused = ui
+        .subscribe::<p::Timeline>(
+            Some(&me),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Event {
+                    event_id: message_id,
+                },
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(focused, "the versions in the focused timeline", |r| {
+        before(r, "last draft", &["first draft", "second draft"])
     })
     .await;
 
