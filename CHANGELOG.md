@@ -4,6 +4,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- When you quit the desktop app, the window now closes right away, even if Dirac is still waiting for your server. On a Mac in full screen, the window stays open until Dirac finishes quitting.
+- When you follow a link to an older message in a thread, Dirac no longer shows the newest replies first or marks them as read. You can choose Jump to Latest while the message loads.
+- If you select a quoted message in an open thread, the replies you’re reading stay in view while the original loads. New replies that arrive in the meantime stay unread.
+- During a call, pinned messages and mentions no longer hide the chat when you open a thread or follow a message link in the same room.
+- Dirac no longer signs you out when it runs in the background on Android or when you quit just before an update on Windows. This was rare and mostly affected older sign-ins.
+
 ## [v2.0.0-alpha.37] - 2026-12-29
 
 ### Fixes
