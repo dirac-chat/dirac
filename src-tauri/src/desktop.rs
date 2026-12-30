@@ -53,6 +53,28 @@ pub fn mark_ending(app: &AppHandle) {
     }
 }
 
+/// Takes the windows off the screen as the app quits: it may still wait for a
+/// session renewal to be stored (`dirac_host_tauri::end`), and its windows
+/// answer nothing meanwhile. On the main thread, which waits next: on Linux
+/// `hide` would leave it to a turn of the main loop that never comes.
+pub fn leave_the_screen(app: &AppHandle) {
+    for window in app.webview_windows().values() {
+        #[cfg(target_os = "linux")]
+        let hidden = window
+            .gtk_window()
+            .map(|window| gtk::prelude::WidgetExt::hide(&window));
+        #[cfg(not(target_os = "linux"))]
+        let hidden = window.hide();
+        if let Err(err) = hidden {
+            eprintln!("failed to hide a window as the app quits: {err}");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.flush();
+    }
+}
+
 /// Dirac was started again while this copy runs. Shows the window, and says
 /// whether that start is served: not by a copy that is ending, whose window
 /// goes or is gone. Not on the main thread on Linux and macOS.

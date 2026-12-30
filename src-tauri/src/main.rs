@@ -293,12 +293,17 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             api.prevent_exit();
         } else {
             desktop::mark_ending(app);
+            desktop::leave_the_screen(app);
         }
         return;
     }
     #[cfg(desktop)]
-    if let tauri::RunEvent::ExitRequested { .. } = &event {
+    if let tauri::RunEvent::ExitRequested { code, .. } = &event {
         desktop::mark_ending(app);
+        // A restart keeps its window until the app ends: it comes back.
+        if *code != Some(tauri::RESTART_EXIT_CODE) {
+            desktop::leave_the_screen(app);
+        }
     }
     // The plugins, and the backend with them, have heard of the end before.
     #[cfg(target_os = "macos")]
