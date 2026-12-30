@@ -225,23 +225,95 @@ const everyRow = async (view) => {
 const LOOKS = new URL('./fixtures/timeline-looks.json', import.meta.url);
 const writes = process.env.TIMELINE_LOOKS === 'write';
 const noted = writes ? {} : JSON.parse(readFileSync(LOOKS, 'utf8'));
+/** By how many pixels a place may be off. The other browsers draw letters a little higher or lower. */
+const NEAR = /^(webkit|firefox)$/.test(process.env.MAIN_VIEW_TEST_BROWSER ?? '') ? 2 : 1;
+/** The same for what is as wide as its letters, where these are drawn otherwise than noted. */
+const NEAR_LETTERS = 9;
+/** A noted text to know the letters by: its size, weight and width. */
+const KNOWN = { words: '11 May 2031 03:01 PM', size: 12, weight: 400, width: 130 };
+
+/** Said already, once for each of the two. */
+const told = new Set();
 /**
- * By how many pixels a place may be off, sideways and up or down. The looks are
- * noted in Chromium; the others draw the same letters a little wider or narrower.
+ * Whether the letters here are as wide as the noted ones. Chromium draws them in
+ * whole pixels on one machine and in fractions on another, by its font settings.
  */
-const NEAR = /^(webkit|firefox)$/.test(process.env.MAIN_VIEW_TEST_BROWSER ?? '') ? [9, 2] : [1, 1];
-const looksAsNoted = (name, parts) => {
+const lettersAsNoted = async (view) => {
+  const width = await view.timeline.evaluate(async (timeline, { words, size, weight }) => {
+    const probe = document.createElement('span');
+    probe.textContent = words;
+    probe.style.cssText = `position: fixed; white-space: nowrap; font-size: ${size}px; font-weight: ${weight}`;
+    timeline.append(probe);
+    await document.fonts.ready;
+    const { width: wide } = probe.getBoundingClientRect();
+    probe.remove();
+    return wide;
+  }, KNOWN);
+  const same = Math.abs(width - KNOWN.width) < 0.5;
+  if (!told.has(same)) {
+    told.add(same);
+    const here = `"${KNOWN.words}" is ${width.toFixed(1)} px wide, noted ${KNOWN.width}`;
+    console.log(
+      same
+        ? `Letters as noted (${here}): every place within ${NEAR} px`
+        : `Letters of another width (${here}): up to ${NEAR_LETTERS} px for what hangs on them, all else within ${NEAR} px`
+    );
+  }
+  return same;
+};
+
+const near = (a, b, by = NEAR) => Math.abs(a - b) <= by;
+/** Whether a part stands as noted, where the letters are of another width. */
+const standsAsNoted = ({ what, at, system }, then, others) => {
+  const [left, top, width, height] = at;
+  const [left0, top0, width0, height0] = then;
+  // The system's own font is another one there: it stands on the same line.
+  if (system)
+    return (
+      near(left, left0) &&
+      near(top + height / 2, top0 + height0 / 2) &&
+      near(height, height0, 3) &&
+      near(width, width0, width0 / 4)
+    );
+  if (!near(top, top0) || !near(height, height0)) return false;
+  if (what === 'icon' && !near(width, width0)) return false;
+  if (!near(left, left0, NEAR_LETTERS) || !near(width, width0, NEAR_LETTERS)) return false;
+  // It keeps its left or right edge or its middle, unless words stand beside it.
+  const right = left + width;
+  const right0 = left0 + width0;
+  if (near(left, left0) || near(right, right0) || near(left + right, left0 + right0, 2 * NEAR))
+    return true;
+  return others.some(
+    (other) =>
+      other.what !== 'icon' &&
+      other.what !== 'box' &&
+      other.at[1] < top0 + height0 &&
+      other.at[1] + other.at[3] > top0
+  );
+};
+const looksAsNoted = async (view, name, parts) => {
   if (writes) {
-    noted[name] = parts;
+    noted[name] = parts.map((all) =>
+      all.map(({ what, at: places, look }) => ({ what, at: places, look }))
+    );
     return;
   }
   const words = (one) => one.map((all) => all.map(({ what, look }) => `${what}: ${look}`));
   assert.deepEqual(words(parts), words(noted[name]), name);
+  const same = await lettersAsNoted(view);
   parts.forEach((all, index) =>
-    all.forEach(({ what, at: places }, which) => {
+    all.forEach((part, which) => {
       const then = noted[name][index][which].at;
-      const off = places.some((place, side) => Math.abs(place - then[side]) > NEAR[side % 2]);
-      assert.ok(!off, `${name}, ${what}: ${places} and not ${then}`);
+      // Where whole rows and the buttons stand has no look, and hangs on no letters.
+      const isNear =
+        same || !part.look
+          ? part.at.every((place, side) => near(place, then[side]))
+          : standsAsNoted(
+              part,
+              then,
+              noted[name][index].filter((_, other) => other !== which)
+            );
+      assert.ok(isNear, `${name}, ${part.what}: ${part.at} and not ${then}`);
     })
   );
 };
@@ -549,7 +621,7 @@ await mainViewSuite((check) => {
                 };
               });
             });
-            looksAsNoted(`rows ${name}`, [stands, ...parts]);
+            await looksAsNoted(view, `rows ${name}`, [stands, ...parts]);
           }
         );
         check(
@@ -562,7 +634,11 @@ await mainViewSuite((check) => {
             await view.page.mouse.move(2, 2);
             await view.page.waitForTimeout(400);
             await pictured(view, `line-${name}`);
-            looksAsNoted(`line ${name}`, await paintOf(view.timeline, '[data-new-divider]'));
+            await looksAsNoted(
+              view,
+              `line ${name}`,
+              await paintOf(view.timeline, '[data-new-divider]')
+            );
           }
         );
         check(
@@ -576,7 +652,7 @@ await mainViewSuite((check) => {
             await view.page.mouse.move(2, 2);
             await view.page.waitForTimeout(400);
             await pictured(view, `offer-${name}`);
-            looksAsNoted(`offer ${name}`, await floats(view));
+            await looksAsNoted(view, `offer ${name}`, await floats(view));
             await view.world('refuse', 'timeline.paginate');
             for (let turn = 0; turn < 40; turn += 1) {
               // A phone has no wheel.
@@ -591,7 +667,7 @@ await mainViewSuite((check) => {
             await pictured(view, `top-${name}`);
             const parts = await paintOf(view.timeline, '[data-older-failed]');
             parts.push(...(await floats(view)));
-            looksAsNoted(`buttons ${name}`, parts);
+            await looksAsNoted(view, `buttons ${name}`, parts);
           }
         );
       }
