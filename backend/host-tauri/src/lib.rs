@@ -29,6 +29,8 @@
 //! page reserved with `reserve_file`, which `save` then writes: the page
 //! never holds it.
 
+#![recursion_limit = "256"]
+
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(desktop)]
