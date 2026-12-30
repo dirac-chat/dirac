@@ -39,11 +39,11 @@ const driver = spawn(
     ...['--port', port, '--native-port', port + 1],
     ...['--native-driver', process.env.WEBKIT_DRIVER ?? '/usr/bin/WebKitWebDriver'],
   ].map(String),
-  { stdio: ['ignore', 'inherit', 'inherit'] },
+  { stdio: ['ignore', 'inherit', 'inherit'] }
 );
 await until(
   async () => (await fetch(`${origin}/status`).catch(() => undefined))?.ok,
-  'tauri-driver',
+  'tauri-driver'
 );
 
 const ui = /** @type {any} */ (nativeUi());
@@ -57,7 +57,7 @@ const start = async () => {
   });
   await until(
     () => session.execute('return !!document.querySelector("input, button")'),
-    "the app's page",
+    "the app's page"
   );
   return ui.pids(app)[0];
 };
@@ -80,7 +80,7 @@ const commands = async (steps) => {
        at += 1;
        next();
      }).then((link) => { send = link.send; next(); }, (error) => done(String(error)));`,
-    steps,
+    steps
   );
   assert.equal(failed, null);
   await session.execute('location.reload()');
@@ -104,16 +104,16 @@ const standing = (userId) =>
        look(down);
        if (items[user]) last = [items[user].phase, items[user].attention].filter(Boolean).join(', ');
      }).then((link) => link.send({ t: 'sub', id: 1, stream: 'accounts', params: {} }));`,
-    userId,
+    userId
   );
 const signedIn = /^ready(, (verify|recover))?$/;
 
 const { userId } = await device(homeserver, account);
 const gate = await tokenGate(homeserver, { strictRefresh: true });
 const underWay = async () => {
-  let release;
+  let release = () => {};
   gate.hold = new Promise((resolve) => {
-    release = resolve;
+    release = () => resolve(undefined);
   });
   const before = gate.renewed;
   gate.expire();
@@ -141,7 +141,7 @@ try {
   ]);
   assert.match(await standing(userId), signedIn);
   console.log(
-    `ok: ends at once with nothing to wait for (${await told(pid, 10_000, 'the end')} ms)`,
+    `ok: ends at once with nothing to wait for (${await told(pid, 10_000, 'the end')} ms)`
   );
 
   pid = await start();
@@ -161,7 +161,7 @@ try {
   const after = await standing(userId);
   console.log(
     `a renewal under way: ended after ${ended} ms, the account is ${after}, ` +
-      `${gate.refused} refused renewals, ${gate.taken} requests with the new token`,
+      `${gate.refused} refused renewals, ${gate.taken} requests with the new token`
   );
   assert.match(after, signedIn);
   assert.equal(gate.refused, 0);
