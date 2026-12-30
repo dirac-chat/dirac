@@ -76,6 +76,22 @@ class CopyShareArgs {
  */
 @TauriPlugin
 class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
+    companion object {
+        // The newest share the page has not asked for yet.
+        @Volatile
+        private var waiting: Intent? = null
+
+        /**
+         * That share, for the next process: this one is being ended, and its
+         * page will not take it any more.
+         */
+        fun handOver(): Intent? = waiting.also { waiting = null }
+
+        private fun isNewShare(intent: Intent): Boolean =
+            (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) &&
+                (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+    }
+
     private val shareQueue = mutableListOf<JSObject>()
 
     // The launch intent (cold start) is consumed once, lazily, on the first
@@ -113,6 +129,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         val kept = File(activity.cacheDir, "shares-kept")
         val loadedAt = System.currentTimeMillis()
         Thread { ShareCopy.dropLeftovers(leftovers, kept, loadedAt) }.start()
+        waiting = activity.intent?.takeIf(::isNewShare)
         // Diagnostic only — the launch intent is consumed lazily in
         // popShareQueue, not here (JS may not be ready at load time).
         Log.i(TAG, "load: launch action=${activity.intent?.action}")
@@ -126,6 +143,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             // A new intent supersedes the launch intent for cold-start purposes.
             launchIntentConsumed = true
             activity.intent = intent
+            if (isNewShare(intent)) waiting = intent
             intake.execute {
                 if (enqueueShareIntent(intent, receivedAt)) {
                     trigger("share-available", JSObject())
@@ -158,6 +176,8 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         var launchShare: Intent? = null
         val receivedAt = System.currentTimeMillis()
         synchronized(intentLock) {
+            // Everything that has come is on its way to the page with this.
+            waiting = null
             // Cold start: pull the launch intent in exactly once, now that JS is
             // ready to receive it.
             if (!launchIntentConsumed) {

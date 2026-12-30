@@ -345,6 +345,7 @@ class MainActivity : TauriActivity() {
       return
     }
     Appearance.start(this)
+    Restart.accepts(intent, true)
     onBackPressedDispatcher.addCallback(this, back)
     super.onCreate(savedInstanceState)
 
@@ -381,13 +382,18 @@ class MainActivity : TauriActivity() {
       Restart.over(this)
       return
     }
-    // Android can deliver the tap to a restored task before Tauri loads its plugins.
+    // Handed on by Restart to an app that runs already and has its own.
+    if (!Restart.accepts(intent, false)) return
+    // Android can deliver a share or a tap to a restored task before Tauri
+    // loads its plugins. The share's takes it from the activity then.
+    if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) this.intent = intent
     DiracNotifications.offerTap(intent)
     super.onNewIntent(intent)
   }
 
   override fun onPostResume() {
     super.onPostResume()
+    if (Restart.leaving && !passing && !isFinishing) Restart.again(this)
     capturePermissions.resumeRequests()
   }
 
