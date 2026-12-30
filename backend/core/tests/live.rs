@@ -14135,12 +14135,16 @@ async fn an_edited_message_keeps_what_it_said_before() {
     .await;
     ui.request::<p::TimelineSend>(Some(&kim), send("one last thing"))
         .await;
-    ui.wait(timeline, "the message after the edit without content", |r| {
-        messages(&r.list)
-            .iter()
-            .find(|(item, body)| *body == "one last thing" && item["eventId"].is_string())
-            .map(|_| ())
-    })
+    ui.wait(
+        timeline,
+        "the message after the edit without content",
+        |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "one last thing" && item["eventId"].is_string())
+                .map(|_| ())
+        },
+    )
     .await;
 
     // A timeline focused on the message, which loads none of its edits but
