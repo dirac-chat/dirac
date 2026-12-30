@@ -40,6 +40,8 @@ const PATIENCE = { timeout: 120_000 };
 const HELD = 20_000;
 const READY = 'the app is ready to be suspended';
 const LEFT = 'the app left the screen';
+const GIVEN_BACK = 'the app needs no more time off the screen';
+const TIME_UP = 'iOS gives the app no more time';
 
 const sleep = (ms) =>
   new Promise((resolve) => {
@@ -185,10 +187,16 @@ try {
     const answered = Date.now() - at;
     assert.ok(gate.renewed > renewals, 'the push set no renewal off');
     child.stdin.end();
+    // The app holds on to its time by itself: the login could live without,
+    // had iOS not suspended the app yet.
+    const givenBack = said(GIVEN_BACK);
+    const timeUp = said(TIME_UP);
     await sleep(1500);
+    assert.equal(said(TIME_UP), timeUp, 'iOS ended the time before the answer: nothing is shown');
+    assert.equal(said(GIVEN_BACK), givenBack, 'the time was given back during the renewal');
     release();
+    await until(() => said(GIVEN_BACK) > givenBack, 'the time to be given back', 5000);
     console.log(`ok: iOS had its answer after ${answered} ms, the renewal ${Date.now() - at} ms`);
-    await sleep(1500);
     await endedThen();
   }
 } catch (error) {

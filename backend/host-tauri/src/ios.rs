@@ -337,6 +337,9 @@ impl Time {
 
 impl Drop for Time {
     fn drop(&mut self) {
+        if self.0.lock().unwrap().is_some() {
+            tracing::info!("the app needs no more time off the screen");
+        }
         Self::give_back(&self.0);
     }
 }
