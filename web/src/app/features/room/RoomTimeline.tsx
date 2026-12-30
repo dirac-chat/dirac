@@ -1,5 +1,4 @@
 import React, {
-  MouseEventHandler,
   Ref,
   RefObject,
   useCallback,
@@ -10,9 +9,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { ReactEditor } from 'slate-react';
 import { Editor } from 'slate';
-import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import {
   EventPreviewList,
   ShownEventsContext,
@@ -24,17 +22,13 @@ import { onUpdateReload } from '../../state/updateCarry';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { overlayOpen } from '../../utils/dom';
-import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser } from './stateEventParser';
-import { createMentionElement, moveCursor } from '../../components/editor';
-import { isEditorLocked } from '../../components/editor/lock';
 import {
   draftKey,
   type IEditDraft,
   roomIdToEditDraftsAtomFamily,
   roomIdToMsgDraftAtomFamily,
-  roomIdToReplyDraftAtomFamily,
 } from '../../state/room/roomInputDrafts';
 import {
   CHANGED_MEANWHILE,
@@ -49,8 +43,6 @@ import {
 } from './message/keptEdit';
 import { canEditMessage, editedTextOf } from './message/messageEdit';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
-import { useOpenPersonCard } from '../../state/personCard';
-import { timelineJump } from './timelineJump';
 import { getPowerLevelTag } from '../../hooks/usePowerLevelTags';
 import { usePowerTags, useSenderLook } from '../../hooks/usePowerTags';
 import {
@@ -99,7 +91,9 @@ import { TimelineLiveHandoff } from './timeline/handoff';
 import { TimelineRowContext } from './timeline/rowContext';
 import { wordsIn } from './timeline/shared';
 import { useNewMessagesLine } from './timeline/useNewMessagesLine';
+import { useRowActions } from './timeline/useRowActions';
 import { useRowWindow } from './timeline/useRowWindow';
+import { useShowEvent } from './timeline/useShowEvent';
 import { useTimelineOpening } from './timeline/useTimelineOpening';
 import { useTimelinePages } from './timeline/useTimelinePages';
 import { useTimelineReading } from './timeline/useTimelineReading';
@@ -119,9 +113,6 @@ const unreachableText = (error: BackendError): string =>
     ? 'The message could not be found.'
     : failureText('The message could not be shown', error);
 
-/** How long a thread's seek, at the thread's start, waits for the thread's
- * root before it shows the event in the room anyway. */
-const SEEK_SETTLE_MS = 3000;
 export type RoomTimelineHandle = {
   restoreAfterResize: () => void;
   /**
@@ -200,7 +191,6 @@ export function RoomTimeline({
   onClosed,
 }: RoomTimelineProps) {
   const { roomId } = room;
-  const openPersonCard = useOpenPersonCard();
   const account = useAccount();
   const command = useCommand();
   const rooms = useRooms();
@@ -232,7 +222,6 @@ export function RoomTimeline({
   );
   // The same room of two accounts has an offer of its own in each.
   const dismissKey = `${account}\n${signIn ?? ''}\n${roomId}`;
-  const setReplyDraft = useSetAtom(roomIdToReplyDraftAtomFamily(viewDraftKey));
 
   const canRedact = mayDeleteOthers(permissions);
   const canDeleteOwn = permissions.event('m.room.redaction');
@@ -396,11 +385,7 @@ export function RoomTimeline({
     positioned,
     placedLinkRef,
     highlightId,
-    setReveal,
-    manualSeek,
-    setManualSeek,
     routeJump,
-    linkedRow,
   } = viewPlace;
   const pages = useTimelinePages({
     command,
@@ -417,17 +402,7 @@ export function RoomTimeline({
     win,
     viewPlace,
   });
-  const {
-    loadingBack,
-    loadRetry,
-    isOlderAwaited,
-    loadOlder,
-    retryOlder,
-    gapLoading,
-    gapFailed,
-    gapObserverRef,
-    retryGap,
-  } = pages;
+  const { loadingBack, retryOlder, gapLoading, gapFailed, gapObserverRef, retryGap } = pages;
   const scrolling = useTimelineScroll({
     allRows,
     live,
@@ -520,90 +495,18 @@ export function RoomTimeline({
   );
   useEditNewestOnUp(editor, currentItems, handleEditNewest);
 
-  // A thread has no timeline around an event: an event it has not loaded is
-  // looked for further back in it, page by page, as v1.9.3 loaded the
-  // thread around it. One the thread does not hold is shown in the room.
-  const manualSeekJump = manualSeek?.route === eventId ? manualSeek?.jump : undefined;
-  const seekJump = manualSeekJump ?? (inThread && !linkedRow ? routeJump : undefined);
-  const seekId = seekJump?.target();
-  useEffect(() => {
-    if (!seekId || seekJump?.target() !== seekId || status !== 'ready') return undefined;
-    const target = findItem((item) => item.eventId === seekId);
-    if (target) {
-      setManualSeek(undefined);
-      if (manualSeekJump) setReveal(manualSeek);
-      return undefined;
-    }
-    if (atStart) {
-      // A thread knows its start from what loading older events answered,
-      // which can come before those events do. Its root comes with its
-      // oldest replies, so once the root is there the thread does not hold
-      // the event. Until then each event that arrives looks again, and the
-      // jump waits a while in case the root never shows.
-      const root = focus.t === 'thread' ? focus.rootId : undefined;
-      const toRoom = () =>
-        onceStaying(scrollRef.current, () => {
-          setManualSeek(undefined);
-          onJump(seekId);
-        });
-      if (!root || findItem((item) => item.eventId === root)) return toRoom();
-      let forget: (() => void) | undefined;
-      const timer = window.setTimeout(() => {
-        if (seekJump.target() === seekId) forget = toRoom();
-      }, SEEK_SETTLE_MS);
-      return () => {
-        window.clearTimeout(timer);
-        forget?.();
-      };
-    }
-    // Whoever waits for it is like one who scrolls there: one page ahead.
-    if (!loadingBack && !isOlderAwaited(Infinity)) loadOlder(true);
-    return undefined;
-  }, [
-    loadRetry,
-    seekId,
-    seekJump,
-    status,
-    items,
-    atStart,
-    loadingBack,
+  const { showEvent, handleOpenReply } = useShowEvent({
     focus,
-    findItem,
-    manualSeek,
-    manualSeekJump,
-    loadOlder,
-    isOlderAwaited,
+    items,
+    status,
+    inThread,
+    atStart,
+    eventId,
     onJump,
-    setManualSeek,
-    setReveal,
-    scrollRef,
-  ]);
-
-  /** Shows an event: where it stands if it is loaded, around it otherwise. */
-  const showEvent = useCallback(
-    (targetId: string) => {
-      const target = findItem((item) => item.eventId === targetId);
-      const request = { route: eventId, jump: timelineJump(targetId) };
-      if (!target) {
-        // Not among the loaded events: further back in the thread, or the
-        // timeline around it.
-        if (inThread) setManualSeek(request);
-        else onJump(targetId);
-        return;
-      }
-      setReveal(request);
-    },
-    [eventId, findItem, inThread, onJump, setManualSeek, setReveal]
-  );
-
-  const handleOpenReply: MouseEventHandler = useCallback(
-    (evt) => {
-      const targetId = evt.currentTarget.getAttribute('data-event-id');
-      if (targetId) showEvent(targetId);
-    },
-    [showEvent]
-  );
-
+    findItem,
+    viewPlace,
+    pages,
+  });
   // Pins and unpins name the messages they were about; a click shows one.
   const parseState = useMemo(
     () =>
@@ -625,90 +528,31 @@ export function RoomTimeline({
     if (target) showEvent(target);
   };
 
-  const handleUserClick: MouseEventHandler<HTMLButtonElement> = useCallback(
-    (evt) => {
-      evt.preventDefault();
-      evt.stopPropagation();
-      const userId = evt.currentTarget.getAttribute('data-user-id');
-      if (!userId) return;
-      openPersonCard(roomId, userId, evt.currentTarget.getBoundingClientRect());
-    },
-    [roomId, openPersonCard]
-  );
-
-  const handleUsernameClick: MouseEventHandler<HTMLButtonElement> = useCallback(
-    (evt) => {
-      evt.preventDefault();
-      const userId = evt.currentTarget.getAttribute('data-user-id');
-      // Not into an edit being saved.
-      if (!userId || isEditorLocked(editor)) return;
-      const name = nameOf(userId);
-      editor.insertNode(
-        createMentionElement(userId, name.startsWith('@') ? name : `@${name}`, userId === account)
-      );
-      ReactEditor.focus(editor);
-      moveCursor(editor);
-    },
-    [account, nameOf, editor]
-  );
-
-  // As in v1.9.3, a reply goes into the thread of the message it answers, or,
-  // with `startThread` ("Reply in thread"), into the thread that starts at it.
-  const handleReply = useCallback(
-    (item: EventItem, startThread?: boolean) => {
-      if (editId && mobileOrTablet()) return;
-      const reply = replyDraftOf(item, startThread);
-      if (!reply) return;
-      setReplyDraft(reply);
-      setTimeout(() => ReactEditor.focus(editor), 100);
-    },
-    [setReplyDraft, editor, editId]
-  );
-
-  const offersReply = canMessage && !room.tombstoned && !(editId && mobileOrTablet());
-
-  const handleReactionToggle = useCallback(
-    (itemId: string, key: string, shortcode?: string, source?: 'join') => {
-      // Joining a reaction someone else gave counts for less among the emoji
-      // the user uses most than choosing one.
-      const join = source === 'join' || undefined;
-      const given = findItem((item) => item.id === itemId)
-        ?.reactions.find((reaction) => reaction.key === key)
-        ?.senders.some(({ userId }) => userId === account);
-      command('timeline.react', { ...params, itemId, key, shortcode, join }).catch((error) => {
-        if (wasCancelled(error)) return;
-        console.error('[RoomTimeline] Failed to react:', error);
-        const what = given ? 'Couldn’t remove your reaction' : 'Your reaction was not sent';
-        pushNotice(failureText(what, error), 'error');
-      });
-    },
-    [command, params, findItem, account, pushNotice]
-  );
-
-  const handleEdit = useCallback(
-    (item?: EventItem) => {
-      openedItselfRef.current = false;
-      onEdit(item);
-      if (!item) ReactEditor.focus(editor);
-    },
-    [editor, onEdit]
-  );
-
-  const pinnedIds = details.pinnedEventIds;
-  const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
-  const handlePinToggle = useCallback(
-    (targetId: string) => {
-      const pin = !pinnedIds.includes(targetId);
-      command('room.setPinned', { roomId, eventId: targetId, pinned: pin }).catch((error) => {
-        console.error('[RoomTimeline] Failed to change the pinned messages:', error);
-        if (wasCancelled(error)) return;
-        const what = pin ? 'The message was not pinned' : 'The message was not unpinned';
-        pushNotice(failureText(what, error), 'error');
-      });
-    },
-    [command, roomId, pinnedIds, pushNotice]
-  );
-
+  const {
+    handleUserClick,
+    handleUsernameClick,
+    handleReply,
+    offersReply,
+    handleReactionToggle,
+    handleEdit,
+    pinned,
+    handlePinToggle,
+  } = useRowActions({
+    account,
+    command,
+    pushNotice,
+    params,
+    room,
+    details,
+    canMessage,
+    viewDraftKey,
+    editor,
+    editId,
+    onEdit,
+    openedItselfRef,
+    findItem,
+    nameOf,
+  });
   // The message being edited comes into view, its rows mounted first if the
   // window was elsewhere.
   const editShownRef = useRef<string>(undefined);
