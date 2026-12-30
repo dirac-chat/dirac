@@ -9,3 +9,4 @@ README.md
 src/backend/protocol.gen.ts
 backend-pkg
 licenses/gathered.json
+tests/fixtures/timeline-looks.json

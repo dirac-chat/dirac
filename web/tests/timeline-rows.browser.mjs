@@ -1,0 +1,608 @@
+// The rows of a timeline that are no plain message, what stands between the rows
+// and what stands over them: their words, what a press does, and how they look.
+// In the whole app, on the mock backend.
+//
+// `TIMELINE_LOOKS=write` notes the looks anew in `fixtures/timeline-looks.json`,
+// in Chromium; `TIMELINE_PICTURES` names a folder for pictures of them.
+
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { eventually, mainViewSuite, NOW } from './support/mainView.mjs';
+import {
+  mediaServer,
+  message,
+  mxc,
+  picture,
+  pictureContent,
+  rowOf,
+} from './support/mediaFiles.mjs';
+import { fingerOn } from './support/touch.mjs';
+import { paintOf } from './support/paint.mjs';
+
+const HARBOR = '!harbor:example.org';
+const TRAIL = '!trail:example.org';
+const ADA = '@ada:example.org';
+const BRAM = '@bram:example.org';
+const ME = '@robin:example.org';
+const DOV = '@dov:example.org';
+const at = `/home/${HARBOR}`;
+const PIER = 'See you at the pier';
+const TIDES = 'High tide is at noon';
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+const event = (id, sender, body, fields = {}) => ({ id, sender, body, ...fields });
+const state = (id, eventType, content, prevContent = {}, stateKey = '') =>
+  event(id, ADA, { t: 'state', eventType, stateKey, content, prevContent });
+/** What a row says, on one line, without the time. */
+const says = async (view, id) =>
+  (await rowOf(view, id).innerText())
+    .replace(/\d+:\d+ [AP]M/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** A poll that was ended. */
+const LUNCH = {
+  t: 'poll',
+  eventType: 'org.matrix.msc3381.poll.start',
+  content: {},
+  poll: {
+    question: 'Lunch at the pier?',
+    kind: 'disclosed',
+    maxSelections: 1,
+    answers: [
+      { id: 'soup', text: 'Soup' },
+      { id: 'salad', text: 'Salad' },
+    ],
+    votes: [{ answerId: 'soup', count: 2, voters: [BRAM, ADA] }],
+    voterCount: 2,
+    ownAnswers: [],
+    unreadable: 0,
+    incomplete: false,
+    editable: false,
+    hasBeenEdited: false,
+    endTs: NOW - 30 * MINUTE,
+    endedBy: ADA,
+    endEventId: '$lunchover',
+  },
+};
+const pollEnd = (id, pollEventId) =>
+  event(id, ADA, {
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId,
+  });
+/** The newest reply of a thread, as the message that started it has it. */
+const replied = (count, text) => ({
+  threadSummary: {
+    count,
+    latest: text
+      ? {
+          t: 'ready',
+          event: {
+            id: '$latest',
+            eventId: '$latest',
+            sender: BRAM,
+            senderProfile: { userId: BRAM, displayName: 'Bram Tenfold' },
+            ts: NOW,
+            isOwn: false,
+            body: {
+              t: 'message',
+              eventType: 'm.room.message',
+              content: { msgtype: 'm.text', body: text },
+            },
+          },
+        }
+      : { t: 'pending' },
+  },
+});
+
+/** A room with one of every row that is no plain message, over four days. */
+const EVERY_ROW = [
+  { id: '$first', sender: ADA, text: 'We begin on Monday', ts: NOW - 3 * DAY },
+  event(
+    '$joined',
+    DOV,
+    {
+      t: 'membership',
+      userId: DOV,
+      change: 'joined',
+      content: { membership: 'join', displayname: 'Dov Ashby' },
+    },
+    { ts: NOW - 3 * DAY + MINUTE }
+  ),
+  { ...state('$topic', 'm.room.topic', { topic: 'Planks first' }), ts: NOW - 3 * DAY + 2 * MINUTE },
+  { ...state('$unknown', 'org.example.berth', { free: 2 }, {}, 'west'), ts: NOW - DAY },
+  event(
+    '$odd',
+    BRAM,
+    { t: 'other', eventType: 'org.example.odd', content: {} },
+    { ts: NOW - DAY + MINUTE }
+  ),
+  event('$call', BRAM, { t: 'rtcNotification', declinedBy: [] }, { ts: NOW - DAY + 2 * MINUTE }),
+  event(
+    '$broken',
+    BRAM,
+    { t: 'failedToParse', eventType: 'org.example.broken', error: 'no such field' },
+    { ts: NOW - DAY + 3 * MINUTE }
+  ),
+  {
+    id: '$edited',
+    sender: BRAM,
+    text: 'The gate opens at eight',
+    ts: NOW - 60 * MINUTE,
+    edited: true,
+    previousContents: [
+      { msgtype: 'm.text', body: 'The gate opens at six' },
+      { msgtype: 'm.text', body: 'The gate opens at seven' },
+    ],
+  },
+  {
+    id: '$started',
+    sender: ADA,
+    text: 'Who brings the ladder?',
+    ts: NOW - 50 * MINUTE,
+    ...replied(3, 'I can, it is in the shed'),
+  },
+  { id: '$lone', sender: BRAM, text: 'And the paint?', ts: NOW - 49 * MINUTE, ...replied(1) },
+  event('$lunch', ADA, LUNCH, { ts: NOW - 40 * MINUTE }),
+  { ...pollEnd('$lunchover', '$lunch'), ts: NOW - 30 * MINUTE },
+  event('$deleted', BRAM, { t: 'redacted', reason: 'Wrong day' }, { ts: NOW - 20 * MINUTE }),
+  event('$locked', BRAM, { t: 'utd', cause: 'unknown' }, { ts: NOW - 19 * MINUTE }),
+  {
+    ...message('sticker', {}),
+    sender: ADA,
+    ts: NOW - 10 * MINUTE,
+    body: {
+      t: 'sticker',
+      eventType: 'm.sticker',
+      content: {
+        body: 'A crab',
+        url: mxc('crab'),
+        info: { w: 128, h: 128, mimetype: 'image/png' },
+      },
+    },
+  },
+  ...['one', 'two', 'three'].map((name, index) => ({
+    ...message(name, pictureContent(name, { w: 400, h: 300 })),
+    sender: BRAM,
+    ts: NOW - (8 - index) * MINUTE,
+  })),
+  { id: '$after', sender: ADA, text: 'All here now', ts: NOW - 2 * MINUTE },
+];
+
+/** Waits until a row stays where it is: what loads above moves it. */
+const standsStill = async (view, id) => {
+  let before;
+  await eventually(async () => {
+    const now = JSON.stringify(await rowOf(view, id).boundingBox());
+    const same = now === before;
+    before = now;
+    await view.page.waitForTimeout(150);
+    return same;
+  }, true);
+};
+
+/** Asks for what a message said before: on a phone, in the sheet a long press opens. */
+const earlier = async (view, id, phone) => {
+  const words = rowOf(view, id).getByText('The gate opens at eight');
+  if (phone) {
+    const { x, y, height } = await words.boundingBox();
+    const touch = await fingerOn(view.page);
+    await touch('touchStart', [x + 20, y + height / 2]);
+    const show = view.page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Show earlier content' });
+    await show.waitFor();
+    await touch('touchEnd');
+    await view.page.waitForTimeout(400);
+    await show.tap();
+    await view.page.getByRole('dialog').waitFor({ state: 'detached' });
+    return;
+  }
+  await words.click({ button: 'right' });
+  await view.choose('Show earlier content');
+};
+
+/** The last of the 260 messages in Trail Notes are unread. */
+const unreadTrail = async (view, messages) => {
+  await view.world('unread', TRAIL, { messages });
+  await view.world('change', TRAIL, {}, { fullyReadEventId: `$note-${260 - messages}` });
+};
+
+/** Shows that room, with all of its rows in a view as tall. */
+const everyRow = async (view) => {
+  const server = await mediaServer(view.page);
+  server.has('crab', picture(128, 128, [210, 90, 60]));
+  ['one', 'two', 'three'].forEach((name, index) =>
+    server.has(name, picture(400, 300, [40 + 60 * index, 120, 200 - 40 * index]))
+  );
+  await view.world('history', HARBOR, EVERY_ROW);
+  await view.message('All here now').waitFor();
+};
+
+const LOOKS = new URL('./fixtures/timeline-looks.json', import.meta.url);
+const writes = process.env.TIMELINE_LOOKS === 'write';
+const noted = writes ? {} : JSON.parse(readFileSync(LOOKS, 'utf8'));
+/**
+ * By how many pixels a place may be off, sideways and up or down. The looks are
+ * noted in Chromium; the others draw the same letters a little wider or narrower.
+ */
+const NEAR = /^(webkit|firefox)$/.test(process.env.MAIN_VIEW_TEST_BROWSER ?? '') ? [9, 2] : [1, 1];
+const looksAsNoted = (name, parts) => {
+  if (writes) {
+    noted[name] = parts;
+    return;
+  }
+  const words = (one) => one.map((all) => all.map(({ what, look }) => `${what}: ${look}`));
+  assert.deepEqual(words(parts), words(noted[name]), name);
+  parts.forEach((all, index) =>
+    all.forEach(({ what, at: places }, which) => {
+      const then = noted[name][index][which].at;
+      const off = places.some((place, side) => Math.abs(place - then[side]) > NEAR[side % 2]);
+      assert.ok(!off, `${name}, ${what}: ${places} and not ${then}`);
+    })
+  );
+};
+/** The buttons over the timeline: where they stand in it, and what they paint. */
+const floats = async (view) => {
+  const box = await view.timeline.boundingBox();
+  const all = view.page.locator('[data-timeline-float]');
+  const stand = await all.evaluateAll(
+    (each, from) =>
+      each.map((one) => {
+        const { left, top, right, bottom } = one.getBoundingClientRect();
+        const middle = (left + right) / 2 - (from.x + from.width / 2);
+        return {
+          what: 'from the middle, the top and the bottom of the view',
+          at: [middle, top - from.y, from.y + from.height - bottom].map(Math.round),
+          look: '',
+        };
+      }),
+    box
+  );
+  return [stand, ...(await paintOf(view.page.locator('body'), '[data-timeline-float]'))];
+};
+/** A picture of what is in view, or of one place, where pictures are asked for. */
+const pictured = async (view, name, clip) => {
+  const folder = process.env.TIMELINE_PICTURES;
+  if (folder) await view.page.screenshot({ path: `${folder}/${name}.png`, clip });
+};
+
+const hidden = { at, settings: { showHiddenEvents: true } };
+const BROKEN = 'Bram Tenfold sent an Org example broken event';
+
+await mainViewSuite((check) => {
+  check('an event that cannot be read has a line of its own', hidden, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('setRaw', '$broken', { type: 'org.example.broken', state_key: 'west' });
+    await view.world(
+      'push',
+      HARBOR,
+      event('$broken', BRAM, {
+        t: 'failedToParse',
+        eventType: 'org.example.broken',
+        error: 'no such field',
+      })
+    );
+    await rowOf(view, 'broken').waitFor();
+    assert.equal(await says(view, 'broken'), `${BROKEN} org.example.broken`);
+    // Its state key is looked for in what the homeserver sent.
+    const about = rowOf(view, 'broken').locator('[title^="org.example.broken"]');
+    await eventually(() => about.getAttribute('title'), 'org.example.broken\nstate key: west');
+    assert.deepEqual(await view.asked('event.raw'), [{ roomId: HARBOR, eventId: '$broken' }]);
+  });
+
+  check(
+    'where that is not to be had, the line stays as it is',
+    { at, settings: { developerTools: true, showHiddenEvents: true } },
+    async (view) => {
+      await view.message(PIER).waitFor();
+      await view.world('refuse', 'event.raw');
+      await view.world(
+        'push',
+        HARBOR,
+        event('$broken', BRAM, {
+          t: 'failedToParse',
+          eventType: 'org.example.broken',
+          error: 'no such field',
+        })
+      );
+      await rowOf(view, 'broken').waitFor();
+      await eventually(async () => (await view.asked('event.raw')).length, 1);
+      await view.page.waitForTimeout(300);
+      assert.equal(await says(view, 'broken'), `${BROKEN} org.example.broken $broken`);
+    }
+  );
+
+  check('calls and what nobody has words for are told', hidden, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world(
+      'push',
+      HARBOR,
+      event('$ring', BRAM, { t: 'rtcNotification', declinedBy: [] }),
+      event('$invite', ADA, { t: 'callInvite' }),
+      state('$berth', 'org.example.berth', { free: 2 }, {}, 'west')
+    );
+    await eventually(() => says(view, 'ring'), 'Bram Tenfold started a call');
+    assert.equal(await says(view, 'invite'), 'Ada Quill started a call');
+    assert.equal(
+      await says(view, 'berth'),
+      'Ada Quill updated Org example berth org.example.berth'
+    );
+    const about = rowOf(view, 'berth').locator('[title^="org.example.berth"]');
+    assert.equal(await about.getAttribute('title'), 'org.example.berth\nstate key: west');
+  });
+
+  check(
+    'an event that shows nothing leaves no trace, and the room is read past it',
+    { at: '/home/', settings: { showHiddenEvents: true } },
+    async (view) => {
+      await view.world('push', HARBOR, state('$pins', 'm.room.pinned_events', { pinned: [] }));
+      await view.openRoom('Harbor Plans');
+      await view.sees(view.message(PIER));
+      await eventually(async () => (await view.asked('timeline.markRead')).at(-1)?.upTo, '$pins');
+      assert.equal(await rowOf(view, 'pins').count(), 0);
+      const lines = await view.lines();
+      assert.equal(lines.at(-1), PIER, lines.join());
+    }
+  );
+
+  check('what a message said before is shown and hidden again', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('patch', HARBOR, '$tides', {
+      edited: true,
+      previousContents: [
+        { msgtype: 'm.text', body: 'High tide is at ten' },
+        { msgtype: 'm.text', body: 'High tide is at eleven' },
+        { msgtype: 'm.text', body: 'High tide is at ten' },
+        { msgtype: 'm.text', body: TIDES },
+      ],
+    });
+    const row = rowOf(view, 'tides');
+    await row.getByText(TIDES).click({ button: 'right' });
+    await view.choose('Show earlier content');
+    await view.message('High tide is at eleven').waitFor();
+    // The oldest first, each once, and what it says now below them.
+    const shown = (await row.innerText()).split('\n').filter((line) => line.startsWith('High'));
+    assert.deepEqual(
+      shown.map((line) => line.trim()),
+      ['High tide is at ten', 'High tide is at eleven', `${TIDES} (edited)`]
+    );
+    await row.getByText(TIDES).click({ button: 'right' });
+    await view.choose('Hide earlier content');
+    await view.message('High tide is at eleven').waitFor({ state: 'detached' });
+
+    // Deleted, it can still be read here, as it was sent.
+    await view.world('patch', HARBOR, '$tides', {
+      body: { t: 'redacted' },
+      edited: false,
+      previousContents: [],
+    });
+    await row.getByText('This message has been deleted').waitFor();
+    await row.getByText('This message has been deleted').click({ button: 'right' });
+    await view.choose('Show earlier content');
+    await row.getByText(TIDES, { exact: true }).waitFor();
+  });
+
+  check('a thread is told of at the message it started with', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('patch', HARBOR, '$pier', replied(1));
+    const chip = view.timeline.locator('[data-thread-root="$pier"]');
+    await eventually(async () => (await chip.innerText()).trim(), '1 reply');
+    await view.world('patch', HARBOR, '$pier', replied(12, 'Bring the long rope. '.repeat(30)));
+    await eventually(
+      async () => (await chip.innerText()).replace(/\s+/g, ' ').slice(0, 45),
+      '12 replies Bram Tenfold: Bring the long rope.'
+    );
+    // One line, as wide as there is room for.
+    const { width, height } = await chip.boundingBox();
+    const room = await view.timeline.boundingBox();
+    assert.ok(width < room.width && height < 40, `${width} by ${height}`);
+    await chip.click();
+    await view.page.getByTestId('thread-header').waitFor();
+  });
+
+  check('where a poll was ended, its result stands', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, event('$lunch', ADA, LUNCH), pollEnd('$lunchover', '$lunch'));
+    const card = rowOf(view, 'lunchover');
+    await card.getByText('Lunch at the pier?').waitFor();
+    assert.equal(await card.getByRole('button', { name: 'End poll' }).count(), 0);
+    // An end that did not go out says only that, with what can be done about it.
+    await view.world('push', HARBOR, {
+      ...pollEnd('$early', '$nowhere'),
+      sender: ME,
+      eventId: null,
+      sendState: { t: 'failed', reason: { t: 'other' }, error: '' },
+    });
+    await view.timeline.getByText('Poll ended', { exact: true }).last().waitFor();
+  });
+
+  check('missing messages take as much room in every state', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    const gap = view.timeline.locator('[data-timeline-gap]');
+    const height = async () => Math.round((await gap.boundingBox()).height);
+    await view.world('hold', 'timeline.fillGap');
+    await view.world('patch', HARBOR, '$tides', { gapBefore: true });
+    await view.message('Loading missing messages…').waitFor();
+    const loading = await height();
+    await view.world('refuse', 'timeline.fillGap');
+    await view.world('release', 'timeline.fillGap');
+    await view.message('Could not load the missing messages. Try again').waitFor();
+    assert.equal(await height(), loading);
+  });
+
+  [0, 1].forEach((messageLayout) =>
+    check(
+      `what stands for older messages stays as it is, ${messageLayout ? 'compact' : 'modern'}`,
+      { at, settings: { messageLayout } },
+      async (view) => {
+        await view.message(PIER).waitFor();
+        await view.world('hold', 'timeline.paginate');
+        await view.openRoom('Trail Notes');
+        const older = view.timeline.locator('[data-older-placeholders]');
+        await older.waitFor();
+        const widths = () =>
+          older.evaluate((all) =>
+            [...all.querySelectorAll('*')].map((one) => one.getBoundingClientRect().width)
+          );
+        assert.equal(await older.locator('> *').count(), messageLayout ? 5 : 3);
+        const before = await widths();
+        await view.world('push', TRAIL, { id: '$new', sender: ADA, text: 'One more' });
+        await view.message('One more').waitFor();
+        assert.deepEqual(await widths(), before);
+      }
+    )
+  );
+
+  check('a press on Jump to Latest leaves the message box its focus', {}, async (view) => {
+    await view.openRoom('Trail Notes');
+    await view.sees(view.message('Trail note 260'));
+    await view.composer.click();
+    await view.wheel(-1500);
+    const jump = view.button('Jump to Latest');
+    await jump.waitFor();
+    const focused = () => view.composer.evaluate((box) => box.contains(document.activeElement));
+    assert.ok(await focused());
+    await view.page.evaluate(() => {
+      window.addEventListener('focusout', () => {
+        /** @type {any} */ (window).lostFocus = true;
+      });
+    });
+    await jump.click();
+    await view.sees(view.message('Trail note 260'));
+    assert.ok(await focused());
+    assert.equal(await view.page.evaluate(() => /** @type {any} */ (window).lostFocus), undefined);
+  });
+
+  for (const theme of ['light', 'dark'])
+    for (const layout of ['modern', 'compact'])
+      for (const width of ['wide', 'phone']) {
+        const name = `${theme}-${layout}-${width}`;
+        const phone = width === 'phone';
+        const settings = {
+          useSystemTheme: false,
+          themeId: `${theme}-theme`,
+          messageLayout: layout === 'compact' ? 1 : 0,
+          showHiddenEvents: true,
+        };
+        const tall = { viewport: { width: phone ? 390 : 1280, height: 2600 } };
+        // The letters of another system are not as wide.
+        const notOnMac = 'fonts like those of the build machine';
+        check(
+          `rows look as they did: ${name}`,
+          { at: phone ? '/home/' : at, phone, settings, screen: tall, notOnMac },
+          async (view) => {
+            if (phone) await view.openRoom('Harbor Plans');
+            await view.message(PIER).waitFor();
+            await everyRow(view);
+            const row = (id) => rowOf(view, id);
+            await eventually(
+              () =>
+                view.timeline
+                  .locator('img[title]')
+                  .evaluateAll((all) => all.filter((one) => one.naturalWidth > 0).length >= 2),
+              true
+            );
+            await standsStill(view, 'edited');
+            // With what was said before, as it shows once asked for.
+            await earlier(view, 'edited', phone);
+            await view.message('The gate opens at six').waitFor();
+            await view.world('refuse', 'timeline.fillGap');
+            await view.world('patch', HARBOR, '$edited', { gapBefore: true });
+            await view.message('Could not load the missing messages. Try again').waitFor();
+            await view.page.mouse.move(2, 2);
+            await view.page.waitForTimeout(400);
+            await pictured(view, `rows-${name}`);
+            const lines = ['joined', 'topic', 'unknown', 'odd', 'call', 'broken'];
+            const parts = [];
+            for (const id of lines)
+              if (await row(id).count())
+                parts.push(...(await paintOf(view.timeline, `[data-message-id="$${id}"]`)));
+            parts.push(...(await paintOf(view.timeline, '[data-thread-root]')));
+            parts.push(...(await paintOf(view.timeline, '[data-timeline-gap]')));
+            parts.push(...(await paintOf(view.timeline, '[data-message-id="$edited"]')));
+            // A line stands by itself, as the rows do.
+            await view.timeline.evaluate((timeline) => {
+              const rows = timeline.querySelector('[data-item-id]')?.parentElement;
+              timeline.querySelectorAll('[data-testid="day-divider"]').forEach((day) => {
+                let line = day;
+                while (line.parentElement && line.parentElement !== rows) line = line.parentElement;
+                line.setAttribute('data-day-line', '');
+              });
+            });
+            parts.push(...(await paintOf(view.timeline, '[data-day-line]')));
+            // Where each row stands below the first, and how high it is.
+            const stands = await view.timeline.evaluate((timeline) => {
+              const rows = [...timeline.querySelectorAll('[data-item-id]')].filter(
+                (one) => !one.parentElement?.closest('[data-item-id]')
+              );
+              const top = rows[0].getBoundingClientRect().top;
+              return rows.map((one) => {
+                const box = one.getBoundingClientRect();
+                return {
+                  what: one.getAttribute('data-message-id') ?? '',
+                  at: [box.left, box.top - top, box.width, box.height].map(Math.round),
+                  look: '',
+                };
+              });
+            });
+            looksAsNoted(`rows ${name}`, [stands, ...parts]);
+          }
+        );
+        check(
+          `the line above what is new looks as it did: ${name}`,
+          { phone, settings, notOnMac },
+          async (view) => {
+            await unreadTrail(view, 30);
+            await view.openRoom('Trail Notes 30 unread messages');
+            await view.sees(view.message('New Messages'));
+            await view.page.mouse.move(2, 2);
+            await view.page.waitForTimeout(400);
+            await pictured(view, `line-${name}`);
+            looksAsNoted(`line ${name}`, await paintOf(view.timeline, '[data-new-divider]'));
+          }
+        );
+        check(
+          `buttons over the messages look as they did: ${name}`,
+          { phone, settings, notOnMac },
+          async (view) => {
+            await unreadTrail(view, 110);
+            await view.inUse(false);
+            await view.openRoom('Trail Notes 110 unread messages');
+            await view.button('Mark as Read').waitFor();
+            await view.page.mouse.move(2, 2);
+            await view.page.waitForTimeout(400);
+            await pictured(view, `offer-${name}`);
+            looksAsNoted(`offer ${name}`, await floats(view));
+            await view.world('refuse', 'timeline.paginate');
+            for (let turn = 0; turn < 40; turn += 1) {
+              // A phone has no wheel.
+              if (phone) await view.timeline.evaluate((scroll) => scroll.scrollBy(0, -600));
+              else await view.wheel(-600);
+              await view.page.waitForTimeout(20);
+            }
+            await view.sees(view.message('Could not load older messages. Try again'));
+            await view.button('Jump to Latest').waitFor();
+            await view.page.mouse.move(2, 2);
+            await view.page.waitForTimeout(400);
+            await pictured(view, `top-${name}`);
+            const parts = await paintOf(view.timeline, '[data-older-failed]');
+            parts.push(...(await floats(view)));
+            looksAsNoted(`buttons ${name}`, parts);
+          }
+        );
+      }
+
+  // One part of the page to a line.
+  if (writes)
+    check('noted', {}, async () => {
+      const scenes = Object.entries(noted).map(
+        ([name, parts]) =>
+          `${JSON.stringify(name)}: [\n${parts.map((part) => JSON.stringify(part)).join(',\n')}\n]`
+      );
+      writeFileSync(LOOKS, `{\n${scenes.join(',\n')}\n}\n`);
+    });
+});
