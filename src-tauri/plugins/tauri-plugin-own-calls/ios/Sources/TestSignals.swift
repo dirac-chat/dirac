@@ -47,12 +47,68 @@ final class TestSignals {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
             MainActor.assumeIsolated { TestSignals.shared?.busy = true }
         }, "chat.dirac.test.busy" as CFString, nil, .deliverImmediately)
+        pulse.begin()
         #endif
     }
 
     /// The next word of the page then finds the main thread busy for two seconds,
     /// between the word and what the call does: `notifyutil -p chat.dirac.test.busy`.
     private var busy = false
+
+    private let pulse = Pulse()
+
+    /// Of a word that turns something off, in the app's log: whether the main thread
+    /// was held up in the second before, and by whose doing.
+    nonisolated static func came(_ word: TimeInterval) {
+        #if targetEnvironment(simulator)
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { shared?.pulse.tell(word) }
+        #endif
+    }
+
+    /// How the main thread fares beside another one. Both turn every twentieth of a
+    /// second where nothing holds them: the main one late and at work, the app held
+    /// it; late and not at work while the other was on time, it waited for something;
+    /// both late, the machine let neither run.
+    private final class Pulse: @unchecked Sendable {
+        private static let step = 0.05
+        private let lock = NSLock()
+        private var main = Turns()
+        private var other = Turns()
+        private var beside: DispatchSourceTimer?
+
+        /// On the main thread.
+        func begin() {
+            let timer = Timer(timeInterval: Self.step, repeats: true) { [weak self] _ in self?.turn() }
+            RunLoop.main.add(timer, forMode: .common)
+            let queue = DispatchQueue(label: "chat.dirac.test.pulse", qos: .userInteractive)
+            let beside = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+            beside.schedule(deadline: .now(), repeating: Self.step, leeway: .milliseconds(1))
+            beside.setEventHandler { [weak self] in self?.turnBeside() }
+            beside.resume()
+            self.beside = beside
+        }
+
+        /// How long this thread has worked, in seconds.
+        private static var worked: TimeInterval { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
+
+        private func turn() {
+            let worked = Self.worked
+            lock.withLock { main.turn(at: ProcessInfo.processInfo.systemUptime, worked: worked) }
+        }
+
+        private func turnBeside() { lock.withLock { other.turn(at: ProcessInfo.processInfo.systemUptime) } }
+
+        func tell(_ word: TimeInterval) {
+            let worked = Self.worked
+            let (own, others) = lock.withLock {
+                (main.longest(until: word, worked: worked), other.longest(until: word))
+            }
+            let at = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime + word
+            log("the word of \(Int(at * 1000)): in the second before it the main thread took \(Int(own.took * 1000)) ms "
+                + "to a turn, over \(Int(own.ended * 1000)) ms before, \(Int(own.worked * 1000)) of them at work, and another one \(Int(others.took * 1000)) ms")
+        }
+    }
 
     /// To read that word takes a second then as well.
     nonisolated static func readSlowly() {

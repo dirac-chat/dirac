@@ -259,9 +259,11 @@ const checkPins = async (page, { name, tap, beside }) => {
   const list = page.getByRole('complementary', { name: 'Pinned Messages' });
   const pinned = list.getByText('Welcome to Voice Deck', { exact: true });
   const message = page.getByTestId('timeline').getByText('Welcome to Voice Deck', { exact: true });
-  const openList = async () => {
-    if (beside) await page.getByRole('button', { name: 'Pinned messages, 1', exact: true }).click();
-    else {
+  // Beside the chat the header is narrow, and has the pins in its menu, as a phone's.
+  const openList = async ({ chat = false } = {}) => {
+    if (beside && !chat) {
+      await page.getByRole('button', { name: 'Pinned messages, 1', exact: true }).click();
+    } else {
       await page.getByRole('button', { name: 'More options', exact: true }).first().click();
       await page.getByTestId('room-menu-pinned').click();
     }
@@ -296,7 +298,7 @@ const checkPins = async (page, { name, tap, beside }) => {
   await closeList();
   await pressable(page, message, why('the chat after the list'));
   if (beside) {
-    await openList();
+    await openList({ chat: true });
     await callBeside('with the list in the place of the chat');
     assert.equal(await message.isVisible(), false, why('the list has its place'));
     await closeList();

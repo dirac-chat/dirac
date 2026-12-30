@@ -45,7 +45,7 @@ import { device } from '../support/homeserver.mjs';
 import { CALL_LAYOUT, layoutFaults } from '../support/callLayout.mjs';
 import { iosApp } from '../support/iosApp.mjs';
 import { keyWay, openedAfter } from '../support/keyLog.mjs';
-import { offTimes, offsIn, tooLate } from '../support/offLog.mjs';
+import { offTimes, offsIn, tooLate, wordsIn } from '../support/offLog.mjs';
 import { closings } from '../support/mediaLog.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
 import { decodePng } from '../support/png.mjs';
@@ -91,8 +91,15 @@ const pause = (ms) =>
   });
 
 // In the app's page: keeps what the native part says it decoded.
+// And when the page gave out each word to the native part.
 const HEAR = `
   if (window.__decoded) return true;
+  const { fetch } = window;
+  window.__sent = [];
+  window.fetch = (to, ...rest) => {
+    if (String(to?.url ?? to).endsWith('own-calls%7Cask')) window.__sent.push(Date.now());
+    return fetch.call(window, to, ...rest);
+  };
   const all = (window.__decoded = {});
   const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
   const id = transformCallback(({ message }) => Object.entries(message ?? {}).forEach(([what, at]) => {
@@ -145,10 +152,16 @@ let offsTold = 0;
  * Prints how a case went. Whatever it is about, each time a device was turned off in it is told, and
  * one that sent anything too long after that fails it: also in a try that was void.
  */
-const note = (name, passed, details) => {
+const note = async (name, passed, details) => {
+  const sent = await it.js('return window.__sent ?? [];').catch(() => []);
   const all = offsIn(appLog());
   // An app that started anew begins its log anew.
-  const off = offTimes(all.slice(all.length < offsTold ? 0 : offsTold), presses.splice(0));
+  const off = offTimes(
+    all.slice(all.length < offsTold ? 0 : offsTold),
+    presses.splice(0),
+    sent,
+    wordsIn(appLog())
+  );
   offsTold = all.length;
   const late = tooLate(off, AT_MOST);
   const good = passed && late.length === 0;
@@ -346,8 +359,8 @@ const askMedia = async (method, body, video) => {
   });
   return answer.json();
 };
-/** What the server has of somebody's microphone and camera: whether each is there and not muted. */
-const atServer = async (userId) => {
+/** Somebody at the media server, by its own word. */
+const participants = async (userId) => {
   const { rooms = [] } = await askMedia('ListRooms', {}, { roomList: true });
   const all = await Promise.all(
     rooms.map(({ name: room }) =>
@@ -356,10 +369,13 @@ const atServer = async (userId) => {
       )
     )
   );
-  const tracks = all
-    .flat()
-    .filter(({ identity }) => identity.startsWith(userId))
-    .flatMap((one) => one.tracks ?? []);
+  return all.flat().filter(({ identity }) => identity.startsWith(userId));
+};
+/** Its session there, by which a later one is told apart. */
+const sessionOf = async (userId) => (await participants(userId))[0]?.sid;
+/** What it has of their microphone and camera: whether each is there and not muted. */
+const atServer = async (userId) => {
+  const tracks = (await participants(userId)).flatMap((one) => one.tracks ?? []);
   const on = (source) => tracks.some((one) => one.source === source && !one.muted);
   return { microphone: on('MICROPHONE'), camera: on('CAMERA') };
 };
@@ -514,7 +530,7 @@ try {
       const at = await first.join();
       const { worst, times } = await orAgain(await everyoneDecodes(pair, at));
       const good = worst < LIMIT;
-      note(`join ${run}`, good, { ...times, pressedBefore: at - from });
+      await note(`join ${run}`, good, { ...times, pressedBefore: at - from });
       if (!good && shots) {
         await first.page.screenshot({ path: `${shots}/join-${run}-browser.png` }).catch(() => {});
       }
@@ -546,7 +562,7 @@ try {
       const goesOn = await eventually(says(false), PATIENCE).catch(() => false);
       const back = await orAgain(await everyoneDecodes(pair, Date.now()));
       await shot('late');
-      note('late', goesOn && back.worst < LIMIT, { held, goesOn, back: back.times });
+      await note('late', goesOn && back.worst < LIMIT, { held, goesOn, back: back.times });
       await out();
     } else {
       unproven = true;
@@ -561,7 +577,7 @@ try {
       const back = await everyoneDecodes([app, first], from);
       const at = await second.join();
       const all = await everyoneDecodes([app, first, second], at);
-      note(`again ${run}`, back.worst < LIMIT && all.worst < LIMIT, {
+      await note(`again ${run}`, back.worst < LIMIT && all.worst < LIMIT, {
         back: back.times,
         three: all.times,
       });
@@ -612,7 +628,7 @@ try {
     const told = gone.map((one) => `${one.at - since} ${one.who} ${one.reason}`);
     if (right) {
       // The app may lose its line and come back in time: a finding of its own.
-      note(name, right, { ...details, gone: told });
+      await note(name, right, { ...details, gone: told });
       await out();
       return;
     }
@@ -636,7 +652,7 @@ try {
       stoodStill: still.map(([from, until]) => `${from - since} to ${until - since}`),
     };
     if (!safe || !browserAlone || voids > 0) {
-      note(name, false, seen);
+      await note(name, false, seen);
       await out();
       return;
     }
@@ -660,7 +676,7 @@ try {
     const right = Object.values(shown).every(
       ({ other, own }) => allOf('red')(other) && allOf('blue')(own)
     );
-    note('screen', right, shown);
+    await note('screen', right, shown);
     await out();
   }
   if (cases.includes('look')) {
@@ -705,7 +721,7 @@ try {
       if ((await it.js(CALL_LAYOUT))?.menu) seen[`${way}, after it`] = ['the menu stays open'];
     }
     await it.turn('PORTRAIT');
-    note('look', Object.values(seen).flat().length === 0, seen);
+    await note('look', Object.values(seen).flat().length === 0, seen);
     await out();
   }
   if (cases.includes('devices'))
@@ -820,7 +836,7 @@ try {
       gone = await stillDecoded([first], app, Date.now() + 2 * REST, 8_000);
     });
     const back = await everyoneDecodes(pair, Date.now());
-    note('away', gone.sound && !gone.picture && back.worst < LIMIT, { gone, back: back.times });
+    await note('away', gone.sound && !gone.picture && back.worst < LIMIT, { gone, back: back.times });
     await out();
   }
   if (cases.includes('outside')) {
@@ -850,11 +866,48 @@ try {
       ["the test reads the page's word slowly", 'the test keeps the main thread busy'].map(
         (line) => appLog().split(line).length - 1
       );
-    const busyBefore = busy();
-    const wasOff = offsIn(appLog()).length;
-    // What the browser got meanwhile, in ms after the press.
-    seen.arrivedWhileBusy = [];
-    for (const { what, off, on } of [
+    const GATES = { sound: 'microphone', picture: 'camera' };
+    /**
+     * One round: what the app did, and what the browser got of it, in ms after the press. It is `void`
+     * where the browser cannot say when the last came. The app's own part counts all the same: here,
+     * and how late each was in `note`.
+     */
+    const round = async ({ what, off, on }) => {
+      const met = await everyoneDecodes(pair, Date.now());
+      const session = await sessionOf(users[1].userId);
+      const busyBefore = busy();
+      const known = offsIn(appLog()).length;
+      outside('busy');
+      await pause(500);
+      await off();
+      const { at: pressed } = presses.at(-1);
+      // Three seconds held, and a second later the app's log says when it went off.
+      await pause(6_000);
+      const decoded = await lastArrived(first, app, pressed);
+      const arrived = Object.fromEntries(what.map((one) => [one, decoded[one]]));
+      const stayed = !!session && session === (await sessionOf(users[1].userId));
+      const offs = offsIn(appLog()).slice(known);
+      const timesBusy = busy().map((times, i) => times - busyBefore[i]);
+      await on();
+      const ownOf = (one) => offs.filter(({ device, none }) => device === GATES[one] && !none);
+      const missed = what.filter((one) =>
+        ownOf(one).some(({ at }) => !(arrived[one] >= at - pressed - AT_MOST))
+      );
+      const lost = [
+        ...(met.worst === Infinity ? ['they did not decode each other before'] : []),
+        ...(stayed ? [] : ['the browser was not in the call at the media server all along']),
+        ...missed.map((one) => `the browser did not get the last ${one}`),
+      ];
+      return {
+        arrived,
+        timesBusy,
+        right: timesBusy.every((times) => times === 1) && what.every((one) => ownOf(one).length === 1),
+        ...(lost.length > 0 ? { void: lost } : {}),
+      };
+    };
+    // Each until the browser can say it, three times at most.
+    seen.whileBusy = [];
+    for (const each of [
       {
         what: ['sound'],
         off: () => press('Mute Microphone'),
@@ -871,20 +924,11 @@ try {
         on: () => ask('hold', false),
       },
     ]) {
-      const from = Date.now();
-      await everyoneDecodes(pair, from);
-      outside('busy');
-      await pause(500);
-      await off();
-      const { at } = presses.at(-1);
-      // Three seconds held, and a second later the app's log says when it went off.
-      await pause(6_000);
-      const arrived = await lastArrived(first, app, at);
-      seen.arrivedWhileBusy.push(...what.map((one) => ({ [one]: arrived[one] })));
-      await on();
+      const tries = [];
+      do tries.push(await round(each));
+      while (tries.at(-1).void && tries.length < 3);
+      seen.whileBusy.push(tries);
     }
-    seen.whileBusy = offsIn(appLog()).slice(wasOff);
-    seen.timesBusy = busy().map((times, i) => times - busyBefore[i]);
     const before = lastSounds().length;
     await it.leaveFor(async () => {
       await pause(40_000);
@@ -942,7 +986,7 @@ try {
       () => it.js(`return !document.querySelector('[data-testid="call-stage"]')`),
       PATIENCE
     ).catch(() => false);
-    note(
+    await note(
       'outside',
       seen.before.sound &&
         !seen.before.picture &&
@@ -958,13 +1002,11 @@ try {
         seen.lastSounds.length === 2 &&
         seen.lastSounds.every(({ afterWord }) => stopped(afterWord)) &&
         // How late each was is judged by `note`; here that it was measured, and the thread busy.
-        seen.timesBusy.every((times) => times === 3) &&
+        seen.whileBusy.flat().every(({ right }) => right) &&
         // Nothing came until the thread was free again, after three seconds.
-        seen.arrivedWhileBusy.length === 4 &&
-        seen.arrivedWhileBusy.every((one) => Object.values(one).every((ms) => ms < 2_800)) &&
-        ['microphone', 'camera'].every(
-          (one) => seen.whileBusy.filter((off) => off.device === one && !off.none).length === 2
-        ) &&
+        seen.whileBusy
+          .map((tries) => tries.at(-1))
+          .every((one) => !one.void && Object.values(one.arrived).every((ms) => ms < 2_800)) &&
         back.worst < LIMIT &&
         !!there &&
         !!closed,
@@ -995,7 +1037,7 @@ try {
       const back = await everyoneDecodes(all, Date.now() + 500, 60_000);
       await pause(8_000);
       const stays = await everyoneDecodes(all, Date.now(), 5_000);
-      note(`${name} ${run}`, silent && back.worst < 30_000 && Number.isFinite(stays.worst), {
+      await note(`${name} ${run}`, silent && back.worst < 30_000 && Number.isFinite(stays.worst), {
         silent,
         back: back.times,
         stays: stays.times,
@@ -1015,7 +1057,7 @@ try {
       // One that is not judged: a new simulator, and a browser's first call in it, take far longer
       // than any after. Only that the two meet.
       const met = await inTwo();
-      note('a call before the first case (its times are not judged)', met.worst < Infinity, {
+      await note('a call before the first case (its times are not judged)', met.worst < Infinity, {
         times: met.times,
       });
       await out();
@@ -1065,7 +1107,7 @@ try {
           sendsKey: key.sent - backAt,
           opened: openedAfter({ opened, start: backAt, came: key.came }),
         };
-        note(
+        await note(
           `torn after ${tear}, ${slow} each way`,
           Object.values(took).every((one) => one < most) && stays.worst < Infinity && anew <= 2,
           {
@@ -1104,7 +1146,7 @@ try {
       const backAt = line.tear(false);
       const on = await everyoneDecodes([app, first], backAt + 200, 60_000 * SLOW);
       const most = (6_000 + 8 * 300) * SLOW;
-      note(`turned on while the line was ${way}`, on.worst < most, {
+      await note(`turned on while the line was ${way}`, on.worst < most, {
         on: on.times,
         most,
         line: line.seen
@@ -1148,7 +1190,7 @@ try {
         () => line.seen.some((one) => one.at > at && one.what.startsWith('> mute')),
         PATIENCE
       ).catch(() => false);
-      note(`line ${way}`, back < 40_000 * SLOW && told, {
+      await note(`line ${way}`, back < 40_000 * SLOW && told, {
         back,
         told,
         line: line.seen
@@ -1351,7 +1393,7 @@ try {
         const { passed, details } = await pressed(acts);
         done = { passed, void: false, details: { again: true, ...details } };
       }
-      note(`torn, ${acts}`, done.passed, done.details);
+      await note(`torn, ${acts}`, done.passed, done.details);
       line.slow(0);
       await out();
     }
@@ -1376,7 +1418,7 @@ try {
       await press(buttons.unmute);
       await press(buttons['camera on']);
       const again = await everyoneDecodes([app, first], Date.now(), 20_000 * SLOW);
-      note(
+      await note(
         'off before the first packets',
         kept && !quiet.microphone && !quiet.camera && Number.isFinite(again.worst),
         {
@@ -1459,7 +1501,7 @@ try {
           },
           { ...PATIENCE, interval: 1_000 }
         ).catch(() => {});
-        note(`secret, unencrypted ${run}`, heard.sound >= 5 && heard.picture >= 5, heard);
+        await note(`secret, unencrypted ${run}`, heard.sound >= 5 && heard.picture >= 5, heard);
         await out();
         continue;
       }
@@ -1513,7 +1555,7 @@ try {
         const whole = Object.values(met).every(({ worst }) => worst < Infinity);
         const dark = !still.sound && !still.picture;
         const tried = unmuted >= 2 && republished === 0;
-        note(`secret, ${process.env.BAD_MEDIA} ${run}`, silent && whole && dark && tried, {
+        await note(`secret, ${process.env.BAD_MEDIA} ${run}`, silent && whole && dark && tried, {
           heard,
           still,
           unmuted,
@@ -1537,7 +1579,7 @@ try {
         process.env.PLAIN
           ? one.sound > 10 && one.picture > 5
           : one.sound === 0 && one.picture === 0;
-      note(`secret ${run}`, right(begins) && right(after) && back.worst < 30_000 * SLOW, {
+      await note(`secret ${run}`, right(begins) && right(after) && back.worst < 30_000 * SLOW, {
         begins,
         after,
       });

@@ -62,6 +62,7 @@ final class OwnCalls: NSObject {
         let taken = Hush.taken(by: what, on: on)
         Hush.shared.begin(taken)
         let closed = ProcessInfo.processInfo.systemUptime
+        if !taken.isEmpty { TestSignals.came(press) }
         TestSignals.readSlowly()
         guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)) else {
             return Hush.shared.end(taken)

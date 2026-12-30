@@ -89,6 +89,7 @@ export const testSignals = ({ own, signals, level: loud = 0.24 }) => {
     element.play().catch(() => {});
     audio.createMediaStreamSource(element.srcObject).connect(ear);
     const block = new Float32Array(ear.fftSize);
+    const before = new Float32Array(ear.fftSize);
     const timer = setInterval(() => {
       if (track.readyState === 'ended') {
         clearInterval(timer);
@@ -96,6 +97,9 @@ export const testSignals = ({ own, signals, level: loud = 0.24 }) => {
         return;
       }
       ear.getFloatTimeDomainData(block);
+      // Where the sound stands still the ear gives the same again: that is nothing heard now.
+      if (block.every((value, i) => value === before[i])) return;
+      before.set(block);
       const all = block.reduce((sum, value) => sum + value * value, 0);
       if (all / block.length < Math.min(1e-5, (loud * loud) / 16)) return;
       Object.values(signals).forEach(({ tone }) => {

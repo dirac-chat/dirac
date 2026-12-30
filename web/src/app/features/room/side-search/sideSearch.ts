@@ -32,7 +32,7 @@ export const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100%
 export const COMPACT_HEADER_BELOW = 520;
 /** The room's width (timeline and column) from which the column is offered beside it. */
 export const SIDE_SEARCH_MIN = SEARCH_COLUMN_MIN + TIMELINE_MIN;
-/** The room's width from which the header has room for the search bar. */
+/** The header's width from which it has room for the search bar. */
 export const HEADER_BAR_MIN = 680;
 /** Whether the column fits beside the timeline in a room this wide (0: not measured yet). */
 export const sideSearchFits = (roomWidth: number): boolean =>

@@ -4,6 +4,21 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.37] - 2026-12-29
+
+### Fixes
+
+- Dirac now downloads less message history when you open a room or follow a link to a message. More messages load as you scroll.
+- If you reload or reopen Dirac while a message is still sending, the message no longer appears twice in the room.
+- With chat open beside a call, the room name now stays visible. In narrower windows, a search button replaces the search field so it no longer overlaps the chat.
+- Searching with chat open beside a call used to show no results. The results now appear in place of the chat while the call continues.
+- During a call, links, search results, and notifications for that room now open the chat at the right message or thread.
+- On Android, you no longer get signed out unexpectedly when you press Restart or when Dirac restarts on its own.
+- If you keep Dirac in the Dock on your Mac, it now reuses the same icon when it restarts after an update or a change to your proxy settings. You may still see a second icon when updating to alpha.37.
+- In Firefox, you can now see and hear people who join a call after others have left.
+- On Linux, logging out of your computer or shutting it down could sign you out of Dirac. The app now waits for your session to be saved before it quits.
+- If you host Dirac with Docker, stopping the container could sign people out. Docker now gives Dirac up to three minutes to shut down. If you use your own copy of `compose.yaml`, add `stop_grace_period: 3m` to the `dirac` service.
+
 ## [v2.0.0-alpha.36] - 2026-12-29
 
 ### Fixes

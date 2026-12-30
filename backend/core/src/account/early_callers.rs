@@ -5,9 +5,12 @@
 //!
 //! They are asked for then, each with one small request, and what is answered
 //! is kept beside the stored members, as what a timeline told
-//! ([`MembersTold`](super::members_told::MembersTold)): it shows the call and
-//! nothing more. An open call goes by the stored members alone and asks for
-//! them by itself, whatever was asked here (`Active::learn_callers`).
+//! ([`MembersTold`](super::members_told::MembersTold)). Whoever is in the room
+//! by it counts as in the call wherever that is asked: in the list of rooms, for
+//! a ring, and in the call once it is open here. Only its keys do not go by it:
+//! they go to those the stored members have (`call_members::devices_listed`),
+//! and an open call asks for whom these lack by itself, whatever was asked here
+//! (`Active::learn_callers`).
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -491,8 +494,8 @@ mod tests {
 
     /// Somebody who just came to a room is given the call that runs there, but
     /// not that the one in it is in the room: they are asked for, once, and
-    /// the call is shown where they are. Nothing of it is stored, so that an
-    /// open call and its keys go by what they ask for themselves.
+    /// the call is shown where they are. Nothing of it is stored, as the keys of
+    /// an open call go by the stored members.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_call_is_shown_to_whoever_comes_to_its_room() {
         use std::pin::pin;

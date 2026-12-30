@@ -15,6 +15,9 @@ mod desktop;
 mod linux_notifications;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac_restart;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -296,6 +299,23 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     #[cfg(desktop)]
     if let tauri::RunEvent::ExitRequested { .. } = &event {
         desktop::mark_ending(app);
+    }
+    // The plugins, and the backend with them, have heard of the end before.
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RESTARTS: AtomicBool = AtomicBool::new(false);
+        static AWAY: AtomicBool = AtomicBool::new(false);
+        match &event {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                RESTARTS.store(*code == Some(tauri::RESTART_EXIT_CODE), Ordering::SeqCst);
+                AWAY.store(!desktop::main_window_shown(app), Ordering::SeqCst);
+            }
+            tauri::RunEvent::Exit if RESTARTS.load(Ordering::SeqCst) => {
+                mac_restart::come_back(app, AWAY.load(Ordering::SeqCst));
+            }
+            _ => {}
+        }
     }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {

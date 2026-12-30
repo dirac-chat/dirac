@@ -9,10 +9,13 @@ import {
   BRAM,
   DECK,
   DOV,
+  GARDEN,
   HARBOR,
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { NOW } from './support/mainView.mjs';
+import { message } from './support/mediaFiles.mjs';
 
 const ME = '@robin:example.org';
 const NOTICES = '!notices:example.org';
@@ -408,6 +411,197 @@ await callSuite((check) => {
     await call.sees(true);
     assert.equal(await call.mark(), mark, 'the same call');
   });
+
+  check(
+    'the header of a call beside its chat keeps the name and holds what it shows',
+    { ...inHarbor, screen: { viewport: { width: 1920, height: 800 } } },
+    async (view, call) => {
+      const { page } = view;
+      await call.start();
+      await view.button('Open Chat').click();
+      await view.sees(view.message(PIER));
+      const read = () =>
+        page
+          .locator('header')
+          .filter({ has: view.title })
+          .evaluate((header) => {
+            const own = header.getBoundingClientRect();
+            const search = header.querySelector('[data-testid="room-header-search"]');
+            const parts = [...header.querySelectorAll('button'), search]
+              .filter((one) => one && (one === search || !search?.contains(one)))
+              .map((one) => one.getBoundingClientRect())
+              .filter(({ width }) => width > 0)
+              .sort((a, b) => a.left - b.left);
+            return {
+              over: parts.some(({ left }, index) => index > 0 && left < parts[index - 1].right - 1),
+              out: parts.some(
+                ({ left, right }) => left < own.left - 0.5 || right > own.right + 0.5
+              ),
+              bar: !!search,
+            };
+          });
+      const asSmall = view.button('Search in this room');
+      for (const width of [1920, 1500, 1440, 1360, 1280, 1200, 1130, 1125]) {
+        await page.setViewportSize({ width, height: 800 });
+        const bar = width >= 1500;
+        await eventually(read, { over: false, out: false, bar }, `at ${width}`);
+        assert.equal(await asSmall.count(), bar ? 0 : 1, `one way to search at ${width}`);
+        const { width: name } = await view.title.boundingBox();
+        assert.ok(name >= 60, `${name} px of the name at ${width}`);
+      }
+      // Without the chat the header has the whole room again.
+      await view.button('Close chat').click();
+      await eventually(read, { over: false, out: false, bar: true }, 'the chat closed');
+    }
+  );
+
+  check(
+    'a search sent beside the chat of a call shows its results in its place',
+    { ...inHarbor, screen: { viewport: { width: 1600, height: 800 } } },
+    async (view, call) => {
+      const { page } = view;
+      await call.start();
+      const mark = await call.mark();
+      await view.button('Open Chat').click();
+      await view.sees(view.message(PIER));
+      await page.getByTestId('room-header-search').locator('input').click();
+      await page.keyboard.type('pier');
+      await page.keyboard.press('Enter');
+      await view.sees(page.getByTestId('search-column'), 'the results');
+      assert.equal(await view.button('Close chat').count(), 0);
+      await call.sees(true);
+      assert.equal(await call.mark(), mark, 'the same call');
+    }
+  );
+
+  // A message asked for in the room of a call is shown in the call's chat.
+  const inThread = (body) => ({
+    msgtype: 'm.text',
+    body,
+    'm.relates_to': { rel_type: 'm.thread', event_id: '$planks' },
+  });
+  const findable = [
+    ['change', HARBOR, { encrypted: true }],
+    ['indexRooms', [HARBOR]],
+    ['push', HARBOR, message('inside', inThread('Two are cut'), { threadRoot: '$planks' })],
+    [
+      'setFindings',
+      [
+        ['$order', { msgtype: 'm.text', body: PIER }],
+        ['$inside', inThread('Two are cut')],
+      ].map(([id, content], index) => ({
+        reactions: [],
+        event: {
+          event_id: id,
+          room_id: HARBOR,
+          sender: ADA,
+          origin_server_ts: NOW - (index + 1) * 60_000,
+          type: 'm.room.message',
+          content,
+        },
+      })),
+    ],
+  ];
+  const openResult = async (view, id) => {
+    const row = view.page.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+    await row.getByRole('button', { name: 'Open', exact: true }).click();
+  };
+  const searchBeside = async (view) => {
+    await view.page.getByTestId('room-header-search').locator('input').click();
+    await view.page.keyboard.type('pier');
+    await view.page.keyboard.press('Enter');
+  };
+  const searchOnPage = async (view) => {
+    await view.button('Search in this room').click();
+    await view.page.getByPlaceholder('Search by keyword').fill('pier');
+    await view.page.keyboard.press('Enter');
+  };
+  [
+    { what: 'a result beside the call', width: 1600, search: searchBeside, id: '$order' },
+    { what: 'a result in a thread', width: 1600, search: searchBeside, id: '$inside' },
+    {
+      what: 'a result beside the chat',
+      width: 1600,
+      search: searchBeside,
+      id: '$order',
+      chat: true,
+    },
+    {
+      what: 'a result where the chat covers the call',
+      width: 1100,
+      search: searchBeside,
+      id: '$order',
+    },
+    { what: 'a result of the full page', width: 1000, search: searchOnPage, id: '$order' },
+    { what: 'one in a thread of the full page', width: 1000, search: searchOnPage, id: '$inside' },
+    { what: 'a thread in the list', width: 1600, thread: '$planks', id: '$inside' },
+  ].forEach(({ what, width, search, id, chat, thread }) =>
+    check(
+      `the chat of a call opens at what is asked for: ${what}`,
+      { ...inHarbor, world: findable, screen: { viewport: { width, height: 800 } } },
+      async (view, call) => {
+        const { page } = view;
+        const words = id === '$inside' ? 'Two are cut' : PIER;
+        // Asked as an encrypted room is opened for the first time.
+        await view.button('Keep off').click();
+        await call.start();
+        const mark = await call.mark();
+        if (chat) {
+          await view.button('Open Chat').click();
+          await view.sees(view.message(PIER));
+        }
+        if (thread) {
+          await page.locator(`[data-thread-id="${thread}"]`).getByRole('button').first().click();
+        } else {
+          await search(view);
+          await openResult(view, id);
+        }
+        await view.sees(page.getByTestId('timeline').getByText(words, { exact: true }), words);
+        await view.sees(view.button('Close chat'));
+        assert.equal(await call.mark(), mark, 'the same call');
+        await view.button('Close chat').click();
+        await call.sees(true, 'the call again');
+        if (search === searchBeside) {
+          await view.sees(page.getByTestId('search-column'), 'and the results beside it');
+        }
+      }
+    )
+  );
+
+  [
+    { what: 'a message', id: '$order', words: PIER },
+    { what: 'a message in a thread', id: '$inside', words: 'Two are cut' },
+  ].forEach(({ what, id, words }) =>
+    check(
+      `the chat of a call opens at what a notification tells of: ${what}`,
+      { ...inHarbor, world: findable },
+      async (view, call) => {
+        const { page } = view;
+        await view.button('Keep off').click();
+        await call.start();
+        const mark = await call.mark();
+        const press = async (...told) => {
+          await call.calls('tells', ...told);
+          await eventually(async () => (await call.notified()).length, 1, 'a notification');
+          await page.evaluate(() => window.notified[0].onclick());
+        };
+        await view.row('Trail Notes').click();
+        await call.sees(false, 'another room');
+        // A message of a room without the call leaves the call's chat as it is.
+        await press(GARDEN, '$rain', BRAM, RAIN);
+        await view.sees(view.message(RAIN));
+        await call.bar.getByRole('button', { name: 'Harbor Plans' }).click();
+        await call.sees(true, 'back in the call');
+        assert.equal(await view.button('Close chat').count(), 0, 'its chat is still closed');
+
+        await view.row('Trail Notes').click();
+        await press(HARBOR, id, ADA, words);
+        await view.sees(page.getByTestId('timeline').getByText(words, { exact: true }), words);
+        await view.sees(view.button('Close chat'));
+        assert.equal(await call.mark(), mark, 'the same call');
+      }
+    )
+  );
 
   check('the members and the chat of a call take turns', inHarbor, async (view, call) => {
     await call.start();

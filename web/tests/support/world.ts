@@ -243,6 +243,8 @@ type OpenTimeline = {
   from?: number;
   /** How many of the newest events are not in it yet. */
   behind?: number;
+  /** How many of a thread's newest events are here, if not all (`loadThreadsBy`). */
+  loaded?: number;
   /** For one held back: why it ends once it is let go. */
   refusal?: BackendError;
 };
@@ -377,6 +379,10 @@ export class World {
   private untold?: (() => void)[];
 
   private readonly lateRows = new Map<string, number | null>();
+
+  private threadPage?: number;
+
+  private readonly pauses = new Map<CommandName, number>();
 
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
@@ -713,6 +719,7 @@ export class World {
       const room = this.rooms.get(params.roomId);
       if (!room) return undefined;
       const open: OpenTimeline = { params, fixture: new ListFixture<'timeline'>(backend, []) };
+      if (params.focus.t === 'thread') open.loaded = this.threadPage;
       if (params.focus.t === 'event') {
         const { eventId } = params.focus;
         const index = room.events.findIndex((event) => event.eventId === eventId);
@@ -890,7 +897,7 @@ export class World {
   }
 
   /** What a timeline holds now: its events, and the lines between them. */
-  private itemsOf({ params, from, behind }: OpenTimeline): TimelineItem[] {
+  private itemsOf({ params, from, behind, loaded: some }: OpenTimeline): TimelineItem[] {
     const { events, loaded, details } = this.room(params.roomId);
     const { focus } = params;
     if (focus.t === 'pinned') {
@@ -905,6 +912,10 @@ export class World {
       shown = events.filter(
         (event) => event.eventId === focus.rootId || event.threadRoot === focus.rootId
       );
+      if (some !== undefined && some < shown.length) {
+        start = false;
+        shown = shown.slice(-some);
+      }
     } else {
       const first = focus.t === 'event' ? from ?? 0 : Math.max(0, events.length - loaded);
       const end = focus.t === 'event' ? events.length - (behind ?? 0) : events.length;
@@ -1004,6 +1015,11 @@ export class World {
   private on<M extends CommandName>(method: M, handler: CommandHandler<M>) {
     this.backend.handle(method, async (params, account, id) => {
       await this.letThrough(method);
+      const pause = this.pauses.get(method);
+      if (pause)
+        await new Promise((resolve) => {
+          setTimeout(resolve, pause);
+        });
       return handler(params, account, id);
     });
   }
@@ -1194,6 +1210,15 @@ export class World {
       const open = this.timelines.find(
         ({ params }) => params.roomId === roomId && same(params.focus, focus)
       );
+      if (focus.t === 'thread' && open?.loaded !== undefined) {
+        const { rootId } = focus;
+        const all = room.events.filter(
+          (event) => event.eventId === rootId || event.threadRoot === rootId
+        ).length;
+        open.loaded = Math.min(all, open.loaded + (this.threadPage ?? count));
+        this.refresh(roomId);
+        return { reachedEnd: open.loaded === all };
+      }
       if (focus.t !== 'event' || !open) return { reachedEnd: true };
       if (dir === 'back') open.from = Math.max(0, (open.from ?? 0) - count);
       else open.behind = Math.max(0, (open.behind ?? 0) - count);
@@ -2481,6 +2506,16 @@ export class World {
     this.lateRows.set(roomId, ms);
   }
 
+  /** Threads opened from now on have so many of their newest messages, and load as many at a time. */
+  loadThreadsBy(messages: number) {
+    this.threadPage = messages;
+  }
+
+  /** Answers a command only so many ms after it is asked. */
+  answerAfter(method: CommandName, ms: number) {
+    this.pauses.set(method, ms);
+  }
+
   /**
    * Timelines opened from now on have their messages only once `releaseTimelines`
    * is called: with `again`, also those that were open before.
@@ -2667,6 +2702,8 @@ export type WorldControl = Pick<
   | 'hold'
   | 'release'
   | 'delayRows'
+  | 'answerAfter'
+  | 'loadThreadsBy'
   | 'holdRoom'
   | 'holdTimelines'
   | 'releaseTimelines'
@@ -2767,6 +2804,8 @@ export const controlOf = (world: World): WorldControl => ({
   hold: world.hold.bind(world),
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),
+  answerAfter: world.answerAfter.bind(world),
+  loadThreadsBy: world.loadThreadsBy.bind(world),
   holdRoom: world.holdRoom.bind(world),
   holdTimelines: world.holdTimelines.bind(world),
   releaseTimelines: world.releaseTimelines.bind(world),

@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
 import { layoutFaults } from '../web/tests/support/callLayout.mjs';
 import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
-import { offTimes, offsIn, tooLate } from '../web/tests/support/offLog.mjs';
+import { offTimes, offsIn, tooLate, wordsIn } from '../web/tests/support/offLog.mjs';
+import { testSignals } from '../web/tests/own-call/signals.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
@@ -301,6 +302,73 @@ test('each time a device is turned off is told with its press, and the late ones
   assert.equal(presses.length, 4);
   assert.deepEqual(tooLate(times, 200), [times[3]]);
   assert.deepEqual(tooLate([{ device: 'camera', afterWord: 3, afterPress: 200 }], 200).length, 1);
+});
+
+test('the way of a press to the app is told by its parts', () => {
+  const log = [
+    "INFO x: own call: the word of 1000320: in the second before it the main thread took 270 ms to a turn, over 15 ms before, 4 of them at work, and another one 260 ms",
+    'INFO x: own call: microphone off: the last sound went on -2 ms after the word, at 1000319',
+    "INFO x: own call: the word of 1009010: in the second before it the main thread took 52 ms to a turn, over 0 ms before, 0 of them at work, and another one 51 ms",
+    'INFO x: own call: camera off: the last picture went on 0 ms after the word, at 1009010',
+  ].join('\n');
+  const presses = [{ device: 'microphone', at: 1000000 }, { device: 'camera', at: 1009000 }];
+  // The first of them is another word, from before the press.
+  const times = offTimes(offsIn(log), presses, [999990, 1000030, 1009004], wordsIn(log));
+  assert.deepEqual(times, [
+    {
+      device: 'microphone', afterWord: -2, afterPress: 319, inPage: 30, onItsWay: 291,
+      mainThread: { longest: 270, ended: 15, atWork: 4, another: 260 },
+    },
+    {
+      device: 'camera', afterWord: 0, afterPress: 10, inPage: 4, onItsWay: 6,
+      mainThread: { longest: 52, ended: 0, atWork: 0, another: 51 },
+    },
+  ]);
+});
+
+test('a sound that stands still in the browser is not heard again', (t) => {
+  let sample = 0;
+  let stands = false;
+  const ticks = [];
+  const ear = {
+    fftSize: 2048,
+    getFloatTimeDomainData(block) {
+      if (!stands) sample += 1921;
+      block.forEach((_, i) => { block[i] = 0.1 * Math.sin((2 * Math.PI * 700 * (sample + i)) / 48000); });
+    },
+  };
+  class RTCPeerConnection extends EventTarget {}
+  const page = { RTCPeerConnection };
+  const fakes = {
+    window: page,
+    AudioContext: class {
+      sampleRate = 48000;
+      resume = async () => {};
+      createAnalyser = () => ear;
+      createMediaStreamSource = () => ({ connect() {} });
+    },
+    Audio: class { play = async () => {}; },
+    MediaStream: class {},
+    setInterval: (act) => ticks.push(act),
+  };
+  Object.entries(fakes).forEach(([name, value]) => {
+    const had = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    t.after(() => (had ? Object.defineProperty(globalThis, name, had) : delete globalThis[name]));
+  });
+  testSignals({ own: 'first', signals: { phone: { tone: 700, color: 'blue' } } });
+  const track = { kind: 'audio', readyState: 'live' };
+  new page.RTCPeerConnection().dispatchEvent(Object.assign(new Event('track'), { track }));
+  const heard = () => page.__decoded['tone:700']?.length ?? 0;
+  const listen = () => { for (let i = 0; i < 5; i += 1) ticks.forEach((act) => act()); };
+  listen();
+  assert.equal(heard(), 5);
+  stands = true;
+  listen();
+  assert.equal(heard(), 5);
+  stands = false;
+  listen();
+  assert.equal(heard(), 10);
 });
 
 test('a crash of the app is told by its kind and its place', () => {

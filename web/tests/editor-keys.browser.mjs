@@ -1368,7 +1368,8 @@ await textEditorSuite((check) => {
   check('the placeholder stands in an empty box only', {}, async (editor) => {
     const placeholder = editor.field.getByText('Send a message...', { exact: true });
     assert.equal(await editor.field.getAttribute('aria-label'), 'Send a message...');
-    assert.equal(await placeholder.count(), 1);
+    // It is drawn a moment after the box.
+    await eventually(() => placeholder.count(), 1);
     await editor.field.click();
     await editor.type('a');
     await eventually(() => placeholder.count(), 0);

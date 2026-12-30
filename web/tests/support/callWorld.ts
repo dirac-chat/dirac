@@ -99,6 +99,7 @@ export class CallWorld {
       this.setRings(others, account);
       return null;
     });
+    backend.handle('notifications.canDeliver', async () => ({}));
     if (calls !== null) {
       world.addRoom({
         roomId: VOICE_ROOM,
@@ -217,6 +218,21 @@ export class CallWorld {
     return list !== undefined && list.open > 0;
   }
 
+  /** The backend tells of a message that notifies. */
+  tells(roomId: string, eventId: string, sender: string, body: string, account?: string) {
+    this.world.backend.fixture('notifications', {}, account)?.set({
+      roomId,
+      eventId,
+      sender,
+      type: 'm.room.message',
+      content: { msgtype: 'm.text', body },
+      sound: false,
+      highlight: true,
+      ts: Date.now(),
+      text: body,
+    });
+  }
+
   /** Nobody rings any more: answered on another device, or given up. */
   ringsEnd(account?: string) {
     this.setRings([], account);
@@ -322,6 +338,7 @@ export type CallControl = Pick<
   | 'server'
   | 'inCall'
   | 'ring'
+  | 'tells'
   | 'ringsEnd'
   | 'ringsAgain'
   | 'refuseDecline'
@@ -344,6 +361,7 @@ export const callControlOf = (calls: CallWorld): CallControl => ({
   server: calls.server.bind(calls),
   inCall: calls.inCall.bind(calls),
   ring: calls.ring.bind(calls),
+  tells: calls.tells.bind(calls),
   ringsEnd: calls.ringsEnd.bind(calls),
   ringsAgain: calls.ringsAgain.bind(calls),
   refuseDecline: calls.refuseDecline.bind(calls),

@@ -1,6 +1,8 @@
 import { atom } from 'jotai';
+import type { RoomSummary } from '../../backend/protocol.gen';
 import type { CallAttempt } from '../plugins/call/CallRetry';
 import type { RunningCall } from '../plugins/call/running';
+import { isCallRoom } from './rooms';
 
 const runningAtom = atom<RunningCall | undefined>(undefined);
 
@@ -26,6 +28,16 @@ export const callPlaceAtom = atom<HTMLElement | null>(null);
 
 /** Whether the chat of the call's room is open: one choice for every call. */
 export const callChatAtom = atom(false);
+
+/**
+ * Opens the chat for a message or a thread of the room that is asked for: a
+ * room that shows its call shows its messages nowhere else.
+ */
+export const showInCallChatAtom = atom(null, (get, set, room: RoomSummary | undefined) => {
+  if (room && (isCallRoom(room) || get(runningAtom)?.roomId === room.roomId)) {
+    set(callChatAtom, true);
+  }
+});
 
 /**
  * The room whose call the user asked for and did not get, and why: the

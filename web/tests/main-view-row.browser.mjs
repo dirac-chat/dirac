@@ -641,7 +641,20 @@ await mainViewSuite((check) => {
     assert.ok(run.moved > 500, `moved by ${run.moved}`);
     assert.equal(run.more, 0, 'no row got a bar on the way');
 
-    // The one that stays under the mouse gets its own.
+    // The one that stays under the mouse gets its own. That can be the line of a
+    // day, which has none: then it goes on to a message.
+    await page.evaluate(async (y) => {
+      const timeline = document.querySelector('[data-testid="timeline"]');
+      const isAt = (row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return top + 4 <= y && bottom - 4 >= y;
+      };
+      const rows = () => [...timeline.querySelectorAll('[data-item-id]')];
+      for (let step = 0; step < 20 && !rows().some(isAt); step += 1) {
+        timeline.scrollBy(0, -10);
+        await new Promise(requestAnimationFrame);
+      }
+    }, middle);
     await eventually(
       () =>
         bars.evaluateAll(
@@ -717,7 +730,7 @@ await mainViewSuite((check) => {
 
   check(
     'the menu key opens the menu of the row with the focus',
-    { at, chromium: 'the menu key as a test presses it' },
+    { at, chromium: 'the menu key as a test presses it', notOnMac: 'menu key' },
     async (view) => {
       const { page } = view;
       await view.world('push', HARBOR, {

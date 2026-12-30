@@ -759,11 +759,13 @@ fn carry_file<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
 
 /// Restarts the app for a window whose way to the backend stopped
 /// answering, keeping `carry` (the page's drafts and open views) and the
-/// copies of the files `shares` names for the next start. Asked of the app only: on Android the call reaches it while
-/// nothing reaches the page any more, and the restart goes to Android
-/// directly, not through the looper the page's answers stopped on.
+/// copies of the files `shares` names for the next start. Asked of the app
+/// only: on Android the call reaches it while nothing reaches the page any
+/// more, and the restart goes to Android directly, not through the looper the
+/// page's answers stopped on. Not on the runtime either (`async`), whose
+/// threads the backend may be holding.
 #[tauri::command]
-async fn restart<R: Runtime>(
+fn restart<R: Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, HostState>,
     carry: Option<String>,
@@ -783,9 +785,7 @@ async fn restart<R: Runtime>(
     tracing::warn!("the window stopped hearing from the backend; the app restarts");
     #[cfg(target_os = "android")]
     {
-        tauri::async_runtime::spawn_blocking(notifier::android::restart_app)
-            .await
-            .map_err(|error| error.to_string())?
+        notifier::android::restart_app()
     }
     // An app cannot start itself again on iOS: a new page makes a new way to
     // the backend, and takes what this one kept.
@@ -1466,6 +1466,34 @@ pub(crate) fn default_device_name() -> String {
 /// alike ([`dirac_core::runtime`]): owned here for the life of the process.
 static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
+/// Lets a session renewal under way be stored and none start after it, for
+/// at most `budget`; whether nothing is left to be stored.
+pub(crate) fn close_renewals(backend: Backend, budget: std::time::Duration) -> bool {
+    ends_within(async move { backend.close_renewals().await }, budget)
+}
+
+/// Whether `work` ends within `budget`. Asked on this thread first: what has
+/// nothing to wait for (no renewal is under way) ends there and then, also
+/// while the runtime's own threads hang. Nor does the end of `budget` need
+/// them. Past it `work` goes on.
+fn ends_within(
+    work: impl Future<Output = ()> + Send + 'static,
+    budget: std::time::Duration,
+) -> bool {
+    use futures_util::FutureExt;
+
+    let mut work = work.boxed();
+    if (&mut work).now_or_never().is_some() {
+        return true;
+    }
+    let (ended, wait) = std::sync::mpsc::channel();
+    tauri::async_runtime::spawn(async move {
+        work.await;
+        let _ = ended.send(());
+    });
+    wait.recv_timeout(budget).is_ok()
+}
+
 /// Ends the backend as the app ends: what the page wrote is kept, a session
 /// renewal under way is let finish and be stored, and the syncs end their
 /// requests. Once only; after it the app must end. For the app's exit, and
@@ -1486,13 +1514,7 @@ pub fn end<R: Runtime>(app: &AppHandle<R>) {
         // A session renewal under way is let finish and be stored first,
         // and none starts after it: the homeserver may already have spent
         // the refresh token it carries.
-        let renewals = backend.clone();
-        let closing = tauri::async_runtime::spawn(async move {
-            renewals
-                .close_renewals_within(dirac_core::RENEWAL_PATIENCE)
-                .await
-        });
-        if !tauri::async_runtime::block_on(closing).unwrap_or(false) {
+        if !close_renewals(backend.clone(), dirac_core::RENEWAL_PATIENCE) {
             tracing::warn!("a session renewal was still under way as the app ended");
         }
         // The stores survive a hard stop, and what was on its way goes out
@@ -1892,6 +1914,34 @@ mod tests {
             applied = Some(paused);
         });
         assert_eq!(applied, Some(true));
+    }
+
+    /// With nothing to wait for it needs no thread of the runtime, and one
+    /// that hangs does not hold it past its time.
+    #[test]
+    fn work_is_waited_for_only_while_it_is_under_way() {
+        use std::time::{Duration, Instant};
+        const LONG: Duration = Duration::from_secs(60);
+        const SHORT: Duration = Duration::from_millis(100);
+
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let waiter =
+            std::thread::spawn(move || ends_within(async move { drop(ended.await) }, LONG));
+        std::thread::sleep(SHORT);
+        assert!(!waiter.is_finished(), "it did not wait");
+        end.send(()).unwrap();
+        assert!(waiter.join().unwrap());
+
+        let since = Instant::now();
+        assert!(!ends_within(std::future::pending(), SHORT));
+        // Blocks the thread it runs on, as a backend that hangs does.
+        let hangs = async {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_secs(3));
+        };
+        assert!(!ends_within(hangs, SHORT));
+        assert!(ends_within(async {}, Duration::ZERO));
+        assert!(since.elapsed() < Duration::from_secs(2));
     }
 
     fn test_dir() -> PathBuf {

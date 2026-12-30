@@ -342,6 +342,8 @@ export const RESTART = `package chat.dirac.backend
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
+import android.content.ContentProviderClient
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -350,6 +352,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
 import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import chat.dirac.appearance.Appearance
@@ -363,8 +367,8 @@ import java.io.File
 // the old process to have stored any session renewal under way, ends it,
 // waits for it to be gone so that the intent cannot land in it, starts the
 // intent, and ends once the new start has covered it. What the intent
-// grants (a shared file) passes through it. DiracNotifications.restartApp
-// starts it as well, by its name and those of NEXT and PID.
+// grants (a shared file) passes through it. The page's Restart starts it
+// as well (\`app\`).
 //
 // Android can drop that start with the old process, which it may still be
 // letting go of. Restart is then in front again, and starts the intent once
@@ -382,6 +386,9 @@ class Restart : ComponentActivity() {
     // the store after it (RENEWAL_PATIENCE in the backend). The homeserver
     // may already have spent the refresh token the renewal carries.
     private const val RENEWAL_BUDGET_MS = 130_000L
+
+    // How long this window waits before it holds the old process (\`hold\`).
+    private const val HOLD_AFTER_MS = 2000L
 
     // How often the intent is started at most, and how long this window is
     // in front after the first start before the next: twice as long after
@@ -405,14 +412,35 @@ class Restart : ComponentActivity() {
     // Called in the old process before \`activity\` runs anything. The
     // activity is left with an empty intent and finishes at once, or once
     // Restart covers it (\`leaving\`); Restart carries its intent to the new
-    // process. Its renewals are closed on a thread of their own, which leaves
-    // a file for Restart once they are, and ends the process itself if
+    // process. Another activity created meanwhile starts over the same way.
+    fun over(activity: Activity) {
+      val next = Intent(activity.intent)
+        .setComponent(activity.componentName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+      // Nothing of the intent (a shared file, a tapped notification) reaches
+      // this process: Tauri reads it in the activity's onCreate.
+      activity.intent = Intent()
+      leave(activity, next)
+    }
+
+    // The page's Restart, for a window whose way to the backend stopped
+    // answering (the webview's looper let go of it, which only a new process
+    // mends): the app starts anew. Called from the backend, on any thread.
+    @JvmStatic
+    fun app(context: Context) {
+      val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+      leave(context, Intent.makeRestartActivityTask(launch.component ?: return))
+    }
+
+    // Has Restart start \`next\` once this process is ended. Its renewals are
+    // closed on a thread of their own, which leaves a file for Restart once
+    // they are, at once if none is under way, and ends the process itself if
     // Restart has not a few seconds later. Nothing waits on the main thread:
     // the process keeps answering Android (a push, a broadcast) until it is
     // ended.
-    // Another activity created meanwhile starts over the same way.
-    fun over(activity: Activity) {
-      val ready = File(activity.cacheDir, "restart-ready-" + Process.myPid())
+    @Synchronized
+    private fun leave(context: Context, next: Intent) {
+      val ready = File(context.cacheDir, "restart-ready-" + Process.myPid())
       if (!leaving) {
         leaving = true
         ready.delete()
@@ -426,19 +454,13 @@ class Restart : ComponentActivity() {
           Process.killProcess(Process.myPid())
         }.start()
       }
-      val next = Intent(activity.intent)
-        .setComponent(activity.componentName)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-      val restart = Intent(activity, Restart::class.java)
+      val restart = Intent(context, Restart::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         .putExtra(NEXT, next)
         .putExtra(PID, Process.myPid())
         .putExtra(READY, ready.absolutePath)
       granting(next, restart)
-      // Nothing of the intent (a shared file, a tapped notification) reaches
-      // this process: Tauri reads it in the activity's onCreate.
-      activity.intent = Intent()
-      activity.startActivity(restart)
+      context.startActivity(restart)
     }
 
     // Gives \`to\` the read and write grants \`from\` carries, on the same
@@ -499,6 +521,23 @@ class Restart : ComponentActivity() {
 
   private fun screenOn() = getSystemService(PowerManager::class.java).isInteractive
 
+  // Whether the app's process \`pid\` is there: signal 0 only asks. Not by
+  // /proc, where Android hides an app that is not debuggable from its own
+  // other processes as well.
+  private fun alive(pid: Int) = try {
+    Os.kill(pid, 0)
+    true
+  } catch (_: ErrnoException) {
+    false
+  }
+
+  // Android freezes a process none of whose windows is left after some ten
+  // seconds, and the answer to a renewal would never reach the old one. As
+  // long as this window is in front and uses something of that process, the
+  // provider of the app's files, it is not frozen.
+  private fun hold() =
+    contentResolver.acquireUnstableContentProviderClient(packageName + ".fileprovider")
+
   // Off the main thread, which keeps this window answering while it waits.
   private fun restart() {
     val old = intent.getIntExtra(PID, 0)
@@ -508,11 +547,15 @@ class Restart : ComponentActivity() {
         // The old process first stores a session renewal under way
         // (\`over\`), unless it is gone already.
         val stored = SystemClock.uptimeMillis() + RENEWAL_BUDGET_MS + 1000
-        while (ready != null && !ready.exists() && File("/proc/" + old).exists() &&
+        val long = SystemClock.uptimeMillis() + HOLD_AFTER_MS
+        var held: ContentProviderClient? = null
+        while (ready != null && !ready.exists() && alive(old) &&
           SystemClock.uptimeMillis() < stored
         ) {
+          if (held == null && SystemClock.uptimeMillis() > long) held = hold()
           SystemClock.sleep(20)
         }
+        held?.close()
         ready?.delete()
         Process.killProcess(old)
         // Gone, and known to be gone: an activity started while Android still
@@ -520,7 +563,7 @@ class Restart : ComponentActivity() {
         val activities = getSystemService(ActivityManager::class.java)
         val until = SystemClock.uptimeMillis() + 5000
         while (SystemClock.uptimeMillis() < until &&
-          (File("/proc/" + old).exists() || activities.runningAppProcesses.orEmpty().any { it.pid == old })
+          (alive(old) || activities.runningAppProcesses.orEmpty().any { it.pid == old })
         ) {
           SystemClock.sleep(10)
         }
@@ -591,6 +634,7 @@ class Restart : ComponentActivity() {
 // Rust by name, on whatever implements it.
 export const DIRAC_BACKEND_RULES = `# DiracBackend (scripts/prepare-android-backend.mjs): Rust calls these by name.
 -keep class chat.dirac.backend.DiracBackend { native <methods>; }
+-keep class chat.dirac.backend.Restart { public static void app(android.content.Context); }
 -keep interface chat.dirac.backend.PushDone { *; }
 -keepclassmembers class * implements chat.dirac.backend.PushDone { void done(boolean); }
 `;

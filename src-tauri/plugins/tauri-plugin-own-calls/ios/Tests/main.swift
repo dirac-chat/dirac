@@ -1,7 +1,7 @@
 // The rules of a call that need neither LiveKit nor a phone, the same as in
 // Android's `CallDevicesTest.kt` and `GivenTest.kt`. On a Mac:
 //
-//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn}.swift ios/Tests/main.swift -o rules && ./rules
+//   swiftc ios/Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift ios/Tests/main.swift -o rules && ./rules
 
 import Foundation
 
@@ -285,6 +285,24 @@ do {
         && Hush.taken(outside: "mute") == [.voice] && Hush.taken(outside: "unmute").isEmpty && Hush.taken(outside: "resume").isEmpty)
     check("turning on takes nothing", ["microphone", "camera", "sound"].allSatisfy { Hush.taken(by: $0, on: true).isEmpty }
         && Hush.taken(by: "hold", on: false).isEmpty && Hush.taken(by: "flip", on: false).isEmpty)
+}
+
+do {
+    var main = Turns()
+    for i in 0 ... 20 { main.turn(at: 10 + Double(i) * 0.05, worked: Double(i) * 0.001) }
+    let fine = main.longest(until: 11.02, worked: 0.021)
+    check("a thread that turns is on time", fine.took < 0.06)
+    // It stands for 0.4 s, and its turn is taken just before the word.
+    main.turn(at: 11.4, worked: 0.03)
+    let held = main.longest(until: 11.401, worked: 0.031)
+    check("a standstill shows although a turn came before the word", abs(held.took - 0.4) < 0.001)
+    check("and that it was over just before", held.ended < 0.002)
+    check("and that it was not at work", abs(held.worked - 0.01) < 0.001)
+    let lasts = main.longest(until: 12, worked: 0.6)
+    check("one that still lasts shows too", abs(lasts.took - 0.6) < 0.001 && lasts.ended == 0)
+    check("one that was over before a press is told as that", abs(main.longest(until: 11.7, worked: 0.03).ended - 0.3) < 0.001)
+    for i in 1 ... 30 { main.turn(at: 11.4 + Double(i) * 0.05, worked: 0.03) }
+    check("one from long before does not", main.longest(until: 12.91, worked: 0.03).took < 0.06)
 }
 
 // A server that is slow to be told of a picture, as LiveKit has it: it refuses what is asked meanwhile.
