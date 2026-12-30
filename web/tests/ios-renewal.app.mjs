@@ -177,6 +177,7 @@ try {
     });
     const renewals = gate.renewed;
     gate.expireAfter = /\/rooms\/[^/]+\/messages$/;
+    const timeUp = said(TIME_UP);
     at = Date.now();
     child.stdin.write(
       `${JSON.stringify({
@@ -194,7 +195,6 @@ try {
     // The app holds on to its time by itself: the login could live without,
     // had iOS not suspended the app yet.
     const givenBack = said(GIVEN_BACK);
-    const timeUp = said(TIME_UP);
     await sleep(1500);
     assert.equal(said(TIME_UP), timeUp, 'iOS ended the time before the answer: nothing is shown');
     assert.equal(said(GIVEN_BACK), givenBack, 'the time was given back during the renewal');
