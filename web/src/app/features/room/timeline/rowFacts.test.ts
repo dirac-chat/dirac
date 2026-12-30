@@ -68,6 +68,20 @@ test('a message is kept as it was sent', () => {
   });
 });
 
+test('what a spoiler hides is not kept, nor told of an earlier text', () => {
+  const hiding = (spoiler: string): JsonValue => ({
+    msgtype: 'm.text',
+    body: 'The code is 1234',
+    format: 'org.matrix.custom.html',
+    formatted_body: `The code is <span ${spoiler}>1234</span>`,
+  });
+  const [plain, named] = ['data-mx-spoiler', 'data-mx-spoiler="film"'].map(hiding);
+  assert.equal(textToKeep(message(plain))?.body, 'The code is [Spoiler]');
+  assert.equal(textToKeep(message(named))?.body, 'The code is [Spoiler: film]');
+  assert.equal(textToKeep(edited('Gone', plain))?.body, 'The code is [Spoiler]');
+  assert.deepEqual(earlierTexts(edited('Gone', named)), ['The code is [Spoiler: film]']);
+});
+
 test('nothing is kept of what is not sent, was edited from an unknown text, or is no message', () => {
   assert.equal(textToKeep(message(said('six'), { eventId: undefined })), undefined);
   assert.equal(textToKeep(edited('eight')), undefined);

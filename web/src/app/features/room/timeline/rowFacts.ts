@@ -33,12 +33,12 @@ export const earlierTexts = ({ body, previousContents }: EventItem): string[] =>
   return Array.from(new Set(shown));
 };
 
-/** What this device is to keep of a message, to show it after it is deleted. */
+/** What this device is to keep of a message, to show it after it is deleted: its spoilers are named. */
 export const textToKeep = (item: EventItem): { body: string; msgtype?: string } | undefined => {
   const content = item.eventId ? sentContent(item) : undefined;
   return content === undefined
     ? undefined
-    : { body: textOf(content, 'body') ?? '', msgtype: textOf(content, 'msgtype') };
+    : { body: plainBodyOf(fieldsOf(content)) ?? '', msgtype: textOf(content, 'msgtype') };
 };
 
 /** The type of an event, also of those that the backend names by what they tell. */
