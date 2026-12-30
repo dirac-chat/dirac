@@ -349,6 +349,37 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('messages that were pinned show under the line at full strength', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world(
+      'push',
+      HARBOR,
+      state('$pinned', 'm.room.pinned_events', { pinned: ['$pier', '$tides'] }),
+      state('$topic', 'm.room.topic', { topic: 'Planks first' })
+    );
+    const line = rowOf(view, 'pinned');
+    await line.getByText(PIER).waitFor();
+    await line.getByText(TIDES).waitFor();
+    /** How strong a text is drawn, with all that is around it in its row, and whether that is a paragraph. */
+    const drawn = (text) =>
+      text.evaluate((one) => {
+        const button = one.closest('button');
+        let strength = 1;
+        for (let up = button ?? one; up && !up.hasAttribute('data-item-id'); up = up.parentElement)
+          strength *= Number(getComputedStyle(up).opacity);
+        return { strength: strength.toFixed(2), button: !!button, within: !!button?.closest('p') };
+      });
+    for (const words of [PIER, TIDES])
+      assert.deepEqual(await drawn(line.getByText(words)), {
+        strength: '1.00',
+        button: true,
+        within: false,
+      });
+    // A plain text is a little fainter.
+    const topic = await drawn(rowOf(view, 'topic').getByText('Planks first'));
+    assert.deepEqual([topic.strength, topic.button], ['0.90', false]);
+  });
+
   check('what a message said before is shown and hidden again', { at }, async (view) => {
     await view.message(PIER).waitFor();
     await view.world('patch', HARBOR, '$tides', {

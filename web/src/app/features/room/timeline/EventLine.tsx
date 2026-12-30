@@ -158,10 +158,13 @@ export function EventLine({
             <Text size="T300" priority="300">
               {body}
             </Text>
-            {details && (
+            {/* What is more than a text brings its own look. */}
+            {typeof details === 'string' && details ? (
               <Text size="T200" priority="400">
                 {details}
               </Text>
+            ) : (
+              details
             )}
             {(unknown || ctx.showDeveloperTools) && <DeveloperInfo item={item} ctx={ctx} />}
           </Box>
