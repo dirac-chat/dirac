@@ -14,7 +14,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { desktopTabHost, SERVER_BASE, serverHostAvailable } from '../../backend/serverHost';
-import { isAndroid, isIOS, mobileOrTablet } from '../utils/user-agent';
+import { isAndroid, isIOS, mobileOrTablet, ua } from '../utils/user-agent';
 
 type TauriWindow = Window & {
   __TAURI__?: unknown;
@@ -307,6 +307,14 @@ export const sessionsKeptBy = (): 'android' | 'ios' | 'desktop' | 'server' | 'br
  * A browser lets the composer go first, or says that the page ends.
  */
 export const pageMayEndUnheard = (): boolean => isTauriApp();
+
+/**
+ * Who gives the page the files and pictures the user pastes: the paste event
+ * itself, or in the Linux app's window the app
+ * (`src-tauri/src/pasted_files.rs`), as WebKitGTK leaves them out of it.
+ */
+export const pastedFilesFrom = (): 'event' | 'app' =>
+  isDesktopApp() && ua().os.name === 'Linux' ? 'app' : 'event';
 
 /**
  * What a browser cannot do that one of the apps does, each with why: the

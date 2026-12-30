@@ -200,7 +200,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (chosen) latestGive.current(Array.isArray(chosen) ? chosen : [chosen], [], draftId);
     };
     const isDragOver = useFileDropZone(fileDropContainerRef, give);
-    const handlePaste = useFilePasteHandler(give);
+    const handlePaste = useFilePasteHandler(give, draftId);
 
     // --- The text -----------------------------------------------------------------
 
