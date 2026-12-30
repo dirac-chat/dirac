@@ -76,9 +76,10 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 # notification click comes with.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 base64 = "0.23"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["rt", "signal", "sync", "time"] }
 futures-util = "0.3"
 gtk = "0.18"
+libc = "0.2"
 
 # WebView2's capture settings (see webview2_capture): the versions wry uses.
 [target.'cfg(windows)'.dependencies]
