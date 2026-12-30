@@ -14965,6 +14965,9 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
         .await;
     let error = refused.expect_err("someone else's vote is not given out");
     assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+    ui.try_request::<p::EventItemGet>(Some(&frank), vote_alone())
+        .await
+        .expect_err("the vote as a timeline has it");
     let own = ui.request::<p::EventRaw>(Some(&grace), vote_alone()).await;
     assert_eq!(own["sender"], grace.as_str(), "{own}");
 

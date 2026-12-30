@@ -4631,6 +4631,11 @@ impl Active {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
         let (event, raw, shown, _, edits) = self.with_edits(&room, &id, params.fresh, None).await?;
+        // Someone else's vote, as `event.raw` has it: on its own, as a pin, it
+        // would tell who chose what.
+        if others_vote(&raw, &self.user_id) {
+            return Err(BackendError::not_found("no such event"));
+        }
         // Nothing of a user the account ignores: their message cannot be
         // loaded, as the homeserver no longer gives it (a pinned message, a
         // quote in a search result).

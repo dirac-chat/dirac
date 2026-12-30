@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventItem } from '../../../backend/protocol.gen';
-import { keptPreviewOf, previewOf, previewOfRawEvent } from './eventPreviewText';
+import { keptPreviewOf, previewOf } from './eventPreviewText';
 
-const message = (body: string, extra: Record<string, unknown> = {}) => ({
-  type: 'm.room.message',
-  sender: '@ada:example.org',
-  event_id: '$pinned',
-  content: { msgtype: 'm.text', body },
-  ...extra,
-});
+const item = (body: EventItem['body']): EventItem =>
+  ({ id: 'i', eventId: '$pinned', sender: '@ada:example.org', body } as unknown as EventItem);
+const message = (body: string) =>
+  item({ t: 'message', eventType: 'm.room.message', content: { msgtype: 'm.text', body } });
+const said = (loose: EventItem | null | undefined) => previewOf(undefined, undefined, loose);
 
 test('a pinned message shows its sender and text', () => {
-  assert.deepEqual(previewOfRawEvent(message('Meeting at noon')), {
+  assert.deepEqual(said(message('Meeting at noon')), {
     sender: '@ada:example.org',
     body: 'Meeting at noon',
     muted: false,
@@ -20,77 +18,45 @@ test('a pinned message shows its sender and text', () => {
 });
 
 test('a message still loading or out of reach says so', () => {
-  assert.equal(previewOfRawEvent(undefined).body, 'Loading message…');
-  assert.equal(previewOfRawEvent(null).body, 'Message unavailable');
+  assert.deepEqual(said(undefined), { body: 'Loading message…', muted: true });
+  assert.deepEqual(said(null), { body: 'Message unavailable', muted: true });
 });
 
 test('a deleted message says it was deleted', () => {
-  const preview = previewOfRawEvent(
-    message('', { content: {}, unsigned: { redacted_because: { type: 'm.room.redaction' } } })
-  );
+  const preview = said(item({ t: 'redacted' }));
   assert.equal(preview.body, 'Message deleted');
   assert.equal(preview.muted, true);
 });
 
-test('the latest edit the homeserver bundled is shown', () => {
-  const preview = previewOfRawEvent(
-    message('Meeting at noon', {
-      unsigned: {
-        'm.relations': {
-          'm.replace': {
-            content: { 'm.new_content': { msgtype: 'm.text', body: 'Meeting at one' } },
-          },
-        },
-      },
-    })
-  );
-  assert.equal(preview.body, 'Meeting at one');
-});
-
 test('a message this device cannot decrypt says so', () => {
-  assert.deepEqual(
-    previewOfRawEvent({
-      type: 'm.room.encrypted',
-      sender: '@ada:example.org',
-      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'AwgA' },
-    }),
-    { sender: '@ada:example.org', body: 'This message couldn’t be decrypted.', muted: true }
-  );
+  assert.deepEqual(said(item({ t: 'utd', cause: 'unknown' })), {
+    sender: '@ada:example.org',
+    body: 'This message couldn’t be decrypted.',
+    muted: true,
+  });
 });
 
-const item = (body: EventItem['body']): EventItem =>
-  ({ id: 'i', eventId: '$pinned', sender: '@ada:example.org', body } as unknown as EventItem);
-
-test('the message as the timeline shows it now beats the copy fetched before', () => {
-  const fetched = message('Meeting at noon');
-  assert.equal(previewOf(item({ t: 'redacted' }), undefined, fetched).body, 'Message deleted');
-  const edited = item({
-    t: 'message',
-    eventType: 'm.room.message',
-    content: { msgtype: 'm.text', body: 'Meeting at one' },
-  });
-  assert.equal(previewOf(undefined, edited, fetched).body, 'Meeting at one');
+test('the message as the timeline shows it now beats the copy read before', () => {
+  const loose = message('Meeting at noon');
+  assert.equal(previewOf(item({ t: 'redacted' }), undefined, loose).body, 'Message deleted');
+  assert.equal(previewOf(undefined, message('Meeting at one'), loose).body, 'Meeting at one');
   assert.equal(
-    previewOf(undefined, item({ t: 'utd', cause: 'unknown' }), fetched).body,
+    previewOf(undefined, item({ t: 'utd', cause: 'unknown' }), loose).body,
     'This message couldn’t be decrypted.'
   );
-  assert.equal(previewOf(undefined, undefined, fetched).body, 'Meeting at noon');
+  assert.equal(previewOf(undefined, undefined, loose).body, 'Meeting at noon');
 });
 
 test('a preview keeps its last source while no source has the event', () => {
-  const pinned = item({
-    t: 'message',
-    eventType: 'm.room.message',
-    content: { msgtype: 'm.text', body: 'Meeting at noon' },
-  } as unknown as EventItem['body']);
+  const pinned = message('Meeting at noon');
   const first = keptPreviewOf(undefined, '$pinned', undefined, pinned, undefined);
   assert.equal(first.preview.body, 'Meeting at noon');
-  // The pinned list opens again and the homeserver's copy is on its way.
+  // The pinned list opens again and the event read by itself is on its way.
   const kept = keptPreviewOf(first, '$pinned', undefined, undefined, undefined);
   assert.equal(kept, first);
   // A newer source wins; another event starts over.
-  const fetched = keptPreviewOf(kept, '$pinned', undefined, undefined, message('Meeting at one'));
-  assert.equal(fetched.preview.body, 'Meeting at one');
-  const other = keptPreviewOf(fetched, '$other', undefined, undefined, undefined);
+  const read = keptPreviewOf(kept, '$pinned', undefined, undefined, message('Meeting at one'));
+  assert.equal(read.preview.body, 'Meeting at one');
+  const other = keptPreviewOf(read, '$other', undefined, undefined, undefined);
   assert.equal(other.preview.body, 'Loading message…');
 });
