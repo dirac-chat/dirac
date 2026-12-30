@@ -470,7 +470,7 @@ export function RoomTimeline({
     return undefined;
   }, []);
 
-  const { openedItselfRef } = useNewestEdit({ editor, onEdit, itemsRef });
+  const { openedItselfRef } = useNewestEdit({ editor, onEdit, itemsRef, searching });
   const { showEvent, handleOpenReply } = useShowEvent({
     focus,
     items,

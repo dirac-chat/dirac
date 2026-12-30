@@ -37,10 +37,14 @@ type NewestEditProps = {
   editor: Editor;
   onEdit: (item?: EventItem, byItself?: boolean) => void;
   itemsRef: RefObject<ReadonlyArray<TimelineItem>>;
+  searching: boolean;
 };
-export const useNewestEdit = ({ editor, onEdit, itemsRef }: NewestEditProps) => {
-  // Editing the newest own message with the up arrow.
-  const currentItems = useCallback(() => itemsRef.current, [itemsRef]);
+export const useNewestEdit = ({ editor, onEdit, itemsRef, searching }: NewestEditProps) => {
+  // Editing the newest own message with the up arrow, once the messages are on screen.
+  const currentItems = useCallback(
+    () => (searching ? [] : itemsRef.current),
+    [searching, itemsRef]
+  );
   const openedItselfRef = useRef(false);
   const handleEditNewest = useCallback(
     (item: EventItem) => {

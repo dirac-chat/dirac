@@ -23,13 +23,13 @@ const IPAD = {
 };
 const LONG = '!attic:example.org';
 /** A thread of 1000 messages, of which as many come at a time as fit on a page, each a while after it is asked for. */
-const longThread = (late = 150) => [
+const longThread = (late = 150, newestBy = ADA) => [
   [
     'history',
     LONG,
     Array.from({ length: 1000 }, (_, index) => ({
       id: `$box-${index + 1}`,
-      sender: ADA,
+      sender: index === 999 ? newestBy : ADA,
       text: `Box ${index + 1}`,
       ts: NOW - (1001 - index) * 60_000,
       ...(index > 0 && { threadRoot: '$box-1' }),
@@ -554,6 +554,31 @@ await mainViewSuite((check) => {
       await view.world('release', 'timeline.paginate');
       await view.page.waitForTimeout(1000);
       await view.sees(view.message('Box 1000'), 'it stays there');
+    }
+  );
+
+  check(
+    'the up arrow edits nothing while a thread looks for an old message',
+    // On a phone or tablet the message box itself says what it edits.
+    { at, phone: true, world: longThread(150, '@robin:example.org') },
+    async (view) => {
+      const edits = view.page.getByText('Editing Message');
+      await view.message(PIER).waitFor();
+      await view.world('hold', 'timeline.paginate');
+      await goes(view, `/home/${LONG}/$box-301?thread=$box-1`);
+      await eventually(async () => (await view.asked('timeline.paginate')).length > 0, true);
+      await view.composer.click();
+      await view.page.keyboard.press('ArrowUp');
+      await view.page.waitForTimeout(500);
+      assert.equal(await edits.count(), 0);
+      await view.button('Jump to Latest').click();
+      await view.sees(view.message('Box 1000'));
+      await view.page.waitForTimeout(500);
+      assert.equal(await edits.count(), 0, 'nor afterwards by itself');
+      await view.composer.click();
+      await view.page.keyboard.press('ArrowUp');
+      await edits.waitFor();
+      await view.world('release', 'timeline.paginate');
     }
   );
 
