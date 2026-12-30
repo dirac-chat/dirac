@@ -247,9 +247,10 @@ object DiracBackend {
   }
 
   // A session renewal is under way with none of the app's activities on
-  // screen (called from Rust, on any thread).
+  // screen. Called from Rust by this name, on any thread: Kotlin would add
+  // the module's to that of an internal method.
   @JvmStatic
-  internal fun renewalBegan(context: Context) {
+  fun renewalBegan(context: Context) {
     if (works.get() == 0) RenewalJob.hold(context)
   }
 

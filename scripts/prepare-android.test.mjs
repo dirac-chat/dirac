@@ -525,7 +525,8 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/RenewalJob.kt'), 'utf8'), RENEWAL_JOB);
   assert.match(manifest, /<service android:name="chat\.dirac\.backend\.RenewalJob" android:exported="false" android:permission="android\.permission\.BIND_JOB_SERVICE" \/>/);
   assert.match(RENEWAL_JOB, /DiracBackend\.renewalsEnded\(BUDGET_MS\) \{ jobFinished\(params, false\) \}\s*return true/);
-  assert.match(DIRAC_BACKEND, /fun renewalBegan\(context: Context\) \{\s*if \(works\.get\(\) == 0\) RenewalJob\.hold\(context\)/);
+  // Not internal: Kotlin would name it otherwise, and Rust not find it.
+  assert.match(DIRAC_BACKEND, /@JvmStatic\n  fun renewalBegan\(context: Context\) \{\s*if \(works\.get\(\) == 0\) RenewalJob\.hold\(context\)/);
   assert.match(DIRAC_BACKEND_RULES, /^-keep class chat\.dirac\.backend\.DiracBackend \{ \*\*\* renewalBegan\(android\.content\.Context\); \}$/m);
   const worker = readFileSync(new URL('./android-push/DiracPushWork.kt', import.meta.url), 'utf8');
   assert.match(worker, /DiracBackend\.workBegan\(\)[\s\S]*if \(!DiracPushWork\.renewalsEnded\(store\.arrivals, ::remaining\)\) break[\s\S]*finally \{[^}]*DiracBackend\.workEnded\(context\)\s*\}/);

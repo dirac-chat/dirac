@@ -698,7 +698,6 @@ impl Process {
             let Ok(backend) = process.backend().await else {
                 return;
             };
-            backend.restored().await;
             loop {
                 backend.renewal_began().await;
                 if let Err(error) = crate::notifier::android::hold_for_renewal().await {

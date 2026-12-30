@@ -418,10 +418,8 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 if (store.ready(emptySet(), skipped).isNotEmpty()) continue
                 // Each push told what it had to: the accounts sync for the
                 // app's next opening, until another push comes.
-                if (!syncs.hasNone) {
-                    DiracPushWork.allHandled()
-                    if (syncs.run(store.arrivals, ::remaining)) continue
-                }
+                DiracPushWork.allHandled()
+                if (!syncs.hasNone && syncs.run(store.arrivals, ::remaining)) continue
                 if (!DiracPushWork.renewalsEnded(store.arrivals, ::remaining)) break
             }
             if (failed > 0) debugPushLog(context) { "run failed_count=$failed queued=${store.size()}" }
