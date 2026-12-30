@@ -501,7 +501,11 @@ await mainViewSuite((check) => {
     await view.page.keyboard.press('ArrowUp');
     await view.page.locator('[data-slate-editor]:not([data-editable-name])').waitFor();
     await view.page.keyboard.press('Escape');
-    await view.button('Jump to Latest').click();
+    // The view may be at the end already, where there is nothing to press.
+    await view.page.waitForTimeout(500);
+    const fromEnd = () =>
+      view.timeline.evaluate((one) => one.scrollHeight - one.clientHeight - one.scrollTop);
+    if ((await fromEnd()) > 100) await view.button('Jump to Latest').click();
     await view.sees(view.message('Still here'));
     await rowOf(view, 'sound').locator('img[title]').first().click();
     await view.page.getByRole('button', { name: 'Close image viewer' }).waitFor();
