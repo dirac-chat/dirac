@@ -46,6 +46,8 @@ export const iosApp = async ({
     // for longer than the two minutes it takes otherwise.
     'appium:simulatorStartupTimeout': 600_000,
     'appium:newCommandTimeout': 0,
+    // The system's log, which no suite reads: following it keeps a small Mac busy.
+    'appium:skipLogCapture': true,
     'appium:webviewConnectTimeout': 30_000,
     // The inspector names the app's process, not its identifier.
     'appium:additionalWebviewBundleIds': ['*'],

@@ -38,9 +38,11 @@ if (!homeserver || !account || !udid || !app) {
 const cases = (process.env.IOS_TEST_CASES ?? (wakeCommand ? 'home,push' : 'home')).split(',');
 const bundleId = process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev';
 const PATIENCE = { timeout: 120_000 };
-// Past the time the app takes to be ready to be suspended otherwise (some 13 s
-// after it left), and within what iOS gives it (some 30 s).
-const HELD = 20_000;
+// How long past the time the app takes to be ready to be suspended otherwise
+// (some 13 s after it left) the answer is held, and by when it has to be there:
+// iOS gives the app some 30 s.
+const HELD_ON = 4000;
+const HELD_AT_MOST = 26_000;
 const READY = 'the app is ready to be suspended';
 const LEFT = 'the app left the screen';
 const GIVEN_BACK = 'the app needs no more time off the screen';
@@ -113,7 +115,9 @@ try {
   let at = Date.now();
   await home();
   await until(() => ready() > before, 'the app to be ready to be suspended', 30_000);
-  console.log(`ok: no renewal under way, ready after ${Date.now() - at} ms`);
+  const usual = Date.now() - at;
+  console.log(`ok: no renewal under way, ready after ${usual} ms`);
+  assert.ok(usual + HELD_ON < HELD_AT_MOST, 'this Mac is too slow for the time iOS gives');
   await back();
 
   let release = () => undefined;
@@ -125,8 +129,8 @@ try {
     });
     await it.toPage();
     const { taken } = gate;
-    await until(() => gate.taken > taken, 'a request with the new token');
-    await sleep(10_000);
+    await until(() => gate.taken > taken || gate.refused > 0, 'a request with the new token');
+    if (!gate.refused) await sleep(10_000);
     assert.equal(gate.refused, 0, 'a spent refresh token was sent');
     assert.ok(await it.js('return !document.querySelector(arguments[0])', FORM), 'signed out');
     console.log('ok: ended then, it is signed in at its next start');
@@ -142,7 +146,7 @@ try {
     before = ready();
     at = Date.now();
     await home();
-    while (Date.now() - at < HELD) {
+    while (Date.now() - at < usual + HELD_ON) {
       assert.equal(ready(), before, `ready ${Date.now() - at} ms after it left, too early`);
       await sleep(500);
     }
