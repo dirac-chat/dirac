@@ -10,6 +10,7 @@
 // back: the token runs out as the push's message was fetched, the brief sync
 // after it sets the renewal off, and iOS has its answer before the renewal
 // has its own. Ended after that, the app is signed in at its next start.
+// IOS_TEST_CASES takes one of the two ("home", "push").
 //
 // It needs what ios.app.mjs needs, with one simulator (IOS_TEST_UDID), and
 // runs on the Mac of the simulator itself: it reads the app's own log there.
@@ -33,6 +34,7 @@ if (!homeserver || !account || !udid || !app) {
   );
   process.exit(0);
 }
+const cases = (process.env.IOS_TEST_CASES ?? (wakeCommand ? 'home,push' : 'home')).split(',');
 const bundleId = process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev';
 const PATIENCE = { timeout: 120_000 };
 // Past the time the app takes to be ready to be suspended otherwise (some 13 s
@@ -114,24 +116,6 @@ try {
   await back();
 
   let release = () => undefined;
-  gate.hold = new Promise((resolve) => {
-    release = () => resolve(undefined);
-  });
-  const renewed = gate.renewed;
-  gate.expire();
-  await until(() => gate.renewed > renewed, 'a renewal');
-  before = ready();
-  at = Date.now();
-  await home();
-  while (Date.now() - at < HELD) {
-    assert.equal(ready(), before, `ready after ${Date.now() - at} ms, with the renewal under way`);
-    await sleep(500);
-  }
-  const held = Date.now() - at;
-  release();
-  await until(() => ready() > before, 'the app to be ready once the renewal is stored', 10_000);
-  console.log(`ok: held ${held} ms, ready ${Date.now() - at - held} ms after the answer`);
-
   // As iOS may end an app it suspended.
   const endedThen = async () => {
     await it.outside(async () => {
@@ -146,10 +130,30 @@ try {
     assert.ok(await it.js('return !document.querySelector(arguments[0])', FORM), 'signed out');
     console.log('ok: ended then, it is signed in at its next start');
   };
-  await endedThen();
 
-  if (wakeCommand) {
-    assert.ok(other, 'the push needs a second account');
+  if (cases.includes('home')) {
+    gate.hold = new Promise((resolve) => {
+      release = () => resolve(undefined);
+    });
+    const renewed = gate.renewed;
+    gate.expire();
+    await until(() => gate.renewed > renewed, 'a renewal');
+    before = ready();
+    at = Date.now();
+    await home();
+    while (Date.now() - at < HELD) {
+      assert.equal(ready(), before, `ready ${Date.now() - at} ms after it left, too early`);
+      await sleep(500);
+    }
+    const held = Date.now() - at;
+    release();
+    await until(() => ready() > before, 'the app to be ready once the renewal is stored', 10_000);
+    console.log(`ok: held ${held} ms, ready ${Date.now() - at - held} ms after the answer`);
+    await endedThen();
+  }
+
+  if (cases.includes('push')) {
+    assert.ok(wakeCommand && other, 'the push needs IOS_TEST_WAKE and a second account');
     const friend = await device(homeserver, other);
     const room = await friend.createRoom({ preset: 'private_chat', invite: [mine.userId] });
     await mine.join(room);
