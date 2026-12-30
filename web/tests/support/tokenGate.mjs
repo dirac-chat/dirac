@@ -6,7 +6,16 @@
 // refresh token is refused, as delegated authentication refuses one), or
 // 'expireToken' (the access token has run out: a soft logout),
 // 'profileUnavailable' (the profile endpoint fails while everything else works),
-// or 'refuseRefreshOnce' (a valid refresh token is refused once).
+// 'refuseRefreshOnce' (a valid refresh token is refused once), or
+// 'renew' (set by `gate.expire()`: every access token handed out so far has
+// run out, and only what a renewal gives from then on is taken).
+// With `strictRefresh`, every login asks for a refresh token, as a
+// homeserver that always hands one out gives it, and each is taken once: from the moment the
+// homeserver carried a renewal out it is refused (counted in `gate.refused`),
+// whether or not the answer arrived, as some homeservers have it.
+// `gate.hold` keeps the answers to renewals back until it resolves;
+// `gate.renewed` counts those carried out, and `gate.taken` the requests
+// let through with the last token one gave.
 // With `refreshTokens`, a login's answer carries a refresh token also where
 // the homeserver hands out none (Synapse does, when asked); with
 // `noRefreshTokens` it carries none, whatever the homeserver hands out.
@@ -31,18 +40,30 @@ const unknownToken = (softLogout) => ({
 
 /**
  * @param {string} upstream
- * @param {{ refreshTokens?: boolean, noRefreshTokens?: boolean, renewable?: boolean }} [options]
+ * @param {{ refreshTokens?: boolean, noRefreshTokens?: boolean, renewable?: boolean, strictRefresh?: boolean }} [options]
  */
 export const tokenGate = async (
   upstream,
-  { refreshTokens = false, noRefreshTokens = false, renewable = false } = {}
+  { refreshTokens = false, noRefreshTokens = false, renewable = false, strictRefresh = false } = {},
 ) => {
   const gate = {
     mode: 'pass',
     seen: /** @type {string[]} */ ([]),
     times: /** @type {number[]} */ ([]),
     url: '',
+    hold: /** @type {Promise<void> | undefined} */ (undefined),
+    renewed: 0,
+    refused: 0,
+    taken: 0,
+    expire: () => {},
     close: () => {},
+  };
+  const spent = new Set();
+  let fresh;
+  gate.expire = () => {
+    gate.mode = 'renew';
+    gate.taken = 0;
+    fresh = undefined;
   };
   // The fixture can renew the login even where the upstream does not issue
   // refresh tokens. The access token stays valid upstream throughout.
@@ -91,6 +112,16 @@ export const tokenGate = async (
         json(outgoing, 401, unknownToken(true));
         return;
       }
+      if (
+        incoming.method !== 'OPTIONS' &&
+        gate.mode === 'renew' &&
+        authorized &&
+        incoming.headers.authorization !== `Bearer ${fresh}`
+      ) {
+        json(outgoing, 401, unknownToken(true));
+        return;
+      }
+      if (gate.mode === 'renew' && authorized) gate.taken += 1;
       if (incoming.method !== 'OPTIONS' && gate.mode === 'refuseRefresh') {
         if (refresh) {
           json(outgoing, 401, unknownToken(false));
@@ -117,10 +148,18 @@ export const tokenGate = async (
           json(outgoing, 401, unknownToken(false));
           return;
         }
+        const asked = strictRefresh && !refresh;
+        const sent = asked ? JSON.stringify({ ...JSON.parse(body), refresh_token: true }) : body;
+        const spending = refresh && strictRefresh ? JSON.parse(body).refresh_token : undefined;
+        if (spent.has(spending)) {
+          gate.refused += 1;
+          json(outgoing, 401, unknownToken(false));
+          return;
+        }
         const response = await fetch(target, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body,
+          body: sent,
         });
         const answer = await response.json();
         // The app stays on the gate, whatever the homeserver calls itself.
@@ -139,6 +178,12 @@ export const tokenGate = async (
           answer.refresh_token = `gate-refresh-${Date.now()}`;
           answer.expires_in_ms = 60 * 60_000;
         }
+        if (response.ok && refresh) {
+          if (spending) spent.add(spending);
+          fresh = answer.access_token;
+          gate.renewed += 1;
+          await gate.hold;
+        }
         json(outgoing, response.status, answer);
         return;
       }
@@ -148,7 +193,7 @@ export const tokenGate = async (
         (response) => {
           outgoing.writeHead(response.statusCode, response.headers);
           response.pipe(outgoing);
-        }
+        },
       );
       request.on('error', () => outgoing.destroy());
       outgoing.once('close', () => request.destroy());

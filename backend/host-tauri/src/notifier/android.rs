@@ -9,6 +9,7 @@ use jni::{
     Env, JValue, jni_sig, jni_str,
     objects::{JClass, JClassLoader, JObject},
     refs::LoaderContext,
+    strings::JNIStr,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
@@ -174,19 +175,22 @@ impl Output for Android {
     }
 }
 
-/// Starts the app anew (`DiracNotifications.restartApp`): the window's way
-/// to the backend stopped answering. Called on a thread of its own, not on
-/// the looper that stopped.
+/// Starts the app anew (`Restart.app`, `scripts/prepare-android-backend.mjs`):
+/// the window's way to the backend stopped answering. A session renewal under
+/// way is stored first.
 pub fn restart_app() -> Result<(), String> {
-    call(|env, class, context| {
-        env.call_static_method(
-            class,
-            jni_str!("restartApp"),
-            jni_sig!("(Landroid/content/Context;)V"),
-            &[JValue::Object(context)],
-        )?;
-        Ok(())
-    })
+    call_in(
+        jni_str!("chat.dirac.backend.Restart"),
+        |env, class, context| {
+            env.call_static_method(
+                class,
+                jni_str!("app"),
+                jni_sig!("(Landroid/content/Context;)V"),
+                &[JValue::Object(context)],
+            )?;
+            Ok(())
+        },
+    )
 }
 
 /// Puts pictures that came after the post into it. The message is listed
@@ -309,6 +313,17 @@ async fn blocking<T: Send + 'static>(
 fn call<T>(
     work: impl FnOnce(&mut Env, &JClass, &JObject) -> Result<T, jni::errors::Error>,
 ) -> Result<T, String> {
+    call_in(
+        jni_str!("chat.dirac.notifications.DiracNotifications"),
+        work,
+    )
+}
+
+/// The same with the class `name` of the app.
+fn call_in<T>(
+    name: &JNIStr,
+    work: impl FnOnce(&mut Env, &JClass, &JObject) -> Result<T, jni::errors::Error>,
+) -> Result<T, String> {
     let (Some(vm), Some(global)) = (crate::android::vm(), crate::android::context()) else {
         return Err("the app's context is not known yet".to_owned());
     };
@@ -325,11 +340,7 @@ fn call<T>(
             )?
             .l()?;
         let loader = env.cast_local::<JClassLoader>(loader)?;
-        let class = LoaderContext::Loader(&loader).load_class(
-            env,
-            jni_str!("chat.dirac.notifications.DiracNotifications"),
-            true,
-        )?;
+        let class = LoaderContext::Loader(&loader).load_class(env, name, true)?;
         work(env, &class, &context)
     })
     .map_err(|error| error.to_string())

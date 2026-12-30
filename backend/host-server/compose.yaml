@@ -26,6 +26,9 @@ services:
   dirac:
     image: dirac-server
     restart: unless-stopped
+    # Stopping can wait for a homeserver to answer a renewal of a sign-in,
+    # which would be lost with its answer. Mostly it takes a second or two.
+    stop_grace_period: 3m
     environment:
       # Caddy, on this network, says how browsers reached it.
       DIRAC_SERVER_TRUSTED_PROXIES: private

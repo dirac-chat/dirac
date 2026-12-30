@@ -526,7 +526,14 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // ...on a thread of its own, and Restart ends the old process only once
   // that is done (or the old process is gone, or the budget is spent).
   assert.match(RESTART, /Thread \{\s*DiracBackend\.closeRenewals[\s\S]*ready\.createNewFile\(\)/);
-  assert.match(RESTART, /!ready\.exists\(\)[\s\S]*Process\.killProcess\(old\)/);
+  assert.match(RESTART, /!ready\.exists\(\) && alive\(old\)[\s\S]*Process\.killProcess\(old\)/);
+  // Held through a long wait, or Android freezes it; let go of before it is
+  // ended, or Android would start the app again for it.
+  assert.match(RESTART, /if \(held == null && [^\n]*> long\) held = hold\(\)[\s\S]*held\?\.close\(\)[\s\S]*Process\.killProcess\(old\)/);
+  assert.match(RESTART, /acquireUnstableContentProviderClient\(packageName \+ "\.fileprovider"\)/);
+  // /proc hides the old process from Restart in a build that is not debuggable.
+  assert.match(RESTART, /private fun alive\(pid: Int\) = try \{\s*Os\.kill\(pid, 0\)\s*true/);
+  assert.doesNotMatch(RESTART, /File\("\/proc/);
   // Nothing of it waits on the old process's main thread, which must keep
   // answering a push: the thread ends the process if Restart does not.
   const over = RESTART.slice(RESTART.indexOf('fun over('), RESTART.indexOf('private fun granting('));
@@ -547,7 +554,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // Opened again meanwhile, it gives that intent to Restart too.
   assert.match(
     created,
-    /if \(passing\) \{\s*super\.onNewIntent\(Intent\(\)\)\s*this\.intent = intent\s*Restart\.over\(this\)\s*return\s*\}/
+    /if \(Restart\.leaving\) \{\s*super\.onNewIntent\(Intent\(\)\)\s*this\.intent = intent\s*Restart\.over\(this\)\s*return\s*\}/
   );
   assert.match(created, /override fun onStop\(\) \{\s*super\.onStop\(\)\s*if \(passing\) finish\(\)\s*\}/);
   assert.match(RESTART, /val STAYS_UNTIL_COVERED = Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.S\n/);
@@ -559,18 +566,11 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(RESTART, /private fun startAgain\(\) \{\s*if \(!front \|\| isFinishing\) return\s*(?:\/\/[^\n]*\s*)*if \(!screenOn\(\)\) \{\s*looper\.postDelayed\(again, AGAIN_MS\)\s*return\s*\}\s*waits \+= 1\s*[^\n]*\n\s*if \(arrived\(\) \|\| waits >= STARTS\) finish\(\) else startNext\(\)/);
   // Nothing of it stays under the app, to come back up later.
   assert.match(RESTART, /override fun onStop\(\) \{\s*super\.onStop\(\)\s*if \(starts > 0 && [^\n]*arrived\(\)\)\) finish\(\)/);
-  // The restart someone asks for goes the same way. The plugin names the
-  // activity and what it hands it by hand.
-  const notifications = readFileSync(
-    new URL('../src-tauri/plugins/tauri-plugin-notifier/android/src/main/java/DiracNotifications.kt', import.meta.url),
-    'utf8'
-  );
-  const restartApp = notifications.match(/fun restartApp\([\s\S]*?\n {2}\}\n/)?.[0] ?? '';
-  assert.match(restartApp, /setClassName\(context, "chat\.dirac\.backend\.Restart"\)/);
-  for (const [name, value] of [['NEXT', 'Intent.makeRestartActivityTask(component)'], ['PID', 'Process.myPid()']]) {
-    const key = RESTART.match(new RegExp(`val ${name} = "([^"]+)"`))[1];
-    assert.ok(restartApp.includes(`.putExtra("${key}", ${value})`), name);
-  }
+  // The restart someone asks for goes the same way, and so stores a renewal
+  // under way as well; the backend calls it by name.
+  assert.match(over, /@JvmStatic\s*fun app\(context: Context\) \{[^}]*leave\(context, Intent\.makeRestartActivityTask\(/);
+  assert.match(over, /activity\.intent = Intent\(\)\s*leave\(activity, next\)/);
+  assert.match(DIRAC_BACKEND_RULES, /^-keep class chat\.dirac\.backend\.Restart \{ public static void app\(android\.content\.Context\); \}$/m);
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.

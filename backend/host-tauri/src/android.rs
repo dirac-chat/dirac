@@ -450,15 +450,9 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCloseRenewals<
             return Ok(());
         };
         let budget = std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
-        // On a worker; past the budget it goes on there, still holding off
-        // any new renewal, until the process ends.
-        let mut closing =
-            tauri::async_runtime::spawn(async move { backend.close_renewals().await });
-        tauri::async_runtime::block_on(async {
-            if tokio::time::timeout(budget, &mut closing).await.is_err() {
-                tracing::warn!("a session renewal was still under way as the process ended");
-            }
-        });
+        if !crate::close_renewals(backend, budget) {
+            tracing::warn!("a session renewal was still under way as the process ended");
+        }
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
