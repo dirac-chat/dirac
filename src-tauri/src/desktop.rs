@@ -776,6 +776,8 @@ pub fn setup(app: &mut App, away: bool) -> tauri::Result<()> {
         proxy_supported: webview_proxy_supported(),
     });
     answer_tabs(&app_handle);
+    #[cfg(target_os = "linux")]
+    quit_when_told(&app_handle);
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, !away) {
         eprintln!("failed to set initial tray label: {err}");
@@ -1536,6 +1538,56 @@ fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave, asked_in: &[Vi
     match leave {
         Leave::Quit => app.exit(0),
         Leave::Restart => restart(app, asked_in),
+    }
+}
+
+/// How long the app may take to end once the system told it to: longer than
+/// the backend waits for a session renewal to be stored as the app ends
+/// (`dirac_host_tauri::end`).
+#[cfg(target_os = "linux")]
+const TOLD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(150);
+
+/// Quits when the system says so (SIGTERM: the user logs out, the machine
+/// shuts down), without a question, rather than being cut off where it
+/// stands. Told a second time, or past `TOLD_PATIENCE`, it ends at once. On a
+/// thread of its own, which the app's own cannot hold up.
+#[cfg(target_os = "linux")]
+fn quit_when_told(app: &AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let app = app.clone();
+    let listening = move || -> std::io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let mut told = signal(SignalKind::terminate())?;
+            if told.recv().await.is_none() {
+                return Ok(());
+            }
+            let quitting = app.clone();
+            // What keeps the main thread must not keep this one.
+            std::thread::spawn(move || {
+                let state = quitting.state::<DesktopState>();
+                leave_app(&quitting, &state, Leave::Quit, &[]);
+            });
+            let _ = tokio::time::timeout(TOLD_PATIENCE, told.recv()).await;
+            // With what a process ended by the signal says. Not by `exit`: the
+            // main thread may be in there already, held by a library, and a
+            // second one waits for it.
+            // SAFETY: it only ends the process, and no memory is touched.
+            unsafe { libc::_exit(128 + 15) }
+        })
+    };
+    let started = std::thread::Builder::new()
+        .name("told-to-quit".to_owned())
+        .spawn(move || {
+            if let Err(err) = listening() {
+                eprintln!("failed to listen for the system's word to quit: {err}");
+            }
+        });
+    if let Err(err) = started {
+        eprintln!("failed to listen for the system's word to quit: {err}");
     }
 }
 
