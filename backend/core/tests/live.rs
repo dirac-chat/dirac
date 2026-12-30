@@ -14592,6 +14592,16 @@ async fn an_encrypted_message_reads_the_same_in_every_view() {
             .then_some(())
         })
         .await;
+        ui.wait(timeline, "the latest reply below the message", |r| {
+            r.list
+                .iter()
+                .find(|item| item["eventId"] == root.as_str())
+                .filter(|item| {
+                    summary_text(&item["threadSummary"]["latest"]["event"]) == Some("the answer")
+                })
+                .map(|_| ())
+        })
+        .await;
         for fresh in [false, true] {
             for (event_id, expected) in [(&root, expected), (&answer, "the answer")] {
                 let item = ui
@@ -14615,6 +14625,127 @@ async fn an_encrypted_message_reads_the_same_in_every_view() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A message of an encrypted room names the user where its timeline says so:
+/// Recent Mentions and the unread counts go by the encrypted edit of it, not
+/// by one that is not encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_message_names_the_user_the_same_in_every_view() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let (boss_dir, dir) = (data_dir("sealed-names-boss"), data_dir("sealed-names"));
+    let (boss_backend, backend) = (start(&boss_dir).await, start(&dir).await);
+    let (mut boss_ui, mut ui) = (Ui::connect(&boss_backend), Ui::connect(&backend));
+    let boss = login(&mut boss_ui, &homeserver, &accounts[0]).await;
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = joined_from_invitation(
+        &mut boss_ui,
+        &mut ui,
+        (&boss, &me),
+        rooms,
+        json!({
+            "name": "Sealed Names",
+            "preset": "private_chat",
+            "initial_state": [{
+                "type": "m.room.encryption",
+                "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let mentions = p::timeline::MentionsParams {
+        room_id: room_id.clone(),
+        names: false,
+        from: None,
+        until: None,
+        limit: 1000,
+        scan: None,
+    };
+    let naming = json!({
+        "msgtype": "m.text", "body": "hello you", "m.mentions": { "user_ids": [me] },
+    });
+    let (said, item_id) = say_in(&mut boss_ui, &boss, &room_id, Focus::Live, "hello").await;
+    boss_ui
+        .request::<p::RawRequest>(
+            Some(&boss),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-names"
+                ),
+                query: None,
+                body: Some(json!({
+                    "msgtype": "m.text",
+                    "body": "* hello you",
+                    "m.mentions": { "user_ids": [me] },
+                    "m.new_content": naming,
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": said },
+                })),
+            },
+        )
+        .await;
+    say_in(&mut boss_ui, &boss, &room_id, Focus::Live, "after it").await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let shows = |r: &Replica, wanted: &str| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == wanted)
+            .then_some(())
+    };
+    ui.wait(timeline, "what came after the edit", |r| {
+        shows(r, "after it")
+    })
+    .await;
+    ui.wait(rooms, "both messages unread", |r| {
+        (r.keyed.get(&room_id)?["unread"]["messages"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    ui.wait(rooms, "no mention", |r| {
+        (r.keyed.get(&room_id)?["unread"]["mentions"] == 0).then_some(())
+    })
+    .await;
+    let found = ui
+        .request::<p::RoomMentions>(Some(&me), mentions.clone())
+        .await;
+    assert!(found_ids(&found).is_empty(), "{:?}", found_ids(&found));
+
+    boss_ui
+        .request::<p::TimelineEdit>(
+            Some(&boss),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                content: naming,
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+    ui.wait(timeline, "the encrypted edit", |r| shows(r, "hello you"))
+        .await;
+    ui.wait(rooms, "the mention", |r| {
+        (r.keyed.get(&room_id)?["unread"]["mentions"] == 1).then_some(())
+    })
+    .await;
+    let found = ui.request::<p::RoomMentions>(Some(&me), mentions).await;
+    assert_eq!(found_ids(&found), [said]);
+
+    drop((boss_ui, ui));
+    boss_backend.shutdown().await;
+    backend.shutdown().await;
+    for dir in [boss_dir, dir] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The poll of a timeline replica that asks `question`, with its item.
