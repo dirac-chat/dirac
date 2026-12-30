@@ -9,6 +9,7 @@ import {
   BRAM,
   DECK,
   DOV,
+  GARDEN,
   HARBOR,
   callSuite,
   eventually,
@@ -563,6 +564,41 @@ await callSuite((check) => {
         if (search === searchBeside) {
           await view.sees(page.getByTestId('search-column'), 'and the results beside it');
         }
+      }
+    )
+  );
+
+  [
+    { what: 'a message', id: '$order', words: PIER },
+    { what: 'a message in a thread', id: '$inside', words: 'Two are cut' },
+  ].forEach(({ what, id, words }) =>
+    check(
+      `the chat of a call opens at what a notification tells of: ${what}`,
+      { ...inHarbor, world: findable },
+      async (view, call) => {
+        const { page } = view;
+        await view.button('Keep off').click();
+        await call.start();
+        const mark = await call.mark();
+        const press = async (...told) => {
+          await call.calls('tells', ...told);
+          await eventually(async () => (await call.notified()).length, 1, 'a notification');
+          await page.evaluate(() => window.notified[0].onclick());
+        };
+        await view.row('Trail Notes').click();
+        await call.sees(false, 'another room');
+        // A message of a room without the call leaves the call's chat as it is.
+        await press(GARDEN, '$rain', BRAM, RAIN);
+        await view.sees(view.message(RAIN));
+        await call.bar.getByRole('button', { name: 'Harbor Plans' }).click();
+        await call.sees(true, 'back in the call');
+        assert.equal(await view.button('Close chat').count(), 0, 'its chat is still closed');
+
+        await view.row('Trail Notes').click();
+        await press(HARBOR, id, ADA, words);
+        await view.sees(page.getByTestId('timeline').getByText(words, { exact: true }), words);
+        await view.sees(view.button('Close chat'));
+        assert.equal(await call.mark(), mark, 'the same call');
       }
     )
   );

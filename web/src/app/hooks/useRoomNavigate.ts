@@ -144,7 +144,8 @@ export const useRoomNavigate = (parents?: RoomToParents) => {
       ) {
         const spaces = spacesFor(roomId);
         const open = (space: string | undefined) => {
-          if (eventId || threadRootId) {
+          // Not for an address that is only put right: nobody asked for it.
+          if ((eventId || threadRootId) && !isPutRight(options?.state)) {
             store.set(showInCallChatAtom, latest.current.rooms.get(roomId));
           }
           openIn(space, roomId, eventId, queryFor(roomId, threadRootId, extra), options);

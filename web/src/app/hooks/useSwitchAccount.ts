@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useStore } from 'jotai';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { BackendError } from '../../backend/client';
 import type { AccountSummary, RoomSummary, Session } from '../../backend/protocol.gen';
 import type { KeyedStore, StreamStatus, StreamStore, ValueStore } from '../../backend/replica';
 import { useAppBackend } from '../components/BackendLoader';
 import { AppBackend, accountOpening, pickActiveAccount, showableAccount } from '../state/backend';
+import { showInCallChatAtom } from '../state/callEmbed';
 import { chooseRoom } from '../state/leftRoom';
 import {
   AccountDestination,
@@ -268,6 +270,7 @@ type SwitchOptions = {
 
 export const useSwitchAccount = () => {
   const backend = useAppBackend();
+  const atoms = useStore();
   const navigate = useNavigate();
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
   const location = useLocation();
@@ -420,6 +423,9 @@ export const useSwitchAccount = () => {
         const target = summary.account;
         const path = destinationPath(accountView(summary, rail, mobile), place);
         const state = switchState(target, summary.signIn);
+        if (place.kind === 'room' && (place.eventId || place.threadId)) {
+          atoms.set(showInCallChatAtom, rooms.get(place.roomId));
+        }
         arrived();
         if (!switching) {
           const replace = options?.replace || samePath(path, here.current.path);
@@ -456,7 +462,7 @@ export const useSwitchAccount = () => {
         if (attempt === latest) abortLatest = undefined;
       }
     },
-    [backend, navigate, mobile]
+    [backend, atoms, navigate, mobile]
   );
 
   return useCallback(
