@@ -684,7 +684,8 @@ class Restart : ComponentActivity() {
   private var cleared = false
   private var starts = 0
   private var waits = 0
-  // Counts the restarts this window is used for (\`onNewIntent\`).
+  // Counts the restarts this window is used for (\`onNewIntent\`), and its end.
+  @Volatile
   private var round = 0
 
   override fun onCreate(state: Bundle?) {
@@ -716,8 +717,8 @@ class Restart : ComponentActivity() {
     super.onNewIntent(intent)
     if (intent.getIntExtra(PID, 0) != this.intent.getIntExtra(PID, 0)) {
       // Another process starts over, and this window was left behind by the
-      // restart of an earlier one (Home): it begins anew, with nothing of
-      // that one's.
+      // restart of an earlier one, under what covered it when the app was
+      // opened from there: it begins anew, with nothing of that one's.
       setIntent(intent)
       looper.removeCallbacks(again)
       round += 1
@@ -750,9 +751,8 @@ class Restart : ComponentActivity() {
   // Covered by the new start, or left after it: over. Not while it waits:
   // what covers it then may be a question of Android's or a call, after which
   // it is still to start the app. Someone who went to the Home screen is left
-  // there: this window lies under it, in no list, and does nothing unless it
-  // is in front. Only a start lost before the screen went dark waits for it
-  // to be on again.
+  // there: this window does nothing unless it is in front. Only a start lost
+  // before the screen went dark waits for it to be on again.
   override fun onStop() {
     super.onStop()
     if (starts > 0 && (screenOn() || arrived())) finish()
@@ -792,12 +792,14 @@ class Restart : ComponentActivity() {
         val long = SystemClock.uptimeMillis() + HOLD_AFTER_MS
         var held: ContentProviderClient? = null
         while (ready != null && !ready.exists() && alive(old) &&
-          SystemClock.uptimeMillis() < stored
+          SystemClock.uptimeMillis() < stored && mine == round
         ) {
           if (held == null && SystemClock.uptimeMillis() > long) held = hold()
           SystemClock.sleep(20)
         }
         held?.close()
+        // Another window waits for the same files, or for another process.
+        if (mine != round) return@Thread
         ready?.delete()
         if (ready != null) ended = cleared(ready).delete()
         // The app is there again: Android has just given the old process an
@@ -888,6 +890,7 @@ class Restart : ComponentActivity() {
 
   override fun onDestroy() {
     super.onDestroy()
+    round += 1
     windows -= 1
     // Not under a further window, which another restart has opened meanwhile.
     if (windows == 0) Process.killProcess(Process.myPid())
