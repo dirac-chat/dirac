@@ -38,6 +38,7 @@ const keepConnections = () => {
     );
     return all.map(([one, stats]) => ({
       state: one.connectionState,
+      signaling: one.signalingState,
       sends: stats
         .filter(({ type }) => type === 'outbound-rtp')
         .map(

@@ -38,7 +38,8 @@
 //   MEDIA_LOG               the media server's log, for why somebody was let go
 //   SHOTS                   a folder for pictures of the simulator's screen
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
@@ -145,6 +146,17 @@ const results = [];
 let voids = 0;
 /** A case that iOS gave no occasion for. */
 let unproven = false;
+/**
+ * When this process itself stood still for over a second, and the slow line with it: that is no fault
+ * of the app's.
+ */
+const halts = [];
+let turned = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  if (now - turned > 1_250) halts.push(`${new Date(turned).toISOString().slice(11, 23)} ${now - turned} ms`);
+  turned = now;
+}, 250).unref();
 /** What was turned off in the page since the last case, and how much of the app's log that knew. */
 const presses = [];
 let offsTold = 0;
@@ -172,6 +184,7 @@ const note = async (name, passed, details) => {
       ...(late.length > 0 ? { OFF_TOO_LATE: late } : {}),
       ...details,
       ...(off.length > 0 ? { off } : {}),
+      ...(halts.length > 0 ? { testStoodStill: halts.splice(0) } : {}),
     })} ${new Date().toISOString()}`
   );
 };
@@ -299,14 +312,23 @@ const signIn = async (account, userId) => {
   await it.type('input[name="passwordInput"]', account.password);
   await it.click('button[type="submit"]');
 };
+const FOLDER = [
+  'simctl',
+  'get_app_container',
+  udid,
+  process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev',
+  'data',
+];
+const logIn = (folder) => `${folder.trim()}/Library/Caches/dirac.log`;
+/**
+ * Where the app's log is, asked once: `xcrun` takes up to a minute on a slow Mac, and to wait for it
+ * in `appLog` halts all of this process, the slow line to the media server with it.
+ */
+let logFile = logIn((await promisify(execFile)('xcrun', FOLDER)).stdout);
 /** The app's own log, only on the simulator's own Mac. */
 const appLog = () => {
-  const data = execFileSync(
-    'xcrun',
-    ['simctl', 'get_app_container', udid, process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev', 'data'],
-    { encoding: 'utf8' }
-  ).trim();
-  return readFileSync(`${data}/Library/Caches/dirac.log`, 'utf8');
+  if (!existsSync(logFile)) logFile = logIn(execFileSync('xcrun', FOLDER, { encoding: 'utf8' }));
+  return readFileSync(logFile, 'utf8');
 };
 /** When the last sound of the microphone went on for each time it was turned off. */
 const lastSounds = () =>
@@ -602,14 +624,14 @@ try {
       kept.__ticks = [Date.now()];
       kept.__ticking = setInterval(() => kept.__ticks.push(Date.now()), 500);
     });
-  /** When it did for longer than ten seconds: from when, and until when. */
-  const stops = async () => {
+  /** When it did for longer than `ms`: from when, and until when. */
+  const stops = async (ms = 10_000) => {
     // With this moment: a page that only just goes on has not ticked yet.
     const all = await first.page.evaluate(() => [
       .../** @type {any} */ (window).__ticks,
       Date.now(),
     ]);
-    return all.flatMap((at, index) => (at - all[index - 1] > 10_000 ? [[all[index - 1], at]] : []));
+    return all.flatMap((at, index) => (at - all[index - 1] > ms ? [[all[index - 1], at]] : []));
   };
 
   /**
@@ -1259,6 +1281,7 @@ try {
       const until = Date.now();
       const { sound, picture } = await firstAfter(first, app, at);
       const right = !!sound === has.microphone && !!picture === has.camera;
+      const connections = right ? undefined : await first.outgoing();
       // The server needs some 20 s until it lets go whoever it has lost.
       if (!right) await pause(30_000);
       // Where the browser only has no key yet, all that is on is there once the key is.
@@ -1294,10 +1317,18 @@ try {
         ? undefined
         : await memberships(from).catch((error) => [{ who: 'not known', error: error.message }]);
       const decoded = right ? {} : await first.decoded();
+      const PHONE = { sound: `tone:${SIGNALS.phone.tone}`, picture: `picture:${SIGNALS.phone.color}` };
       const lastOf = (what) => {
         const time = decoded[what]?.findLast((one) => one > from);
         return time && time - from;
       };
+      const firstOf = (what) => {
+        const time = decoded[what]?.find((one) => one > from);
+        return time && time - from;
+      };
+      const longest = right
+        ? undefined
+        : (await stops(0)).reduce((most, one) => (one[1] - one[0] > most[1] - most[0] ? one : most), [from, from]);
       const calm = !early && agrees && (begins !== 'deaf' || anew === 1);
       const stood = right ? [] : await stops();
       const stoodBefore = (when) =>
@@ -1362,10 +1393,12 @@ try {
           ...(right
             ? {}
             : {
-                last: {
-                  sound: lastOf(`tone:${SIGNALS.phone.tone}`),
-                  picture: lastOf(`picture:${SIGNALS.phone.color}`),
-                },
+                // What the browser says for itself: when it had the app at all, its connections as
+                // it was judged, and the longest that its page stood still.
+                first: { sound: firstOf(PHONE.sound), picture: firstOf(PHONE.picture) },
+                last: { sound: lastOf(PHONE.sound), picture: lastOf(PHONE.picture) },
+                connections,
+                pageStood: { ms: longest[1] - longest[0], at: longest[0] - from },
                 sending: await whoSends().catch(() => undefined),
               }),
           line: line.seen
@@ -1381,6 +1414,7 @@ try {
       'on>mute,unmute,mute',
       'on>mute;unmute',
       'deaf>mute',
+      ...Array(Number(process.env.UNMUTES_AGAIN ?? 0)).fill('muted>unmute,camera on'),
     ];
     for (const acts of whilePressed ? all : []) {
       let done = await pressed(acts);
