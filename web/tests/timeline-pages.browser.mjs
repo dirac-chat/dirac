@@ -19,8 +19,8 @@ if (process.env.MAIN_VIEW_TEST_BROWSER !== 'webkit') SCREENS.push([', on an iPad
 
 /**
  * The world's long room with `count` events, the newest 60 loaded, or as many
- * as `loaded`. From the first to the last
- * of the `hidden` are none the timeline shows.
+ * as `loaded`. Those from the first to the last of `hidden` are none that it
+ * shows.
  */
 const history = (count, { loaded = 60, hidden: [from, to] = [0, 0] } = {}) => [
   'history',
@@ -230,7 +230,7 @@ await mainViewSuite((check) => {
       const before = await pages(view);
       await eventually(async () => {
         await view.wheel(-20_000);
-        return (await pages(view)) > before + 1;
+        return (await pagesAt(view)).length > before + 1;
       }, true);
       const times = (await pagesAt(view)).slice(before);
       assert.ok(times[1] - times[0] < 600, `${Math.round(times[1] - times[0])} ms`);
