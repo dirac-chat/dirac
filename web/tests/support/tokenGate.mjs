@@ -44,7 +44,7 @@ const unknownToken = (softLogout) => ({
  */
 export const tokenGate = async (
   upstream,
-  { refreshTokens = false, noRefreshTokens = false, renewable = false, strictRefresh = false } = {},
+  { refreshTokens = false, noRefreshTokens = false, renewable = false, strictRefresh = false } = {}
 ) => {
   const gate = {
     mode: 'pass',
@@ -193,7 +193,7 @@ export const tokenGate = async (
         (response) => {
           outgoing.writeHead(response.statusCode, response.headers);
           response.pipe(outgoing);
-        },
+        }
       );
       request.on('error', () => outgoing.destroy());
       outgoing.once('close', () => request.destroy());

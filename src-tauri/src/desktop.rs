@@ -53,6 +53,40 @@ pub fn mark_ending(app: &AppHandle) {
     }
 }
 
+/// Takes the windows off the screen as the app quits: it may still wait for a
+/// session renewal to be stored (`dirac_host_tauri::end`), and its windows
+/// answer nothing meanwhile. On the main thread, which waits next: what is
+/// asked of the system here is sent at once, as no turn of the main loop
+/// comes to do it (on Linux not even `hide` itself is carried out before one).
+pub fn leave_the_screen(app: &AppHandle) {
+    for window in app.webview_windows().values() {
+        // In full screen on macOS a hidden window leaves its space behind,
+        // black, until the app has ended.
+        #[cfg(target_os = "macos")]
+        if window.is_fullscreen().unwrap_or(false) {
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        let hidden = window
+            .gtk_window()
+            .map(|window| gtk::prelude::WidgetExt::hide(&window));
+        #[cfg(not(target_os = "linux"))]
+        let hidden = window.hide();
+        if let Err(err) = hidden {
+            eprintln!("failed to hide a window as the app quits: {err}");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.flush();
+    }
+    // SAFETY: a class method without arguments, on the main thread.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let _: () = objc2::msg_send![objc2::class!(CATransaction), flush];
+    }
+}
+
 /// Dirac was started again while this copy runs. Shows the window, and says
 /// whether that start is served: not by a copy that is ending, whose window
 /// goes or is gone. Not on the main thread on Linux and macOS.
@@ -80,6 +114,14 @@ pub fn take_second_start(app: &AppHandle) -> bool {
 /// a new copy rather than being handed to this one, which can no longer
 /// show a window, and the tray icon goes with the windows.
 pub fn let_go_as_the_app_ends(app: &AppHandle) {
+    // An end nobody asked the app for, as Quit from the Dock is
+    // (`hold_exit_request`): the windows are still there.
+    let asked_for = app
+        .try_state::<DesktopState>()
+        .is_some_and(|state| state.is_quitting.load(Ordering::SeqCst));
+    if !asked_for {
+        leave_the_screen(app);
+    }
     mark_ending(app);
     tauri_plugin_single_instance::destroy(app);
     let _ = app.remove_tray_by_id(TRAY_ID);
