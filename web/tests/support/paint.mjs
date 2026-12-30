@@ -3,7 +3,8 @@
 
 /**
  * What the elements found by `selector` within `root` paint, each one by itself:
- * places are from the upper left corner of the element.
+ * places are from the upper left corner of the element. What is set in the
+ * system's own fixed-width font is `system`: the app brings no such font.
  * @param {import('playwright-core').Locator} root
  * @param {string} selector
  */
@@ -19,7 +20,7 @@ export const paintOf = (root, selector) =>
         px(box.height),
       ];
       const clear = (color) => color === 'transparent' || /, 0\)$/.test(color);
-      /** @type {{ what: string, at: number[], look: string }[]} */
+      /** @type {{ what: string, at: number[], look: string, system?: boolean }[]} */
       const painted = [];
       const walk = (element, faded) => {
         const style = getComputedStyle(element);
@@ -27,6 +28,7 @@ export const paintOf = (root, selector) =>
         // One that only holds others has no box of its own.
         const none = style.display !== 'contents' && (box.width === 0 || box.height === 0);
         if (style.visibility === 'hidden' || none) return;
+        const system = style.fontFamily === 'monospace' ? { system: true } : {};
         const opacity = faded * Number(style.opacity);
         const fade = opacity === 1 ? '' : ` at ${Math.round(opacity * 100)}%`;
         if (element.tagName === 'svg') {
@@ -51,6 +53,7 @@ export const paintOf = (root, selector) =>
             look: `${filled ? style.backgroundColor : 'clear'}, edge ${edge}, corners ${
               style.borderTopLeftRadius
             }${fade}`,
+            ...system,
           });
         }
         element.childNodes.forEach((child) => {
@@ -67,6 +70,7 @@ export const paintOf = (root, selector) =>
             what: words,
             at: place(range.getBoundingClientRect()),
             look: `${style.color}, ${style.fontSize} ${style.fontWeight}${struck}${fade}`,
+            ...system,
           });
         });
       };
