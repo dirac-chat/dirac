@@ -278,6 +278,9 @@ export const owesFocus = (trail: Element[]): (() => void) => {
   };
 };
 
+/** Whether a menu that closed has still to give the focus back. */
+export const focusIsOwed = (): boolean => !!owed;
+
 /** What a menu that closed is about to give the focus back to. */
 export const owedPlace = (): HTMLElement | undefined =>
   owed && document.activeElement === document.body ? placeIn(owed) : undefined;
@@ -290,7 +293,7 @@ export const owedPlace = (): HTMLElement | undefined =>
 export const othersGiveBack = (closing: HTMLElement | null, before: Element | null): boolean => {
   if (!before || before.isConnected) return false;
   const now = document.activeElement;
-  return !!owed || (!!now && now !== document.body && !closing?.contains(now));
+  return focusIsOwed() || (!!now && now !== document.body && !closing?.contains(now));
 };
 
 /** What has the focus as a dialog opens, or is about to get it back from a menu. */

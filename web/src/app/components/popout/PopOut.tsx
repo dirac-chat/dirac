@@ -10,7 +10,7 @@ import classNames from 'classnames';
 import { PopOut as FoldsPopOut } from 'folds';
 
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
-import { owesFocus, placeIn, returnPlace, trailOf } from '../../utils/dialogFocus';
+import { focusIsOwed, owesFocus, placeIn, returnPlace, trailOf } from '../../utils/dialogFocus';
 import { focusInRow } from '../../utils/focusBack';
 import { MobileActionMenu } from '../mobile-action-menu';
 import { keepInside } from './keptInside';
@@ -52,8 +52,10 @@ const useFocusBack = (open: boolean) => {
         // A dialog that the menu opened gives it back itself.
         if (document.activeElement !== document.body) return;
         if (!trail[0].isConnected && inRow()) return;
-        const place = placeIn(trail) ?? returnPlace(null, trail[0]);
-        place?.focus({ preventScroll: true });
+        const place = placeIn(trail);
+        if (place) place.focus({ preventScroll: true });
+        // The menu this one was in gives it back to its own opener.
+        else if (!focusIsOwed()) returnPlace(null, trail[0])?.focus({ preventScroll: true });
       });
     };
   }, [open]);
