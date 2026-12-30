@@ -63,6 +63,9 @@ value = process.GetThreadAtIndex(0).GetFrameAtIndex(0).EvaluateExpression(
             fetchCompletionHandler:^(unsigned long result) {{
                 (void)[(id)[(id)[(Class)NSClassFromString(@"NSNumber") numberWithUnsignedLong:result] stringValue]
                     writeToFile:@"{answer}" atomically:YES encoding:4 error:nil];
+                // iOS leaves an app that answered no more time than it asked for.
+                if (held) (void)[app endBackgroundTask:held];
+                held = 0;
             }}];
     }}];
     ''',

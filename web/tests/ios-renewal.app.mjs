@@ -5,21 +5,28 @@
 // ended after that, it is signed in at its next start. With no renewal under
 // way it is ready to be suspended as soon as its syncs have stopped.
 //
+// With IOS_TEST_WAKE (as for ios-push.app.mjs) and two accounts it also has
+// the app take a push off the screen, once the time of leaving it is given
+// back: the token runs out as the push's message was fetched, the brief sync
+// after it sets the renewal off, and iOS has its answer before the renewal
+// has its own. Ended after that, the app is signed in at its next start.
+//
 // It needs what ios.app.mjs needs, with one simulator (IOS_TEST_UDID), and
 // runs on the Mac of the simulator itself: it reads the app's own log there.
 /* eslint-disable no-console, no-await-in-loop */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { device } from './support/homeserver.mjs';
 import { iosApp } from './support/iosApp.mjs';
 import { tokenGate } from './support/tokenGate.mjs';
 import { eventually } from './support/webdriver.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
-const [account] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-const { IOS_TEST_UDID: udid, IOS_TEST_APP: app } = process.env;
+const [account, other] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+const { IOS_TEST_UDID: udid, IOS_TEST_APP: app, IOS_TEST_WAKE: wakeCommand } = process.env;
 if (!homeserver || !account || !udid || !app) {
   console.log(
     'skipped: DIRAC_TEST_HOMESERVER, DIRAC_TEST_ACCOUNTS, IOS_TEST_UDID and IOS_TEST_APP are needed'
@@ -49,7 +56,7 @@ const said = (what) => {
 };
 const ready = () => said(READY);
 
-await device(homeserver, account);
+const mine = await device(homeserver, account);
 const gate = await tokenGate(homeserver, { strictRefresh: true });
 const it = await iosApp({
   url: process.env.APPIUM_URL ?? 'http://127.0.0.1:4723',
@@ -124,17 +131,66 @@ try {
   console.log(`ok: held ${held} ms, ready ${Date.now() - at - held} ms after the answer`);
 
   // As iOS may end an app it suspended.
-  await it.outside(async () => {
-    await it.native('terminateApp', { bundleId });
-    await it.native('launchApp', { bundleId });
-  });
-  await it.toPage();
-  const taken = gate.taken;
-  await until(() => gate.taken > taken, 'a request with the new token');
-  await sleep(10_000);
-  assert.equal(gate.refused, 0, 'a spent refresh token was sent');
-  assert.ok(await it.js('return !document.querySelector(arguments[0])', FORM), 'signed out');
-  console.log('ok: ended then, it is signed in at its next start');
+  const endedThen = async () => {
+    await it.outside(async () => {
+      await it.native('terminateApp', { bundleId });
+      await it.native('launchApp', { bundleId });
+    });
+    await it.toPage();
+    const { taken } = gate;
+    await until(() => gate.taken > taken, 'a request with the new token');
+    await sleep(10_000);
+    assert.equal(gate.refused, 0, 'a spent refresh token was sent');
+    assert.ok(await it.js('return !document.querySelector(arguments[0])', FORM), 'signed out');
+    console.log('ok: ended then, it is signed in at its next start');
+  };
+  await endedThen();
+
+  if (wakeCommand) {
+    assert.ok(other, 'the push needs a second account');
+    const friend = await device(homeserver, other);
+    const room = await friend.createRoom({ preset: 'private_chat', invite: [mine.userId] });
+    await mine.join(room);
+    await mine.put(`/user/${encodeURIComponent(mine.userId)}/account_data/m.direct`, {
+      [friend.userId]: [room],
+    });
+    const { tag } = await until(
+      async () => (await mine.get('/pushers')).pushers.find((one) => one.data?.tag)?.data,
+      'the pusher'
+    );
+    await sleep(5000);
+    const child = spawn(wakeCommand, { shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    assert.equal((await lines.next()).value, 'ready');
+    before = ready();
+    await home();
+    await until(() => ready() > before, 'the time of leaving to be given back', 30_000);
+    const event = await friend.send(room, 'Read me');
+    gate.hold = new Promise((resolve) => {
+      release = () => resolve(undefined);
+    });
+    const renewals = gate.renewed;
+    gate.expireAfter = /\/rooms\/[^/]+\/messages$/;
+    at = Date.now();
+    child.stdin.write(
+      `${JSON.stringify({
+        aps: { 'content-available': 1 },
+        tag,
+        room_id: room,
+        event_id: event?.event_id ?? event,
+        unread: 1,
+      })}\n`
+    );
+    assert.equal((await lines.next()).value, '0', 'what the app answered iOS');
+    const answered = Date.now() - at;
+    assert.ok(gate.renewed > renewals, 'the push set no renewal off');
+    child.stdin.end();
+    await sleep(1500);
+    release();
+    console.log(`ok: iOS had its answer after ${answered} ms, the renewal ${Date.now() - at} ms`);
+    await sleep(1500);
+    await endedThen();
+  }
 } catch (error) {
   if (process.env.IOS_TEST_SCREENSHOTS) {
     execFileSync('xcrun', [
