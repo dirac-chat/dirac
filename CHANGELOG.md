@@ -4,6 +4,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- Messages with unusual content now display correctly, even when you open a room at an older message.
+- In a browser, you no longer have to retry a message sent in one Dirac tab just as you close or reload another.
+- Polls now display correctly in the thread list, regardless of which app created them.
+- If two people or devices using Dirac ask to verify each other at the same time, one request now stays open for the recipient to accept or decline.
+- If your server refuses to unpin a message, the message now reappears in the list with the reason and a Retry button.
+- Just after an encrypted message arrives, clearing the cache is now less likely to fail because your account is busy.
+- When you use the keyboard to leave a room, focus now moves to the next room in the list or, at the end of the list, the previous one. In narrow windows, it can still jump elsewhere.
+
 ## [v2.0.0-alpha.38] - 2026-12-30
 
 ### Fixes
