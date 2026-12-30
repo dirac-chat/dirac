@@ -319,7 +319,10 @@ impl FlowIds {
 /// Whether a request of this device ended as it was made, because the other
 /// side's in place, which crossed it, is the one that goes on.
 fn overtaken(request: &VerificationRequest, in_place: Option<&Flow>) -> bool {
-    request.is_cancelled() && in_place.is_some_and(|flow| !flow.over())
+    request.is_cancelled()
+        && in_place.is_some_and(|flow| {
+            !flow.over() && flow.request.other_user_id() == request.other_user_id()
+        })
 }
 
 /// When a request was sent, in milliseconds since the epoch, if its event
@@ -1398,7 +1401,12 @@ impl Verifications {
                     request.other_user_id().to_owned(),
                     request.flow_id().to_owned(),
                 );
-                let displayed = flow.as_ref().and_then(|flow| sent_at(&flow.request));
+                // Not one of ours that is over: the request that crossed it
+                // may be the older one, and is asked instead of it.
+                let displayed = flow
+                    .as_ref()
+                    .filter(|flow| !(flow.over() && flow.request.we_started()))
+                    .and_then(|flow| sent_at(&flow.request));
                 let admitted =
                     self.shown
                         .lock()
@@ -3789,6 +3797,73 @@ mod tests {
                 })
                 .await;
         }
+    }
+
+    /// The other side asked first, and its request can be read only once this
+    /// device asked too, as when its room key comes late: it is the older one
+    /// then, and is shown all the same in the place of this device's, which it
+    /// ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_crossed_is_asked_though_it_comes_late() {
+        let (between, smaller, larger) = Between::new(true).await;
+        let theirs = smaller.ask(&larger, 0).await.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let ours = larger.ask(&smaller, 0).await.unwrap();
+        assert!(sent_at(&theirs) < sent_at(&ours));
+        between.bring(&larger).await;
+        assert!(ours.is_cancelled());
+        let theirs = larger
+            .client
+            .encryption()
+            .get_verification_request(smaller.client.user_id().unwrap(), theirs.flow_id())
+            .await
+            .expect("the request came");
+        larger
+            .verifications
+            .follow_announced_request(theirs.clone());
+        let shown = larger.shown();
+        assert_eq!(shown.flow_id, theirs.flow_id());
+        assert!(shown.incoming);
+        assert_eq!(shown.phase, VerificationPhase::Requested);
+    }
+
+    /// A request that the homeserver did not take is over: the other side
+    /// knows nothing of it, and its own request is asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_was_not_sent_stands_in_no_way() {
+        let (between, smaller, larger) = Between::new(true).await;
+        for side in [&smaller, &larger] {
+            side.verifications.listen(&side.client);
+        }
+        between.lose(Losing {
+            kind: "request",
+            nth: 1,
+            what: Lost::Message,
+        });
+        let device = smaller
+            .client
+            .encryption()
+            .get_device(
+                larger.client.user_id().unwrap(),
+                larger.client.device_id().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let refused = device
+            .request_verification_with_methods(methods(true))
+            .await;
+        assert!(refused.is_err());
+
+        let theirs = larger.ask(&smaller, 0).await.unwrap();
+        between
+            .until("the other's request", [&smaller, &larger], || {
+                let shown = smaller.verifications.state.borrow().clone();
+                shown.is_some_and(|shown| shown.flow_id == theirs.flow_id() && shown.incoming)
+            })
+            .await;
+        assert_eq!(smaller.shown().phase, VerificationPhase::Requested);
+        assert!(!theirs.is_cancelled());
     }
 
     /// The other side's request came just before this device's own is made,
