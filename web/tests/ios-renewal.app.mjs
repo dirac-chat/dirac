@@ -54,9 +54,10 @@ const sleep = (ms) =>
   });
 const until = (check, what, timeout = PATIENCE.timeout) =>
   eventually(async () => (await check()) || undefined, { timeout, what });
-/** How often the app's log has said `what`. */
+let data = '';
+/** How often the app's log has said `what`. Asking where it is takes the Mac up to a second. */
 const said = (what) => {
-  const data = execFileSync('xcrun', ['simctl', 'get_app_container', udid, bundleId, 'data'], {
+  data ||= execFileSync('xcrun', ['simctl', 'get_app_container', udid, bundleId, 'data'], {
     encoding: 'utf8',
   }).trim();
   return readFileSync(join(data, 'Library/Caches/dirac.log'), 'utf8').split(what).length - 1;
@@ -206,7 +207,8 @@ try {
     // The app holds on to its time by itself: the login could live without,
     // had iOS not suspended the app yet.
     const givenBack = said(GIVEN_BACK);
-    await sleep(1500);
+    // Not longer: the app left some 25 s ago, and iOS ends its time after 27.
+    await sleep(500);
     assert.equal(said(TIME_UP), timeUp, 'iOS ended the time before the answer: nothing is shown');
     assert.equal(said(GIVEN_BACK), givenBack, 'the time was given back during the renewal');
     release();
