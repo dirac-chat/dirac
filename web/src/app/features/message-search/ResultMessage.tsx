@@ -24,13 +24,13 @@ export type MessageLook = {
 
 type Content = Record<string, unknown>;
 
-const FILELESS: Record<string, string> = {
-  'm.image': 'Image attachment',
-  'm.video': 'Video attachment',
-  'm.file': 'File attachment',
-  'm.audio': 'Audio attachment',
-  'm.location': 'Location',
-};
+const FILELESS = new Map([
+  ['m.image', 'Image attachment'],
+  ['m.video', 'Video attachment'],
+  ['m.file', 'File attachment'],
+  ['m.audio', 'Audio attachment'],
+  ['m.location', 'Location'],
+]);
 
 const hasFile = ({ url, file }: Content): boolean =>
   typeof url === 'string' || (typeof file === 'object' && file !== null);
@@ -39,7 +39,8 @@ const hasFile = ({ url, file }: Content): boolean =>
 const filelessName = (type: string, content: Content): string | undefined => {
   if (hasFile(content)) return undefined;
   if (type === 'm.sticker') return 'Sticker';
-  return type === 'm.room.message' ? FILELESS[String(content.msgtype)] : undefined;
+  if (type !== 'm.room.message' || typeof content.msgtype !== 'string') return undefined;
+  return FILELESS.get(content.msgtype);
 };
 
 function Fileless({ name, words }: { name: string; words?: ReactNode }) {

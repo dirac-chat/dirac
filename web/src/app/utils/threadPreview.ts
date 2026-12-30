@@ -1,4 +1,5 @@
 import { EventSummary, RoomThread } from '../../backend/protocol.gen';
+import { readPollStart } from './pollContent';
 import { plainBodyOf, trimReplyFromBody } from './room';
 
 const trimSnippet = (value: string, max = 80): string => {
@@ -37,14 +38,8 @@ const contentSnippet = (
 
   if (eventType === 'm.sticker') return 'Sticker';
   if (POLL_START_TYPES.includes(eventType)) {
-    const pollData = (content['m.poll.start'] ?? content['org.matrix.msc3381.poll.start']) as
-      | Record<string, unknown>
-      | undefined;
-    const q = pollData?.question as Record<string, unknown> | undefined;
-    const qText = q
-      ? ((q['org.matrix.msc1767.text'] ?? q['m.text'] ?? q.body) as string | undefined)
-      : undefined;
-    return qText ? trimSnippet(`Poll: ${qText}`, max) : 'Poll';
+    const question = readPollStart(content)?.question;
+    return question ? trimSnippet(`Poll: ${question}`, max) : 'Poll';
   }
 
   return undefined;
