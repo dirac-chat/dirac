@@ -507,19 +507,6 @@ fn take_bundled_edit(event: &mut Value, copy: &TimelineEvent) {
     }
 }
 
-/// The content an edit gives the event it replaces, if it may: an edit
-/// counts only from the sender of the original.
-fn edited_content(original: &Value, edit: &Value) -> Option<Value> {
-    if edit.get("sender") != original.get("sender") {
-        return None;
-    }
-    let relation = relation(edit)?;
-    if relation.rel_type != "m.replace" {
-        return None;
-    }
-    edit.pointer("/content/m.new_content").cloned()
-}
-
 /// The event as removed, for an event whose removal the stream saw while
 /// the copy at hand is older.
 fn as_removed(event: &Value) -> Value {
@@ -588,7 +575,12 @@ fn summary(event: &Value, edits: &[Value]) -> EventSummary {
     if !removed(event) {
         let newest = edits
             .iter()
-            .filter_map(|edit| Some((sent_at(edit), edited_content(event, edit)?)))
+            .filter_map(|edit| {
+                Some((
+                    sent_at(edit),
+                    super::mentions::replacement(event, edit)?.clone(),
+                ))
+            })
             .max_by_key(|(ts, _)| *ts)
             .map(|(_, content)| content);
         if let Some(content) = newest {

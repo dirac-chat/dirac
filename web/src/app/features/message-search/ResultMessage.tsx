@@ -10,6 +10,7 @@ import { ImageContent, MSticker, RedactedContent } from '../../components/messag
 import * as htmlCss from '../../styles/CustomHtml.css';
 import { readPollStart } from '../../utils/pollContent';
 import { plainBodyOf } from '../../utils/room';
+import { asObject } from '../room/timelineImages';
 import type { SearchEvent } from './searchIndex';
 
 /** What a list of results gives all of its messages: the same objects from one drawing to the next. */
@@ -97,7 +98,9 @@ export function ResultMessage({ event, look, senderName, nameShared }: ResultMes
   if (unsigned?.redacted_because) {
     return <RedactedContent reason={unsigned.redacted_because.content?.reason} />;
   }
-  const content: Content = event.content['m.new_content'] ?? event.content;
+  const sent = asObject(event.content);
+  const edited = asObject(sent['m.new_content']);
+  const content: Content = Object.keys(edited).length > 0 ? edited : sent;
   const fileless = filelessName(type, content);
   if (fileless) return <Fileless name={fileless} words={plainBodyOf(content)} />;
 

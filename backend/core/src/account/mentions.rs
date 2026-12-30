@@ -109,16 +109,47 @@ fn mentions_me(content: &Value, user_id: &UserId, names: &[String]) -> bool {
     })
 }
 
-/// What an edit makes a message say: its `m.new_content`, if the edit is
-/// one, by the message's own sender.
+/// The `m.new_content` of an edit, an object as every content of an event.
+pub(super) fn replacement_of(edit: &Value) -> Option<&Value> {
+    edit.pointer("/content/m.new_content")
+        .filter(|content| content.is_object())
+}
+
+/// What an edit makes the message `target` say, as far as the edit alone
+/// tells: its `m.new_content`, if it is one, by the message's own sender.
+/// With the message at hand it is [`replacement`] that says.
 pub(super) fn new_content<'a>(edit: &'a Value, sender: &str, target: &str) -> Option<&'a Value> {
-    if edit["sender"].as_str() != Some(sender) {
+    if edit["sender"].as_str() != Some(sender) || edit.get("state_key").is_some() {
         return None;
     }
     match relation(edit.get("content")?) {
-        Some(("m.replace", edited)) if edited == target => edit.pointer("/content/m.new_content"),
+        Some(("m.replace", edited)) if edited == target => replacement_of(edit),
         _ => None,
     }
+}
+
+/// What an edit makes `original` say, by the rules for edits of the spec, as
+/// the SDK keeps them (`check_validity_of_replacement_events`): of this very
+/// event, by its sender, of its type, neither of them a state event, and the
+/// original no edit itself.
+pub(super) fn replacement<'a>(original: &Value, edit: &'a Value) -> Option<&'a Value> {
+    let is_edit = |event: &Value| {
+        event
+            .pointer("/content/m.relates_to/rel_type")
+            .and_then(Value::as_str)
+            == Some("m.replace")
+    };
+    if original.get("state_key").is_some()
+        || is_edit(original)
+        || original["type"].as_str()? != edit["type"].as_str()?
+    {
+        return None;
+    }
+    new_content(
+        edit,
+        original["sender"].as_str()?,
+        original["event_id"].as_str()?,
+    )
 }
 
 /// Whether a copy of an event is what a redaction left of it.
@@ -143,8 +174,6 @@ pub(super) fn latest_edit(original: &Value, edits: &[Value]) -> Option<(String, 
     if redacted(original) {
         return None;
     }
-    let sender = original["sender"].as_str()?;
-    let target = original["event_id"].as_str()?;
     let gone: HashSet<&str> = edits
         .iter()
         .filter(|edit| redacted(edit))
@@ -157,7 +186,7 @@ pub(super) fn latest_edit(original: &Value, edits: &[Value]) -> Option<(String, 
                 .as_str()
                 .is_some_and(|id| !gone.contains(id))
         })
-        .filter_map(|edit| Some((edit, new_content(edit, sender, target)?)))
+        .filter_map(|edit| Some((edit, replacement(original, edit)?)))
         .max_by(|(a, _), (b, _)| {
             let ts = |edit: &Value| edit["origin_server_ts"].as_u64().unwrap_or_default();
             ts(a)
@@ -735,6 +764,65 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Only an edit by the rules of the spec counts: with any other, the
+    /// message reads as before it.
+    #[test]
+    fn a_message_reads_as_its_newest_valid_edit() {
+        let original = json!({
+            "event_id": "$msg", "sender": "@bob:example.org", "origin_server_ts": 1,
+            "type": "m.room.message", "content": { "msgtype": "m.text", "body": "first" },
+        });
+        let edit = |id: &str, ts: u64, new_content: Value| {
+            json!({
+                "event_id": id, "sender": "@bob:example.org", "origin_server_ts": ts,
+                "type": "m.room.message",
+                "content": {
+                    "msgtype": "m.text", "body": "* words", "m.new_content": new_content,
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$msg" },
+                },
+            })
+        };
+        let proper = json!({ "msgtype": "m.text", "body": "second" });
+        for odd in [
+            Value::Null,
+            json!([]),
+            json!("words"),
+            json!(7),
+            json!(true),
+        ] {
+            let odd = edit("$edit2", 3, odd);
+            assert_eq!(replacement_of(&odd), None);
+            assert_eq!(latest_content(&original, std::slice::from_ref(&odd)), None);
+            assert_eq!(
+                latest_content(&original, &[edit("$edit1", 2, proper.clone()), odd]),
+                Some(proper.clone())
+            );
+        }
+        // Of another type, a state event, or the edit of an edit or a state
+        // event.
+        let valid = edit("$edit1", 2, proper.clone());
+        assert_eq!(replacement(&original, &valid), Some(&proper));
+        let with = |event: &Value, field: &str, value: Value| {
+            let mut event = event.clone();
+            event[field] = value;
+            event
+        };
+        for other in [
+            with(&valid, "type", json!("m.sticker")),
+            with(&valid, "state_key", json!("")),
+            with(&valid, "sender", json!("@eve:example.org")),
+        ] {
+            assert_eq!(replacement(&original, &other), None);
+        }
+        assert_eq!(
+            replacement(&with(&original, "state_key", json!("")), &valid),
+            None
+        );
+        let mut edited = original.clone();
+        edited["content"]["m.relates_to"] = json!({ "rel_type": "m.replace", "event_id": "$x" });
+        assert_eq!(replacement(&edited, &valid), None);
+    }
 
     #[test]
     fn a_message_reads_as_its_newest_edit_that_is_not_redacted() {

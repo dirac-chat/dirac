@@ -343,6 +343,16 @@ const pictured = async (view, name, clip) => {
 };
 
 const hidden = { at, settings: { showHiddenEvents: true } };
+const POLL_END = 'org.matrix.msc3381.poll.end';
+/** A message as an answer to it names it. */
+const summaryLike = (eventId, body) => ({
+  id: eventId,
+  eventId,
+  sender: ADA,
+  ts: NOW - 20 * MINUTE,
+  isOwn: false,
+  body,
+});
 const BROKEN = 'Bram Tenfold sent an Org example broken event';
 
 await mainViewSuite((check) => {
@@ -405,6 +415,100 @@ await mainViewSuite((check) => {
     );
     const about = rowOf(view, 'berth').locator('[title^="org.example.berth"]');
     assert.equal(await about.getAttribute('title'), 'org.example.berth\nstate key: west');
+  });
+
+  check('messages with unusual content are shown properly', hidden, async (view) => {
+    const server = await mediaServer(view.page);
+    server.has('sound', picture(200, 150));
+    await view.message(PIER).waitFor();
+    const odd = [
+      null,
+      [],
+      'words',
+      7,
+      {},
+      { msgtype: {} },
+      { msgtype: 'm.text', body: null, format: 'org.matrix.custom.html', formatted_body: 5 },
+      { msgtype: 'm.emote', body: ['a'], 'm.mentions': 'all', 'm.relates_to': 4 },
+      { msgtype: 'm.image' },
+      { msgtype: 'm.image', body: 5, filename: {}, url: 7, file: 'a file', info: null },
+      { msgtype: 'm.image', body: 'odd', url: mxc('sound'), info: { w: 'a', h: [], mimetype: 3 } },
+      { msgtype: 'm.image', body: {}, file: { url: mxc('sound'), key: null, hashes: 1 } },
+      { msgtype: 'm.image', url: mxc('sound'), info: { thumbnail_info: 1, thumbnail_file: 2 } },
+      { msgtype: 'm.video', body: 1, url: mxc('none'), info: 'long' },
+      { msgtype: 'm.audio', body: null, url: 3, info: { duration: 'long' } },
+      { msgtype: 'm.file', body: [], file: null, info: [] },
+      { msgtype: 'm.location', body: 1, geo_uri: 5 },
+    ];
+    const kinds = [
+      (content) => ({ t: 'message', eventType: 'm.room.message', content }),
+      (content) => ({ t: 'sticker', eventType: 'm.sticker', content }),
+      (content) => ({ t: 'other', eventType: 'org.example.odd', content }),
+      (content) => ({ t: 'pollEnd', eventType: POLL_END, content, pollEventId: '$none' }),
+      (content) => ({ ...LUNCH, content }),
+      ...['m.room.topic', 'm.room.power_levels', 'm.room.pinned_events', 'm.room.server_acl'].map(
+        (eventType) => (content) => ({
+          t: 'state',
+          eventType,
+          stateKey: '',
+          content,
+          prevContent: content,
+        })
+      ),
+    ];
+    const events = kinds.flatMap((bodyOf, kind) =>
+      odd.map((content, index) =>
+        event(`$odd-${kind}-${index}`, index % 2 ? ADA : ME, bodyOf(content), {
+          previousContents: [content],
+          edited: index % 3 === 0,
+          ...(index % 4 === 1 && {
+            inReplyTo: {
+              eventId: '$before',
+              event: { t: 'ready', event: summaryLike('$before', bodyOf(content)) },
+            },
+          }),
+        })
+      )
+    );
+    await view.world('push', HARBOR, ...events, {
+      ...message('sound', pictureContent('sound', { w: 200, h: 150 })),
+      sender: ADA,
+    });
+    await view.world('push', HARBOR, { id: '$end', sender: BRAM, text: 'Still here' });
+    await view.sees(view.message('Still here'));
+    // Past every one of them, up to what was said before.
+    const told = new Set();
+    const failed = () =>
+      view.timeline
+        .getByText('display this message')
+        .evaluateAll((all) =>
+          all.map((one) => one.closest('[data-item-id]')?.textContent ?? one.textContent)
+        );
+    for (let turn = 0; turn < 60; turn += 1) {
+      (await failed()).forEach((one) => told.add(one));
+      if (await view.message(PIER).count()) break;
+      await view.timeline.evaluate((scroll) => scroll.scrollBy(0, -500));
+      await view.page.waitForTimeout(60);
+    }
+    await view.message(PIER).scrollIntoViewIfNeeded();
+    await view.sees(view.message(PIER));
+    (await failed()).forEach((one) => told.add(one));
+    assert.deepEqual([...told], []);
+    await view.button('Jump to Latest').click();
+    await view.sees(view.message('Still here'));
+    // The newest of the user's own is found and edited, and a picture is opened.
+    await view.composer.click();
+    await view.page.keyboard.press('ArrowUp');
+    await view.page.locator('[data-slate-editor]:not([data-editable-name])').waitFor();
+    await view.page.keyboard.press('Escape');
+    await view.button('Jump to Latest').click();
+    await view.sees(view.message('Still here'));
+    await rowOf(view, 'sound').locator('img[title]').first().click();
+    await view.page.getByRole('button', { name: 'Close image viewer' }).waitFor();
+    await view.page.keyboard.press('ArrowLeft');
+    await view.page.waitForTimeout(500);
+    await view.page.getByRole('button', { name: 'Close image viewer' }).click();
+    await view.sees(view.message('Still here'));
   });
 
   check(

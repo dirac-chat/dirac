@@ -1051,7 +1051,7 @@ impl Marks {
 /// The raw content the event shows: that of its latest edit if it has one.
 fn shown_content(item: &EventTimelineItem) -> Option<Value> {
     if let Some(edit) = item.latest_edit_json().and_then(raw_value)
-        && let Some(new_content) = edit.pointer("/content/m.new_content")
+        && let Some(new_content) = super::mentions::replacement_of(&edit)
     {
         return Some(new_content.clone());
     }
@@ -1247,27 +1247,15 @@ async fn look_up_earlier(
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let sender = event.sender().as_str();
         let original = event.original_json().and_then(raw_value);
-        let original_type = original.as_ref().map(|original| &original["type"]);
         let mut edits: Vec<(u64, OwnedEventId, Value)> = relations
             .iter()
-            .filter_map(|edit| raw_value(edit.raw()))
-            .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
-            // Only an edit of this very message, of the message's own type;
-            // one deleted since has no new content left.
-            .filter(|edit| {
-                edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
-                    && edit
-                        .pointer("/content/m.relates_to/event_id")
-                        .and_then(Value::as_str)
-                        == Some(event_id.as_str())
-                    && Some(&edit["type"]) == original_type
-            })
+            .filter_map(|edit| valid_edit(event, edit))
+            .filter(|edit| edit["event_id"] != edit_id.as_str())
             .filter_map(|edit| {
                 let ts = edit["origin_server_ts"].as_u64()?;
                 let id = OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?;
-                Some((ts, id, edit.pointer("/content/m.new_content")?.clone()))
+                Some((ts, id, super::mentions::replacement_of(&edit)?.clone()))
             })
             .collect();
         edits.sort_by_key(|(ts, _, _)| *ts);
@@ -1294,35 +1282,38 @@ async fn look_up_earlier(
     looked_up
 }
 
-/// The newest edit of `event` the room's event cache holds: by the same
-/// sender, of the message's own type, not deleted.
+/// An edit of `event` the room's event cache holds, as JSON, if it counts by
+/// the rules the SDK keeps for the edits it gives itself; one deleted since has
+/// no new content left.
+fn valid_edit(event: &EventTimelineItem, edit: &TimelineEvent) -> Option<Value> {
+    matrix_sdk::check_validity_of_replacement_events(
+        event.original_json()?,
+        event.encryption_info(),
+        edit.raw(),
+        edit.encryption_info().map(|info| &**info),
+    )
+    .ok()?;
+    raw_value(edit.raw()).filter(|edit| super::mentions::replacement_of(edit).is_some())
+}
+
+/// The newest valid edit of `event` the room's event cache holds.
 async fn newest_held(
     cache: &matrix_sdk::event_cache::RoomEventCache,
     event: &EventTimelineItem,
 ) -> Option<Newest> {
     let event_id = event.event_id()?;
-    let original = event.original_json().and_then(raw_value)?;
     let relations = cache
         .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
         .await
         .unwrap_or_default();
     relations
         .iter()
-        .filter_map(|edit| raw_value(edit.raw()))
-        .filter(|edit| {
-            edit["sender"] == original["sender"]
-                && edit["type"] == original["type"]
-                && edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
-                && edit
-                    .pointer("/content/m.relates_to/event_id")
-                    .and_then(Value::as_str)
-                    == Some(event_id.as_str())
-        })
+        .filter_map(|edit| valid_edit(event, edit))
         .filter_map(|edit| {
             Some(Newest {
                 edit_id: OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?,
                 ts: edit["origin_server_ts"].as_u64()?,
-                content: edit.pointer("/content/m.new_content")?.clone(),
+                content: super::mentions::replacement_of(&edit)?.clone(),
             })
         })
         .max_by_key(|newest| newest.ts)
