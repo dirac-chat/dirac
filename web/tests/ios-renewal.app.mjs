@@ -169,12 +169,13 @@ try {
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     assert.equal((await lines.next()).value, 'ready');
     // On GitHub's Macs none came from Apple.
-    child.stdin.write(
-      `${JSON.stringify({ 'device-token': randomBytes(32).toString('base64') })}\n`
-    );
+    const token = randomBytes(32);
+    child.stdin.write(`${JSON.stringify({ 'device-token': token.toString('base64') })}\n`);
     assert.equal((await lines.next()).value, 'token');
+    // The homeserver keeps those of earlier runs, whose tags this app does not know.
+    const pushkey = token.toString('hex');
     const { tag } = await until(
-      async () => (await mine.get('/pushers')).pushers.find((one) => one.data?.tag)?.data,
+      async () => (await mine.get('/pushers')).pushers.find((one) => one.pushkey === pushkey)?.data,
       'the pusher'
     );
     await sleep(5000);
