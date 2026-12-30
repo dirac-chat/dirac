@@ -31,12 +31,13 @@ export const callChatAtom = atom(false);
 
 /**
  * Opens the chat for a message or a thread of the room that is asked for: a
- * room that shows its call shows its messages nowhere else.
+ * room that shows its call shows its messages nowhere else. Answers whether
+ * that is so: what stands in the chat's place then has to go.
  */
 export const showInCallChatAtom = atom(null, (get, set, room: RoomSummary | undefined) => {
-  if (room && (isCallRoom(room) || get(runningAtom)?.roomId === room.roomId)) {
-    set(callChatAtom, true);
-  }
+  const inChat = !!room && (isCallRoom(room) || get(runningAtom)?.roomId === room.roomId);
+  if (inChat) set(callChatAtom, true);
+  return inChat;
 });
 
 /**

@@ -603,6 +603,67 @@ await callSuite((check) => {
     )
   );
 
+  // The pins lie over the chat; a pinned message links to another one of the room.
+  const LINK = 'the pier';
+  const pinned = [
+    ...findable,
+    [
+      'push',
+      HARBOR,
+      message('linked', {
+        msgtype: 'm.text',
+        body: LINK,
+        format: 'org.matrix.custom.html',
+        formatted_body: `<a href="https://matrix.to/#/${HARBOR}/$order?via=example.org">${LINK}</a>`,
+      }),
+    ],
+    ['change', HARBOR, {}, { pinnedEventIds: ['$linked'] }],
+  ];
+  [
+    {
+      what: 'a thread pressed under the rooms',
+      words: 'Two are cut',
+      press: (page) => page.locator('[data-thread-id="$planks"]').getByRole('button').first(),
+      at: /thread=(\$|%24)planks/,
+    },
+    {
+      what: 'a link pressed in them',
+      words: PIER,
+      press: (page) => page.locator('[data-beside]').getByText(LINK, { exact: true }),
+      at: /(\$|%24)order/,
+    },
+  ].forEach(({ what, words, press, at }) =>
+    [true, false].forEach((chat) =>
+      check(
+        `${what} takes the place of the pins over a call, its chat ${chat ? 'open' : 'closed'}`,
+        { ...inHarbor, world: pinned, screen: { viewport: { width: 1920, height: 900 } } },
+        async (view, call) => {
+          const { page } = view;
+          const asked = page.getByTestId('timeline').getByText(words, { exact: true });
+          const pins = view.button('Pinned messages, 1');
+          await view.button('Keep off').click();
+          await call.start();
+          const mark = await call.mark();
+          if (chat) {
+            await view.button('Open Chat').click();
+            await view.sees(view.message(PIER));
+          }
+          await pins.click();
+          await eventually(() => pins.getAttribute('aria-pressed'), 'true');
+          await view.seesNot(view.message(PIER));
+          await press(page).click();
+          await view.sees(asked, 'what was asked for');
+          await eventually(() => pins.getAttribute('aria-pressed'), 'false');
+          assert.match(page.url(), at);
+          assert.equal(await call.mark(), mark, 'the same call');
+          await view.button('Close chat').click();
+          await view.seesNot(asked);
+          await call.sees(true, 'the call again');
+        }
+      )
+    )
+  );
+
   check('the members and the chat of a call take turns', inHarbor, async (view, call) => {
     await call.start();
     const mark = await call.mark();
