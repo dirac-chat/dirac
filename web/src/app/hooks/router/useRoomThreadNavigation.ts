@@ -1,10 +1,17 @@
 import { useCallback } from 'react';
+import { useSetAtom } from 'jotai';
 import { NavigateOptions, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { showInCallChatAtom } from '../../state/callEmbed';
+import { useRooms } from '../useRooms';
+import { useSelectedRoom } from './useSelectedRoom';
 
 export const useRoomThreadNavigation = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+  const rooms = useRooms();
+  const roomId = useSelectedRoom();
+  const showInCallChat = useSetAtom(showInCallChatAtom);
 
   const replaceThread = useCallback(
     (threadRootId?: string, opts?: NavigateOptions) => {
@@ -35,6 +42,7 @@ export const useRoomThreadNavigation = () => {
     (threadRootId: string, opts?: NavigateOptions) => {
       const next = new URLSearchParams(searchParams);
       next.set('thread', threadRootId);
+      showInCallChat(rooms.get(roomId ?? ''));
       navigate(
         {
           pathname: location.pathname.replace(/\/(?:%24|\$)[^/]*\/?$/, '/'),
@@ -44,7 +52,7 @@ export const useRoomThreadNavigation = () => {
         { replace: searchParams.get('thread') === threadRootId, flushSync: true, ...opts }
       );
     },
-    [navigate, location.pathname, searchParams]
+    [navigate, location.pathname, searchParams, showInCallChat, rooms, roomId]
   );
 
   const clearThread = useCallback(

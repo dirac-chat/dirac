@@ -13,6 +13,8 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { NOW } from './support/mainView.mjs';
+import { message } from './support/mediaFiles.mjs';
 
 const ME = '@robin:example.org';
 const NOTICES = '!notices:example.org';
@@ -469,6 +471,100 @@ await callSuite((check) => {
       await call.sees(true);
       assert.equal(await call.mark(), mark, 'the same call');
     }
+  );
+
+  // A message asked for in the room of a call is shown in the call's chat.
+  const inThread = (body) => ({
+    msgtype: 'm.text',
+    body,
+    'm.relates_to': { rel_type: 'm.thread', event_id: '$planks' },
+  });
+  const findable = [
+    ['change', HARBOR, { encrypted: true }],
+    ['indexRooms', [HARBOR]],
+    ['push', HARBOR, message('inside', inThread('Two are cut'), { threadRoot: '$planks' })],
+    [
+      'setFindings',
+      [
+        ['$order', { msgtype: 'm.text', body: PIER }],
+        ['$inside', inThread('Two are cut')],
+      ].map(([id, content], index) => ({
+        reactions: [],
+        event: {
+          event_id: id,
+          room_id: HARBOR,
+          sender: ADA,
+          origin_server_ts: NOW - (index + 1) * 60_000,
+          type: 'm.room.message',
+          content,
+        },
+      })),
+    ],
+  ];
+  const openResult = async (view, id) => {
+    const row = view.page.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+    await row.getByRole('button', { name: 'Open', exact: true }).click();
+  };
+  const searchBeside = async (view) => {
+    await view.page.getByTestId('room-header-search').locator('input').click();
+    await view.page.keyboard.type('pier');
+    await view.page.keyboard.press('Enter');
+  };
+  const searchOnPage = async (view) => {
+    await view.button('Search in this room').click();
+    await view.page.getByPlaceholder('Search by keyword').fill('pier');
+    await view.page.keyboard.press('Enter');
+  };
+  [
+    { what: 'a result beside the call', width: 1600, search: searchBeside, id: '$order' },
+    { what: 'a result in a thread', width: 1600, search: searchBeside, id: '$inside' },
+    {
+      what: 'a result beside the chat',
+      width: 1600,
+      search: searchBeside,
+      id: '$order',
+      chat: true,
+    },
+    {
+      what: 'a result where the chat covers the call',
+      width: 1100,
+      search: searchBeside,
+      id: '$order',
+    },
+    { what: 'a result of the full page', width: 1000, search: searchOnPage, id: '$order' },
+    { what: 'one in a thread of the full page', width: 1000, search: searchOnPage, id: '$inside' },
+    { what: 'a thread in the list', width: 1600, thread: '$planks', id: '$inside' },
+  ].forEach(({ what, width, search, id, chat, thread }) =>
+    check(
+      `the chat of a call opens at what is asked for: ${what}`,
+      { ...inHarbor, world: findable, screen: { viewport: { width, height: 800 } } },
+      async (view, call) => {
+        const { page } = view;
+        const words = id === '$inside' ? 'Two are cut' : PIER;
+        // Asked as an encrypted room is opened for the first time.
+        await view.button('Keep off').click();
+        await call.start();
+        const mark = await call.mark();
+        if (chat) {
+          await view.button('Open Chat').click();
+          await view.sees(view.message(PIER));
+        }
+        if (thread) {
+          await page.locator(`[data-thread-id="${thread}"]`).getByRole('button').first().click();
+        } else {
+          await search(view);
+          await openResult(view, id);
+        }
+        await view.sees(page.getByTestId('timeline').getByText(words, { exact: true }), words);
+        await view.sees(view.button('Close chat'));
+        assert.equal(await call.mark(), mark, 'the same call');
+        await view.button('Close chat').click();
+        await call.sees(true, 'the call again');
+        if (search === searchBeside) {
+          await view.sees(page.getByTestId('search-column'), 'and the results beside it');
+        }
+      }
+    )
   );
 
   check('the members and the chat of a call take turns', inHarbor, async (view, call) => {

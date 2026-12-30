@@ -13,6 +13,7 @@ import {
   joinPathComponent,
 } from '../pages/pathUtils';
 import { isPutRight, leaveSwitch, samePath } from '../state/accountSwitch';
+import { showInCallChatAtom } from '../state/callEmbed';
 import { chooseRoom, forgetChoice } from '../state/leftRoom';
 import { useSetting } from '../state/preferences';
 import { roomToParentsAtom } from '../state/room/roomToParents';
@@ -142,16 +143,20 @@ export const useRoomNavigate = (parents?: RoomToParents) => {
         extra?: Extra
       ) {
         const spaces = spacesFor(roomId);
+        const open = (space: string | undefined) => {
+          if (eventId || threadRootId) {
+            store.set(showInCallChatAtom, latest.current.rooms.get(roomId));
+          }
+          openIn(space, roomId, eventId, queryFor(roomId, threadRootId, extra), options);
+        };
         if (spaces.length > 1) {
           // The address comes only once its space is found: left as of now.
           if (!isPutRight(options?.state)) leaveSwitch();
-          lookUp(roomId, spaces, (space) =>
-            openIn(space, roomId, eventId, queryFor(roomId, threadRootId, extra), options)
-          );
+          lookUp(roomId, spaces, open);
           return;
         }
         dropLast();
-        openIn(spaces[0], roomId, eventId, queryFor(roomId, threadRootId, extra), options);
+        open(spaces[0]);
       },
       navigateSpace(spaceId: string) {
         dropLast();
