@@ -100,6 +100,33 @@ await mainViewSuite((define) => {
   });
 
   check(
+    'a refusal that comes before the list without the message is said',
+    { at: harbor },
+    async (view, list) => {
+      const words = 'The message was not unpinned: Forbidden.';
+      await view.message(PIER).waitFor();
+      await pin(view, HARBOR, '$survey', '$tides');
+      await list.toggle.click();
+      await list.lists('$tides', '$survey');
+      await view.world('refuse', 'room.setPinned', 'Forbidden');
+      await list.row('$survey').getByRole('button', { name: 'Unpin' }).click();
+      await list.text(words).waitFor();
+      // The list from before the refusal comes only now, and then the right one.
+      await pin(view, HARBOR, '$tides');
+      await list.lists('$tides');
+      await pin(view, HARBOR, '$survey', '$tides');
+      await list.lists('$tides', '$survey');
+      await list.text(words).waitFor();
+      // Once somebody unpins it later there is nothing more to say.
+      await view.page.waitForTimeout(5_500);
+      await list.text(words).waitFor();
+      await pin(view, HARBOR, '$tides');
+      await list.text(words).waitFor({ state: 'detached' });
+      await list.lists('$tides');
+    }
+  );
+
+  check(
     'a refusal is said in the room once the list is closed',
     { at: harbor },
     async (view, list) => {
