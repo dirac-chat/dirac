@@ -4,6 +4,8 @@ name: Desktop
 # runs on Linux, and these systems' own parts are compiled nowhere else before
 # a release. The app's notifications are also tested against the systems
 # themselves: on Windows among the unit tests, on macOS in a step of its own.
+# So is, on macOS, that the app comes back from a restart and from an update
+# under the icon the user keeps in the Dock (scripts/test-mac-restart.mjs).
 # So is the confinement of the thumbnail worker on macOS; Backend on Windows
 # tests that of Windows.
 
@@ -15,6 +17,8 @@ on:
       - backend/host-tauri/**
       - backend/thumbnails/**
       - scripts/test-mac-notifications.sh
+      - scripts/test-mac-restart.mjs
+      - scripts/mac-dock.jxa.js
       - .github/workflows/desktop.yml
   workflow_dispatch:
 
@@ -93,3 +97,12 @@ jobs:
           binary=$(cd src-tauri && cargo test --locked --bin dirac --no-run --message-format=json |
             jq -r 'select(.executable and .profile.test) | .executable' | tail -1)
           scripts/test-mac-notifications.sh "$binary"
+      - name: Restarts and an update, with the app kept in the Dock
+        if: runner.os == 'macOS'
+        timeout-minutes: 25
+        # The app without the web client, which this does not need.
+        run: |
+          npm ci
+          npm run tauri build -- --debug --bundles app --config src-tauri/tauri.update-test.conf.json \
+            --config '{"build":{"beforeBuildCommand":""}}'
+          node scripts/test-mac-restart.mjs "src-tauri/target/debug/bundle/macos/Dirac Dev.app"
