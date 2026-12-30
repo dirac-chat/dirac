@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.39] - 2026-12-30
+
 ### Fixes
 
 - Messages with unusual content now display correctly, even when you open a room at an older message.
