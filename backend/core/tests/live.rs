@@ -14459,8 +14459,8 @@ async fn an_edited_encrypted_message_keeps_what_it_said_before() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The reply lines, the thread list and a single message read an encrypted
-/// message as its timeline does: as sent after an edit that is not encrypted,
+/// The reply lines, the thread list, the search and a single message read an
+/// encrypted message as its timeline does: as sent after an edit that is not encrypted,
 /// and as edited after one that is, also with the other sent after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_encrypted_message_reads_the_same_in_every_view() {
@@ -14472,6 +14472,7 @@ async fn an_encrypted_message_reads_the_same_in_every_view() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &homeserver, &accounts[0]).await;
+    stored_index_choice(&mut ui, &me, true).await;
     let room_id = ui
         .request::<p::RoomCreate>(
             Some(&me),
@@ -14602,6 +14603,14 @@ async fn an_encrypted_message_reads_the_same_in_every_view() {
                 .map(|_| ())
         })
         .await;
+        let found = indexed_bodies(&mut ui, &me, &room_id, &after).await;
+        for said in [expected, "the answer"] {
+            assert!(found.iter().any(|body| body == said), "{step}: {found:?}");
+        }
+        assert!(
+            !found.iter().any(|body| body == "not encrypted"),
+            "{found:?}"
+        );
         for fresh in [false, true] {
             for (event_id, expected) in [(&root, expected), (&answer, "the answer")] {
                 let item = ui
