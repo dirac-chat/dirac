@@ -4,6 +4,7 @@ import { NavigateOptions, useLocation, useNavigate } from 'react-router-dom';
 import type { RoomDetails } from '../../backend/protocol.gen';
 import type { RoomToParents } from '../../types/matrix/room';
 import { useAccount, useReadStreamValue } from '../../backend/hooks';
+import { BESIDE_PARAM } from '../features/room/beside/besideAddress';
 import { sideSearchKept } from '../features/room/side-search/sideSearch';
 import {
   getHomeRoomPath,
@@ -87,13 +88,19 @@ export const useRoomNavigate = (parents?: RoomToParents) => {
       return outermost.length > 0 ? outermost : [...(toParents.get(roomId) ?? [])];
     };
 
-    const queryFor = (roomId: string, thread?: string, extra?: Extra): string => {
+    const queryFor = (
+      roomId: string,
+      thread?: string,
+      extra?: Extra,
+      inCallChat?: boolean
+    ): string => {
       const isRoom = (idOrAlias: string) =>
         idOrAlias === roomId || roomIdForAlias(latest.current.rooms, idOrAlias) === roomId;
       const query = new URLSearchParams(
         extra ? extra.search : sideSearchKept(window.location.href, isRoom)
       );
       if (thread) query.set('thread', thread);
+      if (inCallChat) query.delete(BESIDE_PARAM);
       const text = query.toString();
       return (text && `?${text}`) + (extra?.hash ?? '');
     };
@@ -145,10 +152,12 @@ export const useRoomNavigate = (parents?: RoomToParents) => {
         const spaces = spacesFor(roomId);
         const open = (space: string | undefined) => {
           // Not for an address that is only put right: nobody asked for it.
-          if ((eventId || threadRootId) && !isPutRight(options?.state)) {
+          const inCallChat =
+            !!(eventId || threadRootId) &&
+            !isPutRight(options?.state) &&
             store.set(showInCallChatAtom, latest.current.rooms.get(roomId));
-          }
-          openIn(space, roomId, eventId, queryFor(roomId, threadRootId, extra), options);
+          const query = queryFor(roomId, threadRootId, extra, inCallChat);
+          openIn(space, roomId, eventId, query, options);
         };
         if (spaces.length > 1) {
           // The address comes only once its space is found: left as of now.

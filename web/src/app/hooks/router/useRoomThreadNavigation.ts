@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { NavigateOptions, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { BESIDE_PARAM } from '../../features/room/beside/besideAddress';
 import { showInCallChatAtom } from '../../state/callEmbed';
 import { useRooms } from '../useRooms';
 import { useSelectedRoom } from './useSelectedRoom';
@@ -42,7 +43,7 @@ export const useRoomThreadNavigation = () => {
     (threadRootId: string, opts?: NavigateOptions) => {
       const next = new URLSearchParams(searchParams);
       next.set('thread', threadRootId);
-      showInCallChat(rooms.get(roomId ?? ''));
+      if (showInCallChat(rooms.get(roomId ?? ''))) next.delete(BESIDE_PARAM);
       navigate(
         {
           pathname: location.pathname.replace(/\/(?:%24|\$)[^/]*\/?$/, '/'),
