@@ -8,7 +8,9 @@
 // 'profileUnavailable' (the profile endpoint fails while everything else works),
 // 'refuseRefreshOnce' (a valid refresh token is refused once), or
 // 'renew' (set by `gate.expire()`: every access token handed out so far has
-// run out, and only what a renewal gives from then on is taken).
+// run out, and only what a renewal gives from then on is taken; with
+// `gate.expireAfter`, a pattern, as soon as a request whose path it matches
+// was answered).
 // With `strictRefresh`, every login asks for a refresh token, as a
 // homeserver that always hands one out gives it, and each is taken once: from the moment the
 // homeserver carried a renewal out it is refused (counted in `gate.refused`),
@@ -56,6 +58,7 @@ export const tokenGate = async (
     refused: 0,
     taken: 0,
     expire: () => {},
+    expireAfter: /** @type {RegExp | undefined} */ (undefined),
     close: () => {},
   };
   const spent = new Set();
@@ -191,6 +194,10 @@ export const tokenGate = async (
         target,
         { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
         (response) => {
+          if (gate.expireAfter?.test(target.pathname)) {
+            gate.expireAfter = undefined;
+            gate.expire();
+          }
           outgoing.writeHead(response.statusCode, response.headers);
           response.pipe(outgoing);
         }

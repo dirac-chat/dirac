@@ -125,6 +125,7 @@ fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
     );
     if made {
         tracing::info!("the backend starts without a window");
+        process.started_unseen();
         tauri::async_runtime::spawn(async move {
             let started = std::time::Instant::now();
             let locking = process.clone();
@@ -204,7 +205,7 @@ impl Done {
             Ok(())
         });
         if let Err(error) = told {
-            tracing::error!(%error, "could not say how a push went");
+            tracing::error!(%error, "could not tell Kotlin that its work is done");
         }
     }
 }
@@ -453,6 +454,37 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCloseRenewals<
         if !crate::close_renewals(backend, budget) {
             tracing::warn!("a session renewal was still under way as the process ended");
         }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `DiracBackend.nativeRenewalsEnded(done, budgetMs)`: `done` hears true
+/// once no account's session renewal is under way any more
+/// (`Backend::renewals_ended`), and false if one still is after `budget_ms`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeRenewalsEnded<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    done: JObject<'local>,
+    budget_ms: jlong,
+) {
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let done = Done(Some(env.new_global_ref(&done)?));
+        let budget = std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
+        let backend = process::current().and_then(|process| process.started().cloned());
+        tauri::async_runtime::spawn(async move {
+            let ended = match backend {
+                Some(backend) => tokio::time::timeout(budget, backend.renewals_ended())
+                    .await
+                    .is_ok(),
+                None => true,
+            };
+            if !ended {
+                tracing::warn!("a session renewal was still under way as Android's time ended");
+            }
+            done.tell(ended);
+        });
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
