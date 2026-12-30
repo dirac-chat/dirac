@@ -34389,15 +34389,34 @@ async fn a_read_places_a_marker_by_the_homeservers_order_not_by_times() {
 /// shown again after a restart, from what the device stored, as before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_summary_survives_a_restart() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
     assert!(accounts.len() >= 2, "this test needs two accounts");
+    // After the restart the homeserver has no older messages to give: what
+    // is shown then is what the device stored.
+    let stored_only = Arc::new(AtomicBool::new(false));
+    let alone = stored_only.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if !alone.load(SeqCst) || !seen.path.ends_with("/messages") {
+            return Verdict::Forward;
+        }
+        Verdict::Edit(Box::new(|status, mut body| {
+            if let Some(page) = body.as_object_mut() {
+                page.insert("chunk".to_owned(), json!([]));
+                page.remove("end");
+            }
+            (status, body)
+        }))
+    })
+    .await;
     let dir = data_dir("thread-summary-restart");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
     let friend = login(&mut ui, &homeserver, &accounts[1]).await;
     let room_id = ui
         .request::<p::RoomCreate>(
@@ -34476,6 +34495,7 @@ async fn a_thread_summary_survives_a_restart() {
     // The stores close a moment after: a backend started on them before
     // finds the old one's lease on them, and a timeline opened then fails.
     support::assert_closed(&dir, "the backend shut down").await;
+    stored_only.store(true, SeqCst);
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
