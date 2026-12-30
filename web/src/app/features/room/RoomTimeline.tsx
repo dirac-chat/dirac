@@ -12,11 +12,9 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import classNames from 'classnames';
 import { ReactEditor } from 'slate-react';
 import { Editor } from 'slate';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { Box, Chip, Icon, Icons, Scroll, Text, as, config, toRem } from 'folds';
 import { onPageCover } from '../../utils/pageCover';
 import {
   EventPreviewList,
@@ -34,7 +32,6 @@ import { overlayOpen, takesRelativeMoves } from '../../utils/dom';
 import { replyDraftOf } from './message/replyDraft';
 import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser } from './stateEventParser';
-import * as css from './RoomTimeline.css';
 import { markAsReadFailure, roomSetKey } from '../../utils/markRoomsRead';
 import { ReadFailuresContext } from './NoticeToasts';
 import { diagnostics } from '../../utils/diagnostics';
@@ -129,7 +126,6 @@ import {
   rowForEvent,
 } from './timelineRows';
 import { OwnReads, onlyOwnSince } from './ownReads';
-import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
 import { NoticeStatus } from '../../state/notices';
 import { failureText } from '../../utils/failureText';
@@ -137,6 +133,8 @@ import { wasCancelled } from '../../utils/quietRetry';
 import { getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { OlderFailed } from './timeline/TimelineDividers';
+import { UnreadFloat, LatestFloat } from './timeline/TimelineFloats';
+import { TimelineFrame, TimelineIntro } from './timeline/TimelineFrame';
 import { OlderPlaceholders, NewerPlaceholder } from './timeline/TimelinePlaceholders';
 import { TimelineRows } from './timeline/TimelineRows';
 import { GAP_AFTER } from './timeline/gapId';
@@ -154,19 +152,6 @@ const unreachableText = (error: BackendError): string =>
   isGone(error)
     ? 'The message could not be found.'
     : failureText('The message could not be shown', error);
-
-const TimelineFloat = as<'div', css.TimelineFloatVariants>(
-  ({ position, className, ...props }, ref) => (
-    <Box
-      className={classNames(css.TimelineFloat({ position }), className)}
-      justifyContent="Center"
-      alignItems="Center"
-      gap="200"
-      {...props}
-      ref={ref}
-    />
-  )
-);
 
 /**
  * How many rows are mounted at the newest message, as when a room opens, and
@@ -3122,122 +3107,71 @@ export function RoomTimeline({
 
   return (
     <ShownEventsContext.Provider value={shownEvents}>
-      <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
-        <Scroll
-          ref={scrollRef}
-          className={css.TimelineScroll}
-          visibility="Hover"
-          onScroll={handleScroll}
-          style={{
-            overflowAnchor: 'none',
-            ...(place.fromBottom && { display: 'flex', flexDirection: 'column-reverse' }),
-          }}
-          data-testid="timeline"
-          data-timeline-loading={status !== 'ready' || undefined}
-          data-timeline-placed={positioned || undefined}
-          data-timeline-live={live || undefined}
-        >
-          <Box
-            ref={contentRef}
-            direction="Column"
-            justifyContent="End"
-            shrink="No"
-            style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
-          >
-            <div ref={place.aboveRef} data-room-above />
-            {!showPlaceholders && atRoomStart && !inThread && (
-              <div
-                data-room-intro
-                style={{
-                  padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
-                    messageLayout === 'compact' ? config.space.S400 : toRem(64)
-                  }`,
-                }}
-              >
-                <RoomIntro room={room} details={details} direct={direct} />
-              </div>
+      <TimelineFrame
+        scrollRef={scrollRef}
+        contentRef={contentRef}
+        place={place}
+        onScroll={handleScroll}
+        loading={status !== 'ready'}
+        placed={positioned}
+        live={live}
+        over={
+          <>
+            {unreadTarget && focus.t === 'live' && (
+              <UnreadFloat onJump={handleJumpToUnread} onMarkAsRead={handleMarkAsRead} />
             )}
-            {showOlderFailed && (
-              <OlderFailed
-                messageSpacing={messageSpacing}
-                loadingBack={loadingBack}
-                retryOlder={retryOlder}
-              />
-            )}
-            {showPlaceholders && (
-              <OlderPlaceholders
-                messageLayout={messageLayout}
-                observe={status === 'ready' ? observeBackAnchor : undefined}
-              />
-            )}
+            {(!following || !live) && <LatestFloat onJump={handleJumpToLatest} />}
+            {imageViewer.viewer}
+            <MessageViewerRenderer />
+            <EncUrlPreviewPrompt encrypted={room.encrypted} />
+          </>
+        }
+      >
+        {!showPlaceholders && atRoomStart && !inThread && (
+          <TimelineIntro
+            room={room}
+            details={details}
+            direct={direct}
+            messageLayout={messageLayout}
+          />
+        )}
+        {showOlderFailed && (
+          <OlderFailed
+            messageSpacing={messageSpacing}
+            loadingBack={loadingBack}
+            retryOlder={retryOlder}
+          />
+        )}
+        {showPlaceholders && (
+          <OlderPlaceholders
+            messageLayout={messageLayout}
+            observe={status === 'ready' ? observeBackAnchor : undefined}
+          />
+        )}
 
-            <TimelineRows
-              rows={rows}
-              showHidden={showHidden}
-              messageLayout={messageLayout}
-              messageSpacing={messageSpacing}
-              timeZone={timeZone}
-              dateFormatString={dateFormatString}
-              gapLoading={gapLoading}
-              gapFailed={gapFailed}
-              gapObserverRef={gapObserverRef}
-              retryGap={retryGap}
-              highlightId={highlightId}
-              editId={editId}
-              isHiddenContentVisible={isHiddenContentVisible}
-              ctx={ctx}
-            />
-            {showNewerPlaceholder && (
-              <NewerPlaceholder messageLayout={messageLayout} observe={observeFrontAnchor}>
-                {spaceBelow}
-              </NewerPlaceholder>
-            )}
-            {!showNewerPlaceholder && spaceBelow}
-            <div ref={place.belowRef} data-room-below />
-          </Box>
-        </Scroll>
-        {unreadTarget && focus.t === 'live' && (
-          <TimelineFloat position="Top" data-timeline-float>
-            <Chip
-              variant="Primary"
-              radii="Pill"
-              outlined
-              before={<Icon size="50" src={Icons.MessageUnread} />}
-              onClick={handleJumpToUnread}
-            >
-              <Text size="L400">Jump to Unread</Text>
-            </Chip>
-            <Chip
-              variant="SurfaceVariant"
-              radii="Pill"
-              outlined
-              before={<Icon size="50" src={Icons.CheckTwice} />}
-              onClick={handleMarkAsRead}
-            >
-              <Text size="L400">Mark as Read</Text>
-            </Chip>
-          </TimelineFloat>
+        <TimelineRows
+          rows={rows}
+          showHidden={showHidden}
+          messageLayout={messageLayout}
+          messageSpacing={messageSpacing}
+          timeZone={timeZone}
+          dateFormatString={dateFormatString}
+          gapLoading={gapLoading}
+          gapFailed={gapFailed}
+          gapObserverRef={gapObserverRef}
+          retryGap={retryGap}
+          highlightId={highlightId}
+          editId={editId}
+          isHiddenContentVisible={isHiddenContentVisible}
+          ctx={ctx}
+        />
+        {showNewerPlaceholder && (
+          <NewerPlaceholder messageLayout={messageLayout} observe={observeFrontAnchor}>
+            {spaceBelow}
+          </NewerPlaceholder>
         )}
-        {(!following || !live) && (
-          <TimelineFloat position="Bottom" data-timeline-float>
-            <Chip
-              variant="SurfaceVariant"
-              radii="Pill"
-              outlined
-              before={<Icon size="50" src={Icons.ArrowBottom} />}
-              // Keep the soft keyboard up when jumping to the latest message:
-              // cancel the default focus shift so the composer never blurs.
-              onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
-              onClick={handleJumpToLatest}
-            >
-              <Text size="L400">Jump to Latest</Text>
-            </Chip>
-          </TimelineFloat>
-        )}
-        {imageViewer.viewer}
-        <MessageViewerRenderer />
-        <EncUrlPreviewPrompt encrypted={room.encrypted} />
-      </Box>
+        {!showNewerPlaceholder && spaceBelow}
+      </TimelineFrame>
     </ShownEventsContext.Provider>
   );
 }
