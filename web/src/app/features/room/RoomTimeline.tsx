@@ -148,6 +148,7 @@ import {
 } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useEdgeReached } from './useEdgeReached';
+import { usePageAwaited } from './pageAwaited';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import {
@@ -1854,20 +1855,31 @@ export function RoomTimeline({
     [params]
   );
 
+  // Once a page was answered nothing is asked for by itself on that side until
+  // its messages are here: until then the rows from before would be counted.
+  const lookAgain = useCallback(() => setLoadRetry((count) => count + 1), []);
+  const olderPage = usePageAwaited(params, items, 1, lookAgain);
+  const { ask: askOlderPage, isAwaited: isOlderAwaited } = olderPage;
+  const newerPage = usePageAwaited(params, items, -1, lookAgain);
+  const { ask: askNewerPage, isAwaited: isNewerAwaited } = newerPage;
+
   // A seek for an event further back (`force`) loads older events wherever
   // the window is.
   const loadOlder = useCallback(
     (force?: boolean) => {
       if (!force && rangeRef.current.start > PAGE_ROWS) return;
+      if (!force && isOlderAwaited(scrollInputAtRef.current)) return;
       if (atStartRef.current || isOldestKnown() || loadingBackRef.current) return;
       if (loadWaits(backFailureRef.current)) return;
       loadingBackRef.current = true;
       setLoadingBack(true);
       const noteStart = askOldest();
+      const noteAnswer = askOlderPage();
       command('timeline.paginate', { ...params, dir: 'back', count: PAGE_ROWS })
         .then(({ reachedEnd }) => {
           backFailureRef.current = undefined;
           setBackFailedFor(undefined);
+          noteAnswer();
           if (reachedEnd) noteStart();
         })
         .catch((error) => {
@@ -1880,7 +1892,7 @@ export function RoomTimeline({
           setLoadingBack(false);
         });
     },
-    [command, params, loadWaits, failed, askOldest, isOldestKnown]
+    [command, params, loadWaits, failed, askOldest, isOldestKnown, askOlderPage, isOlderAwaited]
   );
   // The user asks for them again (`backFailedFor`): no wait.
   const retryOlder = useCallback(() => {
@@ -1986,11 +1998,14 @@ export function RoomTimeline({
     if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
     if (live || isNewestKnown() || loadingForwardRef.current === params) return;
     if (loadWaits(forwardFailureRef.current)) return;
+    if (isNewerAwaited(scrollInputAtRef.current)) return;
     loadingForwardRef.current = params;
     const noteEnd = askNewest();
+    const noteAnswer = askNewerPage();
     command('timeline.paginate', { ...params, dir: 'forward', count: PAGE_ROWS })
       .then(({ reachedEnd }) => {
         forwardFailureRef.current = undefined;
+        noteAnswer();
         if (reachedEnd && loadingForwardRef.current === params) noteEnd();
       })
       .catch((error) => {
@@ -2000,7 +2015,17 @@ export function RoomTimeline({
       .finally(() => {
         if (loadingForwardRef.current === params) loadingForwardRef.current = undefined;
       });
-  }, [live, command, params, loadWaits, failed, askNewest, isNewestKnown]);
+  }, [
+    live,
+    command,
+    params,
+    loadWaits,
+    failed,
+    askNewest,
+    isNewestKnown,
+    askNewerPage,
+    isNewerAwaited,
+  ]);
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
@@ -2030,10 +2055,16 @@ export function RoomTimeline({
       scrollInputAtRef.current = performance.now();
       wheeledDownRef.current = event.type === 'wheel' && (event as WheelEvent).deltaY > 0;
       // At the very top or bottom a scroll moves nothing, and nothing else
-      // asks again for what failed to load.
-      if (backFailureRef.current || forwardFailureRef.current) checkLoadOlderRef.current();
+      // asks again for what failed to load, or for the page after one that has
+      // brought nothing yet.
+      const waits =
+        backFailureRef.current ||
+        forwardFailureRef.current ||
+        isOlderAwaited(-Infinity) ||
+        isNewerAwaited(-Infinity);
+      if (waits) checkLoadOlderRef.current();
     });
-  }, [place]);
+  }, [place, isOlderAwaited, isNewerAwaited]);
 
   useEffect(() => {
     const scroll = scrollRef.current;
@@ -2617,7 +2648,10 @@ export function RoomTimeline({
 
   // A room that does not fill the view, or was opened near its top, loads
   // more without waiting for a scroll: also once it is placed, which can be
-  // after its rows came (`holdOpening`).
+  // after its rows came (`holdOpening`). And once the messages of a page are
+  // here, though none of them may show.
+  const oldestEvent = olderPage.edge;
+  const newestEvent = live ? undefined : newerPage.edge;
   useEffect(() => {
     if (status !== 'ready') return;
     if (rows.length === 0) {
@@ -2635,6 +2669,8 @@ export function RoomTimeline({
     loadingBack,
     positioned,
     loadRetry,
+    oldestEvent,
+    newestEvent,
     checkLoadOlder,
     loadOlder,
     loadNewer,
@@ -3338,7 +3374,8 @@ export function RoomTimeline({
         forget?.();
       };
     }
-    if (!loadingBack) loadOlder(true);
+    // Whoever waits for it is like one who scrolls there: one page ahead.
+    if (!loadingBack && !isOlderAwaited(Infinity)) loadOlder(true);
     return undefined;
   }, [
     loadRetry,
@@ -3353,6 +3390,7 @@ export function RoomTimeline({
     manualSeek,
     manualSeekJump,
     loadOlder,
+    isOlderAwaited,
     onJump,
   ]);
 
