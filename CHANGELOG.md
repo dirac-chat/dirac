@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.38] - 2026-12-30
+
 ### Fixes
 
 - When you quit the desktop app, the window now closes right away, even if Dirac is still waiting for your server. On a Mac in full screen, the window stays open until Dirac finishes quitting.
