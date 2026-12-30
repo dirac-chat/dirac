@@ -7481,6 +7481,8 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_renewals_stores_the_one_under_way_and_starts_none() {
         use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use futures_util::FutureExt;
         let started = Arc::new(tokio::sync::Notify::new());
         let received = started.clone();
         let renewals = Arc::new(AtomicUsize::new(0));
@@ -7528,6 +7530,9 @@ pub(super) mod tests {
             .await
             .expect("the homeserver is renewing the session");
 
+        // A host asks whether one is under way without a thread of the
+        // backend's (`dirac_host_tauri::close_renewals`).
+        assert!(account.close_renewals().now_or_never().is_none());
         let closer = account.clone();
         let mut closing = tokio::spawn(async move { closer.close_renewals().await });
         assert!(
@@ -7561,6 +7566,7 @@ pub(super) mod tests {
             .await
             .expect_err("no renewal starts once they are closed");
         assert_eq!(renewals.load(Ordering::SeqCst), 1);
+        assert!(account.close_renewals().now_or_never().is_some());
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
