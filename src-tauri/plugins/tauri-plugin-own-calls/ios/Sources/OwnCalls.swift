@@ -59,11 +59,13 @@ final class OwnCalls: NSObject {
     /// long the first time and on a busy device: what they turn off is off before.
     @objc static func ask(_ json: String, what: String, on: Bool) {
         let press = ProcessInfo.processInfo.systemUptime
-        TestSignals.readSlowly()
-        guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)) else { return }
-        let taken = Hush.taken(by: asked.what, on: asked.on ?? false)
+        let taken = Hush.taken(by: what, on: on)
         Hush.shared.begin(taken)
         let closed = ProcessInfo.processInfo.systemUptime
+        TestSignals.readSlowly()
+        guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)) else {
+            return Hush.shared.end(taken)
+        }
         TestSignals.keepBusy()
         onMain {
             defer { Hush.shared.end(taken) }
