@@ -208,7 +208,8 @@ try {
     // had iOS not suspended the app yet.
     const givenBack = said(GIVEN_BACK);
     // Not longer: the app left some 25 s ago, and iOS ends its time after 27.
-    await sleep(500);
+    // An app that does not wait gives it back a third of a second after the answer.
+    await sleep(1000);
     assert.equal(said(TIME_UP), timeUp, 'iOS ended the time before the answer: nothing is shown');
     assert.equal(said(GIVEN_BACK), givenBack, 'the time was given back during the renewal');
     release();
