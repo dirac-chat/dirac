@@ -5,10 +5,12 @@ import { outermostEvent } from './useEdgeReached';
 /** How long the messages of a page may come after the answer that they do. */
 export const PAGE_WAIT_MS = 1000;
 /**
- * The same once a page before brought nothing at all: nearly all are here by
- * then, as they show with the next frame.
+ * The same once a page before has brought nothing yet: nearly all are here by
+ * then. They show with the next frame, or 100 ms later where none comes
+ * (`backend/replica.ts`), and what a scroller had asked for ahead of them is not
+ * to be taken for a page that brings none.
  */
-export const PAGE_SOON_MS = 100;
+export const PAGE_SOON_MS = 250;
 
 /** A page of messages that was answered. */
 export type AnsweredPage<P> = {

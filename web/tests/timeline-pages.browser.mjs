@@ -221,6 +221,29 @@ await mainViewSuite((check) => {
   );
 
   check(
+    'who scrolls up gets one page ahead of messages that are late, and no third',
+    { world: [history(1500)] },
+    async (view) => {
+      await opens(view, 1500);
+      await inTheEnd(view);
+      const before = (await pagesAt(view)).length;
+      await view.world('delayRows', TRAIL, 200);
+      const began = Date.now();
+      while (Date.now() - began < 4_000) {
+        await view.wheel(-1_500);
+        await view.page.waitForTimeout(16);
+      }
+      // The messages of a page are not here before 200 ms have passed.
+      const times = (await pagesAt(view)).slice(before);
+      const most = Math.max(
+        ...times.map((from) => times.filter((at) => at >= from && at < from + 180).length)
+      );
+      assert.ok(times.length > 4, `${times.length} pages`);
+      assert.ok(most <= 2, `${most} pages before the messages of the first`);
+    }
+  );
+
+  check(
     'a page that brings nothing holds up nobody who scrolls',
     { world: [history(600)] },
     async (view) => {
