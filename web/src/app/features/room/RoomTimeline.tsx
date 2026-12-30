@@ -10,7 +10,6 @@ import React, {
   useState,
 } from 'react';
 import { Editor } from 'slate';
-import { useAtomValue, useStore } from 'jotai';
 import {
   EventPreviewList,
   ShownEventsContext,
@@ -20,28 +19,8 @@ import { useSetting, useTimeZone } from '../../state/preferences';
 import { onceStaying } from '../../state/leftRoom';
 import { onUpdateReload } from '../../state/updateCarry';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { mobileOrTablet } from '../../utils/user-agent';
-import { overlayOpen } from '../../utils/dom';
-import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser } from './stateEventParser';
-import {
-  draftKey,
-  type IEditDraft,
-  roomIdToEditDraftsAtomFamily,
-  roomIdToMsgDraftAtomFamily,
-} from '../../state/room/roomInputDrafts';
-import {
-  CHANGED_MEANWHILE,
-  changesMessage,
-  focusOpenEdit,
-  messageBoxOpened,
-  forgetEdit,
-  messageOfEdit,
-  renameEdit,
-  wordsToMessageBox,
-  writtenSinceOpened,
-} from './message/keptEdit';
-import { canEditMessage, editedTextOf } from './message/messageEdit';
+import { draftKey } from '../../state/room/roomInputDrafts';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { getPowerLevelTag } from '../../hooks/usePowerLevelTags';
 import { usePowerTags, useSenderLook } from '../../hooks/usePowerTags';
@@ -77,7 +56,6 @@ import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { ImageRole, RoomVisit, buildRows, groupImages, reachedStart } from './timelineRows';
 import { usePushNotice } from '../../hooks/useNotice';
-import { NoticeStatus } from '../../state/notices';
 import { failureText } from '../../utils/failureText';
 import { wasCancelled } from '../../utils/quietRetry';
 import { getCachedMessage } from '../../plugins/message-cache';
@@ -94,14 +72,12 @@ import { useNewMessagesLine } from './timeline/useNewMessagesLine';
 import { useRowActions } from './timeline/useRowActions';
 import { useRowWindow } from './timeline/useRowWindow';
 import { useShowEvent } from './timeline/useShowEvent';
+import { useNewestEdit, useKeptEdit, useDeletedEdit } from './timeline/useTimelineEdits';
 import { useTimelineOpening } from './timeline/useTimelineOpening';
 import { useTimelinePages } from './timeline/useTimelinePages';
 import { useTimelineReading } from './timeline/useTimelineReading';
 import { useTimelineScroll } from './timeline/useTimelineScroll';
 import { useViewPlace } from './timeline/useViewPlace';
-
-const messageBoxHasFocus = (): boolean =>
-  document.activeElement?.getAttribute('data-editable-name') === 'RoomInput';
 
 /** Whether the error says that a message is not there, or not for the user. */
 const isGone = (error: BackendError): boolean =>
@@ -325,7 +301,7 @@ export function RoomTimeline({
     !!toggledId && showRedactedContent !== hiddenContentToggled.has(toggledId);
 
   const win = useRowWindow({ params, allRows, live, editId });
-  const { following, followingRef, rows, showRowsAround } = win;
+  const { following, followingRef, rows } = win;
   const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
   itemsRef.current = items;
 
@@ -482,19 +458,7 @@ export function RoomTimeline({
     return undefined;
   }, []);
 
-  // Editing the newest own message with the up arrow.
-  const currentItems = useCallback(() => itemsRef.current, []);
-  const openedItselfRef = useRef(false);
-  const handleEditNewest = useCallback(
-    (item: EventItem) => {
-      if (focusOpenEdit()) return;
-      openedItselfRef.current = false;
-      onEdit(item);
-    },
-    [onEdit]
-  );
-  useEditNewestOnUp(editor, currentItems, handleEditNewest);
-
+  const { openedItselfRef } = useNewestEdit({ editor, onEdit, itemsRef });
   const { showEvent, handleOpenReply } = useShowEvent({
     focus,
     items,
@@ -553,166 +517,31 @@ export function RoomTimeline({
     findItem,
     nameOf,
   });
-  // The message being edited comes into view, its rows mounted first if the
-  // window was elsewhere.
-  const editShownRef = useRef<string>(undefined);
-  const quietEditRef = useRef<string>(undefined);
-  useEffect(() => {
-    if (!editId) {
-      editShownRef.current = undefined;
-      return;
-    }
-    if (editShownRef.current === editId) return;
-    const element = contentRef.current?.querySelector<HTMLElement>(
-      `[data-item-id="${CSS.escape(editId)}"]`
-    );
-    // One opened again in a view that shows another event is not gone to.
-    if (quietEditRef.current === editId) {
-      editShownRef.current = editId;
-      return;
-    }
-    if (element) {
-      editShownRef.current = editId;
-      element.scrollIntoView({ block: 'nearest' });
-      return;
-    }
-    const index = allRows.findIndex(
-      (row) => row.item.id === editId || !!row.images?.some((image) => image.id === editId)
-    );
-    if (index < 0) {
-      editShownRef.current = editId;
-      return;
-    }
-    showRowsAround(index);
-  }, [editId, rows, allRows, showRowsAround, contentRef]);
-
-  // An edit left open. It opens by itself only as its view is first drawn,
-  // before a key can reach the page, and not if anything was written there
-  // meanwhile. Otherwise it waits, and a line at the message box offers to go
-  // on with it: no letter changes the message it goes to between two others.
-  const store = useStore();
-  const editDraftsAtom = roomIdToEditDraftsAtomFamily(viewDraftKey);
-  const editDrafts = useAtomValue(editDraftsAtom);
-  const hasMessageBox = canMessage && !room.tombstoned;
-  /** The edit that was open ended with its message, and the user has not been told. */
-  const deletedUntoldRef = useRef(false);
-  const drawnRef = useRef<{ params: typeof params; eventId?: string }>(undefined);
-  const [editWaits, setEditWaits] = useState(false);
-  const openKeptEdit = useCallback(
-    (kept: IEditDraft, item: EventItem, byItself: boolean) => {
-      renameEdit(store, viewDraftKey, kept, item);
-      if (kept.before !== editedTextOf(item)) {
-        pushNotice(CHANGED_MEANWHILE);
-      }
-      quietEditRef.current = byItself && eventId ? item.id : undefined;
-      openedItselfRef.current = byItself;
-      onEdit(item, byItself);
-    },
-    [store, viewDraftKey, eventId, onEdit, pushNotice]
-  );
-  /** The edit cannot go on: its words are the user's to use otherwise. */
-  const giveUpEdit = useCallback(
-    (kept: IEditDraft, why: string, noticeStatus?: NoticeStatus) => {
-      forgetEdit(store, viewDraftKey, kept);
-      const textAtom = roomIdToMsgDraftAtomFamily(viewDraftKey);
-      let told = why;
-      if (wordsToMessageBox(store, textAtom, editor, kept.text)) {
-        told += hasMessageBox
-          ? ' Your text is now in the message box.'
-          : ' Your text is in your draft.';
-      }
-      pushNotice(told, noticeStatus);
-    },
-    [store, viewDraftKey, editor, hasMessageBox, pushNotice]
-  );
-  useLayoutEffect(() => {
-    if (status !== 'ready') return;
-    // Another address closes the edit, also where the messages stay the same.
-    const drawn = drawnRef.current;
-    const firstDrawn = drawn?.params !== params || drawn.eventId !== eventId;
-    drawnRef.current = { params, eventId };
-    setEditWaits(false);
-    // The editor of the view before this one has kept its words just now.
-    const [keptEdit] = store.get(editDraftsAtom).slice(-1);
-    if (editId || !keptEdit) return;
-    const giveUp = (why: string) => giveUpEdit(keptEdit, why);
-    // The line is there unless the edit opens.
-    setEditWaits(true);
-    const asked =
-      !!keptEdit.eventId &&
-      visit.soughtEdit === keptEdit.eventId &&
-      (inThread || focusedEventId === keptEdit.eventId);
-    const written = writtenSinceOpened(editor);
-    const item = messageOfEdit(keptEdit, items);
-    if (!item) {
-      if (!inThread && !eventId && (!keptEdit.eventId || focusedEventId === keptEdit.eventId)) {
-        giveUp('You can’t edit this message anymore.');
-      }
-      return;
-    }
-    if (item.body.t === 'redacted') {
-      deletedUntoldRef.current = false;
-      giveUp('The message was deleted.');
-      return;
-    }
-    // On a phone the message box is where a message is edited.
-    if (!canEditMessage(item) || (mobileOrTablet() && !hasMessageBox)) {
-      giveUp('You can’t edit this message anymore.');
-      return;
-    }
-    // The message says it already: saved in another way meanwhile.
-    if (!changesMessage(account, item, keptEdit.text, isMarkdown)) {
-      forgetEdit(store, viewDraftKey, keptEdit);
-      return;
-    }
-    if (asked) {
-      // eslint-disable-next-line no-param-reassign
-      visit.soughtEdit = undefined;
-      // Written since it was asked for: the box keeps the keys.
-      if (!written) openKeptEdit(keptEdit, item, false);
-      else if (!mobileOrTablet()) openKeptEdit(keptEdit, item, true);
-      return;
-    }
-    const inUse = written || (mobileOrTablet() && (messageBoxHasFocus() || overlayOpen()));
-    // Without a message box there is nothing else to write in, and no line.
-    if (!hasMessageBox || (firstDrawn && !inUse)) openKeptEdit(keptEdit, item, true);
-  }, [
+  const { store, editDraftsAtom, deletedUntoldRef, giveUpEdit, continueEdit } = useKeptEdit({
     account,
-    editId,
-    editor,
-    eventId,
-    focusedEventId,
-    hasMessageBox,
-    inThread,
-    isMarkdown,
-    items,
-    editDrafts,
-    editDraftsAtom,
-    giveUpEdit,
-    openKeptEdit,
+    pushNotice,
+    room,
     params,
+    items,
+    allRows,
     status,
-    store,
-    viewDraftKey,
     visit,
-  ]);
-  useLayoutEffect(() => {
-    onEditWaits(editWaits && !editId ? viewDraftKey : undefined);
-    return () => onEditWaits(undefined);
-  }, [editId, editWaits, viewDraftKey, onEditWaits]);
-  const continueEdit = useCallback(() => {
-    const [keptEdit] = store.get(editDraftsAtom).slice(-1);
-    if (!keptEdit) return;
-    const item = messageOfEdit(keptEdit, itemsRef.current);
-    if (item) {
-      openKeptEdit(keptEdit, item, false);
-    } else if (keptEdit.eventId) {
-      // eslint-disable-next-line no-param-reassign
-      visit.soughtEdit = keptEdit.eventId;
-      messageBoxOpened(editor);
-      showEvent(keptEdit.eventId);
-    }
-  }, [editDraftsAtom, editor, openKeptEdit, showEvent, store, visit]);
+    inThread,
+    focusedEventId,
+    eventId,
+    canMessage,
+    isMarkdown,
+    viewDraftKey,
+    editor,
+    editId,
+    onEdit,
+    onEditWaits,
+    openedItselfRef,
+    showEvent,
+    itemsRef,
+    win,
+    viewPlace,
+  });
   useImperativeHandle(
     ref,
     () => ({ restoreAfterResize, showSent: handleJumpToLatest, continueEdit }),
@@ -735,34 +564,7 @@ export function RoomTimeline({
     [account, roomId, inThread, eventId, anchorRef, followingRef, contentRef]
   );
 
-  // A message deleted while it is being edited can no longer be changed: the
-  // edit ends, and the user is told why: above, if there are words to keep.
-  // The message is followed by its event ID too: the timeline may give the
-  // removed message a new item.
-  const editEventIdRef = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!editId) {
-      editEventIdRef.current = undefined;
-      if (deletedUntoldRef.current) pushNotice('The message was deleted.');
-      deletedUntoldRef.current = false;
-      return;
-    }
-    const byId = items.find((entry) => entry.kind === 'event' && entry.id === editId);
-    if (byId?.kind === 'event' && byId.eventId) editEventIdRef.current = byId.eventId;
-    const editEventId = editEventIdRef.current;
-    const edited =
-      byId ??
-      (editEventId
-        ? items.find((entry) => entry.kind === 'event' && entry.eventId === editEventId)
-        : undefined);
-    if (edited?.kind !== 'event') return;
-    if (edited.body.t !== 'redacted') {
-      onEditedItem(edited);
-      return;
-    }
-    deletedUntoldRef.current = true;
-    onEdit(undefined);
-  }, [editId, items, onEdit, onEditedItem, pushNotice]);
+  useDeletedEdit({ pushNotice, items, editId, onEdit, onEditedItem, deletedUntoldRef });
 
   useLayoutEffect(() => {
     // Not after the user has scrolled on.
@@ -828,7 +630,7 @@ export function RoomTimeline({
     pushNotice(failureText('The thread could not be opened', streamError), 'error');
   }, [inThread, status, streamError, params, pushNotice]);
 
-  const mayEditTakeFocus = useCallback(() => !openedItselfRef.current, []);
+  const mayEditTakeFocus = useCallback(() => !openedItselfRef.current, [openedItselfRef]);
 
   // ---- rendering
 
