@@ -1,17 +1,21 @@
-//! A room this device has just joined.
+//! A room this device has just joined, or made.
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering::SeqCst},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
 use matrix_sdk::reqwest::Method;
 
 use super::{
-    Empty, Focus, JoinParams, OtherClient, RoomParams, SendParams, Ui, Value, attachment, data_dir,
-    json, json_of, live, login, p, r_str, sent_event, some_bytes, start_with_host, tokio,
-    urlencode,
+    CreateRoomParams, Empty, ErrorCode, Focus, JoinParams, OtherClient, RoomParams, SendParams, Ui,
+    Value, Verdict, attachment, data_dir, json, json_of, live, live_timeline, login, messages, p,
+    r_str, send_text_with_txn, sent_event, some_bytes, start, start_with_host, tokio, urlencode,
 };
+use crate::support::Proxy;
 
 /// The test accounts of this test: nobody else may put a room into the list
 /// of the second. The first is the other one's of `send_encryption`'s.
@@ -172,4 +176,85 @@ async fn a_chat_just_joined_takes_what_is_sent() {
         refused.is_empty() && fell_back.is_empty(),
         "refused: {refused:#?}, no longer joined: {fell_back:#?}"
     );
+}
+
+/// A room just made is there once the account's sync brings it, and the tests
+/// wait for that by themselves, in whatever they do in it first
+/// (`Ui::request`, `Ui::subscribe`). Here the sync is late each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_just_made_is_waited_for() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let late = Arc::new(AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let late = late.clone();
+        move |seen| {
+            if !seen.path.ends_with("simplified_msc3575/sync") {
+                return Verdict::Forward;
+            }
+            let late = late.clone();
+            Verdict::Later(Box::new(move |status, body| {
+                Box::pin(async move {
+                    if late.load(SeqCst) {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                    (status, body)
+                })
+            }))
+        }
+    })
+    .await;
+    let dir = data_dir("just-made");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[JOINING_ACCOUNTS.start]).await;
+    late.store(true, SeqCst);
+
+    let mut made = Vec::new();
+    for (name, opened_first) in [("Written in first", false), ("Opened first", true)] {
+        let request = CreateRoomParams {
+            request: json!({ "name": name, "preset": "private_chat" }),
+        };
+        let room_id = ui
+            .request::<p::RoomCreate>(Some(&me), request)
+            .await
+            .room_id;
+        let read = RoomParams {
+            room_id: room_id.clone(),
+        };
+        let early = ui.try_request::<p::RoomDropTyping>(Some(&me), read).await;
+        assert_eq!(
+            early.map_err(|error| error.code),
+            Err(ErrorCode::NotFound),
+            "the room was there before the sync: this shows nothing"
+        );
+        if !opened_first {
+            send_text_with_txn(&mut ui, &me, &room_id, name, name).await;
+        }
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+            .await;
+        if opened_first {
+            send_text_with_txn(&mut ui, &me, &room_id, name, name).await;
+        }
+        ui.wait(timeline, "the message", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == name)
+                .then_some(())
+        })
+        .await;
+        ui.unsubscribe(timeline);
+        made.push(room_id);
+    }
+    late.store(false, SeqCst);
+    for room_id in made {
+        ui.request::<p::RoomLeave>(Some(&me), RoomParams { room_id })
+            .await;
+    }
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
