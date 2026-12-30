@@ -16,7 +16,7 @@ import { RenderMessageContent } from '../../../components/RenderMessageContent';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
 import { cacheMessage, getCachedMessage } from '../../../plugins/message-cache';
 import { getEventDisplayBody } from '../../../utils/room';
-import { Message, Reactions } from '../message';
+import { Message, MessageProps, Reactions } from '../message';
 import { CompactedImageGroup } from '../message/CompactedImageGroup';
 import { PollView } from '../message/PollView';
 import { isMessageRow } from '../timelineRows';
@@ -64,42 +64,35 @@ const messageProps = (item: EventItem, collapse: boolean, ctx: TimelineRowContex
   onPinToggle: ctx.onPinToggle,
 });
 
-type PictureGroupProps = Pick<TimelineRowProps, 'item' | 'highlightId' | 'collapse' | 'ctx'> & {
-  images: EventItem[];
-};
-
 /** Pictures sent one after the other. Each has its own marks, menu and state. */
-function PictureGroup({ item, images, highlightId, collapse, ctx }: PictureGroupProps) {
+function Pictures({
+  images,
+  highlightId,
+  ctx,
+}: Pick<TimelineRowProps, 'highlightId' | 'ctx'> & { images: EventItem[] }) {
   return (
-    <Message
-      {...messageProps(item, collapse, ctx)}
-      highlight={false}
+    <CompactedImageGroup
+      items={images}
+      wrap={ctx.wrapImageGroups}
+      highlightedId={highlightId}
+      roomId={ctx.roomId}
+      focus={ctx.focus}
+      showHidden={ctx.showHidden}
+      canSendReaction={ctx.canSendReaction}
+      canPinEvent={ctx.canPinEvent}
+      hideReadReceipts={ctx.hideActivity}
+      showDeveloperTools={ctx.showDeveloperTools}
+      offersReply={ctx.offersReply}
+      onReply={ctx.onReply}
+      onReactionToggle={ctx.onReactionToggle}
       onEdit={ctx.onEdit}
-      hideSendState
-    >
-      <CompactedImageGroup
-        items={images}
-        wrap={ctx.wrapImageGroups}
-        highlightedId={highlightId}
-        roomId={ctx.roomId}
-        focus={ctx.focus}
-        showHidden={ctx.showHidden}
-        canSendReaction={ctx.canSendReaction}
-        canPinEvent={ctx.canPinEvent}
-        hideReadReceipts={ctx.hideActivity}
-        showDeveloperTools={ctx.showDeveloperTools}
-        offersReply={ctx.offersReply}
-        onReply={ctx.onReply}
-        onReactionToggle={ctx.onReactionToggle}
-        onEdit={ctx.onEdit}
-        onPinToggle={ctx.onPinToggle}
-        onImageViewerRequest={ctx.onImageViewerRequest}
-        thumbnailPreference={ctx.thumbnailPreference}
-        mediaAutoLoad={ctx.mediaAutoLoad}
-        isPinned={(eventId) => ctx.pinned.has(eventId)}
-        canDelete={(picture) => mayDelete(picture, ctx)}
-      />
-    </Message>
+      onPinToggle={ctx.onPinToggle}
+      onImageViewerRequest={ctx.onImageViewerRequest}
+      thumbnailPreference={ctx.thumbnailPreference}
+      mediaAutoLoad={ctx.mediaAutoLoad}
+      isPinned={(eventId) => ctx.pinned.has(eventId)}
+      canDelete={(picture) => mayDelete(picture, ctx)}
+    />
   );
 }
 
@@ -216,98 +209,102 @@ function Said({ item, poll, earlier, kept, ctx }: SaidProps) {
   }
 }
 
-/** A message with a row of its own. */
-function MessageRow({
-  item,
-  poll,
-  collapse,
-  highlight,
-  edit,
-  hiddenContentVisible,
-  ctx,
-}: TimelineRowProps) {
+type AroundProps = Pick<MessageProps, 'highlight'> & Partial<MessageProps>;
+
+/** Of a group each picture tells its own state, and has its own marks. */
+const aroundPictures = (ctx: TimelineRowContext): AroundProps => ({
+  highlight: false,
+  onEdit: ctx.onEdit,
+  hideSendState: true,
+});
+
+/** What stands around the words of a message, and what it alone can do. */
+const aroundWords = (
+  { item, highlight, edit, hiddenContentVisible, ctx }: TimelineRowProps,
+  hasHiddenContent: boolean
+): AroundProps => {
   const { body, eventId, inReplyTo, threadSummary } = item;
-  const { account, onOpenThread } = ctx;
+  const editable = body.t === 'message';
+  return {
+    highlight,
+    edit: edit && editable,
+    mayEditTakeFocus: ctx.mayEditTakeFocus,
+    onEdit: editable ? ctx.onEdit : undefined,
+    canToggleHiddenContent: hasHiddenContent,
+    hiddenContentVisible,
+    onToggleHiddenContent: ctx.onToggleHiddenContent,
+    reply: inReplyTo && (
+      <EmbeddedReply
+        roomId={ctx.roomId}
+        reply={inReplyTo}
+        onClick={ctx.onOpenReply}
+        senderLook={ctx.senderLook}
+      />
+    ),
+    reactions: item.reactions.length > 0 && (
+      <Reactions
+        className={css.BelowWords}
+        roomId={ctx.roomId}
+        item={item}
+        canSendReaction={ctx.canSendReaction}
+        onReactionToggle={ctx.onReactionToggle}
+      />
+    ),
+    threadSummary: ctx.onOpenThread && eventId && threadSummary && (
+      <ThreadChip
+        eventId={eventId}
+        summary={threadSummary}
+        sayName={ctx.sayName}
+        onOpen={ctx.onOpenThread}
+      />
+    ),
+  };
+};
+
+/**
+ * A row that looks like a message. A picture that others join becomes a group,
+ * and can be alone again: only what stands in the message is another then, and
+ * the message around it stays.
+ */
+function MessageRow(props: TimelineRowProps) {
+  const { item, poll, images, highlightId, collapse, hiddenContentVisible, ctx } = props;
+  const { body, eventId } = item;
+  const { account } = ctx;
 
   useLayoutEffect(() => {
-    const text = textToKeep(item);
+    const text = images ? undefined : textToKeep(item);
     if (!text || !eventId) return;
     cacheMessage(account, eventId, text.body, item.sender, item.ts, text.msgtype);
-  }, [account, eventId, item]);
+  }, [account, eventId, images, item]);
 
   const kept = body.t === 'redacted' && eventId ? getCachedMessage(account, eventId) : undefined;
   const earlier = earlierTexts(item);
+  const hasHiddenContent = !!(kept?.body || kept?.msgtype) || earlier.length > 0;
   return (
     <Message
       {...messageProps(item, collapse, ctx)}
-      highlight={highlight}
-      edit={edit && body.t === 'message'}
-      mayEditTakeFocus={ctx.mayEditTakeFocus}
-      onEdit={body.t === 'message' ? ctx.onEdit : undefined}
-      canToggleHiddenContent={!!(kept?.body || kept?.msgtype) || earlier.length > 0}
-      hiddenContentVisible={hiddenContentVisible}
-      onToggleHiddenContent={ctx.onToggleHiddenContent}
-      reply={
-        inReplyTo && (
-          <EmbeddedReply
-            roomId={ctx.roomId}
-            reply={inReplyTo}
-            onClick={ctx.onOpenReply}
-            senderLook={ctx.senderLook}
-          />
-        )
-      }
-      reactions={
-        item.reactions.length > 0 && (
-          <Reactions
-            className={css.BelowWords}
-            roomId={ctx.roomId}
-            item={item}
-            canSendReaction={ctx.canSendReaction}
-            onReactionToggle={ctx.onReactionToggle}
-          />
-        )
-      }
-      threadSummary={
-        onOpenThread &&
-        eventId &&
-        threadSummary && (
-          <ThreadChip
-            eventId={eventId}
-            summary={threadSummary}
-            sayName={ctx.sayName}
-            onOpen={onOpenThread}
-          />
-        )
-      }
+      {...(images ? aroundPictures(ctx) : aroundWords(props, hasHiddenContent))}
     >
-      <MediaShownForProvider roomId={ctx.roomId} eventId={eventId}>
-        <Said
-          item={item}
-          poll={poll}
-          earlier={hiddenContentVisible ? earlier : []}
-          kept={hiddenContentVisible ? kept : undefined}
-          ctx={ctx}
-        />
-      </MediaShownForProvider>
+      {images ? (
+        <Pictures images={images} highlightId={highlightId} ctx={ctx} />
+      ) : (
+        <MediaShownForProvider roomId={ctx.roomId} eventId={eventId}>
+          <Said
+            item={item}
+            poll={poll}
+            earlier={hiddenContentVisible ? earlier : []}
+            kept={hiddenContentVisible ? kept : undefined}
+            ctx={ctx}
+          />
+        </MediaShownForProvider>
+      )}
     </Message>
   );
 }
 
 /** One row of a timeline. It is drawn again only when something in it is another. */
 export const TimelineRowView = memo((props: TimelineRowProps) => {
-  const { item, images, highlightId, collapse, highlight, ctx } = props;
-  if (images) {
-    return (
-      <PictureGroup
-        item={item}
-        images={images}
-        highlightId={highlightId}
-        collapse={collapse}
-        ctx={ctx}
-      />
-    );
-  }
+  const { item, highlight, ctx } = props;
   if (isMessageRow(item)) return <MessageRow {...props} />;
   return <EventLine item={item} highlight={highlight} canDelete={mayDelete(item, ctx)} ctx={ctx} />;
 }, isSameRow);

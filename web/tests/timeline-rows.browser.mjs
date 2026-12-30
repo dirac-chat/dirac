@@ -386,6 +386,67 @@ await mainViewSuite((check) => {
     await row.getByText(TIDES, { exact: true }).waitFor();
   });
 
+  check('what a spoiler hid is not told once the message is deleted', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world(
+      'push',
+      HARBOR,
+      event('$code', BRAM, {
+        t: 'message',
+        eventType: 'm.room.message',
+        content: {
+          msgtype: 'm.text',
+          body: 'The code is 1234',
+          format: 'org.matrix.custom.html',
+          formatted_body: 'The code is <span data-mx-spoiler>1234</span>',
+        },
+      })
+    );
+    const row = rowOf(view, 'code');
+    await row.getByText('The code is').waitFor();
+    await view.world('patch', HARBOR, '$code', { body: { t: 'redacted' } });
+    await row.getByText('This message has been deleted').click({ button: 'right' });
+    await view.choose('Show earlier content');
+    await row.getByText('The code is [Spoiler]').waitFor();
+    assert.ok(!(await row.innerText()).includes('1234'));
+  });
+
+  check('a picture keeps its row as another joins it and goes again', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    ['one', 'two'].forEach((name) => server.has(name, picture(400, 300, [40, 120, 200])));
+    const sent = (name, ts) => ({
+      ...message(name, pictureContent(name, { w: 400, h: 300 })),
+      sender: DOV,
+      ts,
+    });
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, sent('one', NOW - 2000));
+    const row = rowOf(view, 'one');
+    await row.locator('img[title]').waitFor();
+    await row.locator('[data-copy="name"]').focus();
+    const held = await row.evaluateHandle((one) => ({
+      row: one,
+      name: document.activeElement,
+      parts: [one, ...one.querySelectorAll('[data-user-id], time')],
+    }));
+    const stays = () =>
+      held.evaluate(({ row: one, name, parts }) => ({
+        parts: parts.length,
+        here: parts.filter((part) => part.isConnected && one.contains(part)).length,
+        focused: document.activeElement === name && name?.getAttribute('data-copy') === 'name',
+      }));
+    const before = await stays();
+    assert.deepEqual(before, { parts: 4, here: 4, focused: true });
+
+    const group = row.getByTestId('image-group');
+    await view.world('push', HARBOR, sent('two', NOW - 1000));
+    await group.waitFor();
+    assert.deepEqual(await stays(), before, 'as a group');
+    await view.world('patch', HARBOR, '$two', { body: { t: 'redacted' } });
+    await group.waitFor({ state: 'detached' });
+    assert.deepEqual(await stays(), before, 'alone again');
+  });
+
   check('a thread is told of at the message it started with', { at }, async (view) => {
     await view.message(PIER).waitFor();
     await view.world('patch', HARBOR, '$pier', replied(1));
