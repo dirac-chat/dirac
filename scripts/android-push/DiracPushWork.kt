@@ -30,7 +30,10 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val WORK_NAME = "dirac-pending-pushes"
 
@@ -303,6 +306,25 @@ internal object DiracPushWork {
         }
     }
 
+    /**
+     * Waits for the session renewals the pushes set off to be stored: with
+     * the run over, Android may freeze or end the process, and one the
+     * homeserver carried out without this process storing it would sign the
+     * account out. True when a push arrived meanwhile, which goes first.
+     */
+    suspend fun renewalsEnded(arrivals: ReceiveChannel<Unit>, remainingMs: () -> Long): Boolean {
+        val budget = remainingMs()
+        if (budget <= 0) return false
+        val ended = CompletableDeferred<Boolean>()
+        DiracBackend.renewalsEnded(budget) { ended.complete(it) }
+        return withTimeoutOrNull(budget) {
+            select<Boolean> {
+                ended.onAwait { false }
+                arrivals.onReceive { true }
+            }
+        } ?: false
+    }
+
     suspend fun handover(context: Context, item: DiracPendingPush, budgetMs: Long): Boolean {
         val newCallback = CompletableDeferred<Boolean>()
         val store = store(context)
@@ -364,6 +386,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
             minOf(deadline, DiracPushWork.currentWakeDeadline() - 10_000) - SystemClock.elapsedRealtime()
 
         val run = DiracPushWork.workerStarted()
+        DiracBackend.workBegan()
         val syncs = DiracBriefSync({ tag, budgetMs -> DiracPushWork.syncBriefly(context, tag, budgetMs) },
             DiracBackend::endBriefSyncs)
         var finished = false
@@ -395,9 +418,11 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 if (store.ready(emptySet(), skipped).isNotEmpty()) continue
                 // Each push told what it had to: the accounts sync for the
                 // app's next opening, until another push comes.
-                if (syncs.hasNone) break
-                DiracPushWork.allHandled()
-                if (!syncs.run(store.arrivals, ::remaining)) break
+                if (!syncs.hasNone) {
+                    DiracPushWork.allHandled()
+                    if (syncs.run(store.arrivals, ::remaining)) continue
+                }
+                if (!DiracPushWork.renewalsEnded(store.arrivals, ::remaining)) break
             }
             if (failed > 0) debugPushLog(context) { "run failed_count=$failed queued=${store.size()}" }
             finished = true
@@ -409,6 +434,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
         } finally {
             syncs.close()
             if (!finished) DiracPushWork.runStopped(run)
+            DiracBackend.workEnded(context)
         }
     }
 }

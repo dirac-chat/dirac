@@ -193,6 +193,27 @@ pub fn restart_app() -> Result<(), String> {
     )
 }
 
+/// A session renewal is under way with the app off the screen: has Android
+/// neither freeze nor end the process until it is stored
+/// (`DiracBackend.renewalBegan`, `scripts/prepare-android-backend.mjs`).
+pub(crate) async fn hold_for_renewal() -> Result<(), String> {
+    blocking(|| {
+        call_in(
+            jni_str!("chat.dirac.backend.DiracBackend"),
+            |env, class, context| {
+                env.call_static_method(
+                    class,
+                    jni_str!("renewalBegan"),
+                    jni_sig!("(Landroid/content/Context;)V"),
+                    &[JValue::Object(context)],
+                )?;
+                Ok(())
+            },
+        )
+    })
+    .await
+}
+
 /// Puts pictures that came after the post into it. The message is listed
 /// already and its acknowledgement does not wait for this; a change Android
 /// did not take is made again on what it lists then.

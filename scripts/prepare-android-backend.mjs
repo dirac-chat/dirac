@@ -16,6 +16,7 @@ export const DIRAC_BACKEND = `package chat.dirac.backend
 import android.content.Context
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 // What a push hands back once the backend is done with it: true when it is
@@ -56,6 +57,10 @@ object DiracBackend {
   // Orders the token changes as they arrived here: a late write of an older
   // token never undoes a newer one, or its removal.
   private val tokens = AtomicLong(0)
+
+  // The work under way that waits for session renewals itself
+  // (\`workBegan\`).
+  private val works = AtomicInteger(0)
 
   private fun load(): Boolean {
     if (loaded) return true
@@ -211,6 +216,43 @@ object DiracBackend {
     }
   }
 
+  // Waits for the session renewals under way to be stored, for at most
+  // \`budgetMs\`: \`done\` hears false if one still is under way then. Others
+  // may start after it (\`closeRenewals\` lets none).
+  @JvmStatic
+  fun renewalsEnded(budgetMs: Long, done: PushDone) {
+    val once = OncePushDone(done)
+    try {
+      if (loaded) nativeRenewalsEnded(once, budgetMs) else once.done(true)
+    } catch (error: Throwable) {
+      Log.e(TAG, "the backend could not say when its session renewals ended", error)
+      once.done(true)
+    }
+  }
+
+  // Work Android lets the app do off the screen begins, and Android neither
+  // freezes nor ends the process during it. It waits for the renewals it set
+  // off (\`renewalsEnded\`) before it ends.
+  @JvmStatic
+  fun workBegan() {
+    works.incrementAndGet()
+  }
+
+  // It ended, or Android stopped it: a renewal it could not wait for is held
+  // by a job of its own.
+  @JvmStatic
+  fun workEnded(context: Context) {
+    if (works.decrementAndGet() > 0) return
+    renewalsEnded(0) { ended -> if (!ended) renewalBegan(context) }
+  }
+
+  // A session renewal is under way with none of the app's activities on
+  // screen (called from Rust, on any thread).
+  @JvmStatic
+  internal fun renewalBegan(context: Context) {
+    if (works.get() == 0) RenewalJob.hold(context)
+  }
+
   // The system is short of memory (DiracApplication.onTrimMemory, at a level
   // of real pressure): lets go of the kept media bodies and of the timelines
   // no screen can be showing. Does nothing if the native library has not
@@ -230,6 +272,8 @@ object DiracBackend {
   @JvmStatic private external fun nativeOnScreen(on: Boolean)
 
   @JvmStatic private external fun nativeCloseRenewals(budgetMs: Long)
+
+  @JvmStatic private external fun nativeRenewalsEnded(done: PushDone, budgetMs: Long)
 
   @JvmStatic private external fun nativeTrimMemory()
 
@@ -333,6 +377,62 @@ private object Activities : Application.ActivityLifecycleCallbacks {
   override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
 
   override fun onActivityDestroyed(activity: Activity) {}
+}
+`;
+
+/** The job that holds the process for a renewal, `chat.dirac.backend.RenewalJob`. */
+export const RENEWAL_JOB = `package chat.dirac.backend
+
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import android.os.Build
+import android.util.Log
+
+// Once none of the app's windows is left, Android freezes the process after
+// some ten seconds and may end it at any time. A session renewal the
+// homeserver has carried out by then, whose answer was never stored, would
+// sign the user out. While one is under way off the screen this job runs, for
+// which Android does neither, and it ends once the renewal is stored.
+class RenewalJob : JobService() {
+  companion object {
+    // Apart from WorkManager's jobs, which count up from 0.
+    private const val ID = 2_000_000_001
+
+    // As long as a renewal can take (RENEWAL_PATIENCE in the backend).
+    private const val BUDGET_MS = 130_000L
+
+    // Has Android run the job now. One that waits or runs already is
+    // replaced, and waits for the same renewals.
+    @Synchronized
+    fun hold(context: Context) {
+      val jobs = context.getSystemService(JobScheduler::class.java)
+      val job = JobInfo.Builder(ID, ComponentName(context, RenewalJob::class.java))
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+          jobs.schedule(job.setExpedited(true).build()) == JobScheduler.RESULT_SUCCESS
+        ) {
+          return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) job.setExpedited(false)
+        jobs.schedule(job.setOverrideDeadline(0).build())
+      } catch (error: RuntimeException) {
+        Log.e("DiracBackend", "a session renewal has no job to hold it", error)
+      }
+    }
+  }
+
+  override fun onStartJob(params: JobParameters): Boolean {
+    DiracBackend.renewalsEnded(BUDGET_MS) { jobFinished(params, false) }
+    return true
+  }
+
+  // Android's time for it is up. It is not run again: the process would be
+  // another one by then, or the renewal over.
+  override fun onStopJob(params: JobParameters): Boolean = false
 }
 `;
 
@@ -634,6 +734,7 @@ class Restart : ComponentActivity() {
 // Rust by name, on whatever implements it.
 export const DIRAC_BACKEND_RULES = `# DiracBackend (scripts/prepare-android-backend.mjs): Rust calls these by name.
 -keep class chat.dirac.backend.DiracBackend { native <methods>; }
+-keep class chat.dirac.backend.DiracBackend { *** renewalBegan(android.content.Context); }
 -keep class chat.dirac.backend.Restart { public static void app(android.content.Context); }
 -keep interface chat.dirac.backend.PushDone { *; }
 -keepclassmembers class * implements chat.dirac.backend.PushDone { void done(boolean); }
@@ -663,6 +764,8 @@ const startReceiver = `        <receiver android:name="chat.dirac.backend.StartR
 
 const restartActivity = `        <activity android:name="chat.dirac.backend.Restart" android:process=":restart" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />`;
 
+const renewalJob = `        <service android:name="chat.dirac.backend.RenewalJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />`;
+
 export function prepareAndroidBackend(genDir) {
   const dir = join(genDir, 'app/src/main/java/chat/dirac/backend');
   mkdirSync(dir, { recursive: true });
@@ -670,6 +773,7 @@ export function prepareAndroidBackend(genDir) {
   writeFileSync(join(dir, 'StartReceiver.kt'), START_RECEIVER);
   writeFileSync(join(dir, 'DiracApplication.kt'), DIRAC_APPLICATION);
   writeFileSync(join(dir, 'Restart.kt'), RESTART);
+  writeFileSync(join(dir, 'RenewalJob.kt'), RENEWAL_JOB);
   writeFileSync(join(genDir, 'app/proguard-dirac-backend.pro'), DIRAC_BACKEND_RULES);
   const manifestPath = join(genDir, 'app/src/main/AndroidManifest.xml');
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -677,6 +781,7 @@ export function prepareAndroidBackend(genDir) {
   for (const [name, entry] of [
     ['chat.dirac.backend.StartReceiver', startReceiver],
     ['chat.dirac.backend.Restart', restartActivity],
+    ['chat.dirac.backend.RenewalJob', renewalJob],
   ]) {
     if (!manifest.includes(`"${name}"`)) {
       manifest = manifest.replace('</application>', `${entry}\n    </application>`);

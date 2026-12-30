@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
-import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
+import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RENEWAL_JOB, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -472,7 +472,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSyncBriefly', 'nativeEndBriefSyncs', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeRenewalsEnded', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSyncBriefly', 'nativeEndBriefSyncs', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -520,6 +520,15 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // In the app's theme: its window covers the restart in the app's colors.
   assert.doesNotMatch(restart, /android:theme=/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
+  // Off the screen a session renewal under way has a job that holds the
+  // process, unless the push worker, which waits for it itself, runs.
+  assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/RenewalJob.kt'), 'utf8'), RENEWAL_JOB);
+  assert.match(manifest, /<service android:name="chat\.dirac\.backend\.RenewalJob" android:exported="false" android:permission="android\.permission\.BIND_JOB_SERVICE" \/>/);
+  assert.match(RENEWAL_JOB, /DiracBackend\.renewalsEnded\(BUDGET_MS\) \{ jobFinished\(params, false\) \}\s*return true/);
+  assert.match(DIRAC_BACKEND, /fun renewalBegan\(context: Context\) \{\s*if \(works\.get\(\) == 0\) RenewalJob\.hold\(context\)/);
+  assert.match(DIRAC_BACKEND_RULES, /^-keep class chat\.dirac\.backend\.DiracBackend \{ \*\*\* renewalBegan\(android\.content\.Context\); \}$/m);
+  const worker = readFileSync(new URL('./android-push/DiracPushWork.kt', import.meta.url), 'utf8');
+  assert.match(worker, /DiracBackend\.workBegan\(\)[\s\S]*if \(!DiracPushWork\.renewalsEnded\(store\.arrivals, ::remaining\)\) break[\s\S]*finally \{[^}]*DiracBackend\.workEnded\(context\)\s*\}/);
   // The old process stores a session renewal under way before it is ended.
   assert.match(RESTART, /DiracBackend\.closeRenewals\(RENEWAL_BUDGET_MS\)/);
   assert.match(RESTART, /RENEWAL_BUDGET_MS = 130_000L/);

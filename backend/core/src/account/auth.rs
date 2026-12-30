@@ -7576,6 +7576,7 @@ pub(super) mod tests {
     /// seconds its shutdown gets. A shorter patience gives up instead.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_app_ending_waits_for_a_slow_renewal_to_be_stored() {
+        use futures_util::FutureExt;
         let started = Arc::new(tokio::sync::Notify::new());
         let received = started.clone();
         let (answer, hold) = std::sync::mpsc::channel();
@@ -7625,11 +7626,30 @@ pub(super) mod tests {
             .lock()
             .unwrap()
             .insert("slot".to_owned(), account.clone());
+        assert!(
+            backend.renewals_ended().now_or_never().is_some(),
+            "nothing to wait for with no renewal under way"
+        );
+        let beginning = backend.clone();
+        let began = tokio::spawn(async move { beginning.renewal_began().await });
+        tokio::task::yield_now().await;
+        assert!(!began.is_finished(), "none has begun");
         let client = active.client.clone();
         let refreshing = tokio::spawn(async move { client.refresh_access_token().await });
         tokio::time::timeout(WAIT, started.notified())
             .await
             .expect("the homeserver is renewing the session");
+        tokio::time::timeout(WAIT, began)
+            .await
+            .expect("the renewal under way is told of")
+            .unwrap();
+        // An app being suspended waits for it as well, and lets others start.
+        let suspended = backend.clone();
+        let slot = host.clone();
+        let waiting = tokio::spawn(async move {
+            suspended.renewals_ended().await;
+            slot.load("session/slot").await.unwrap().unwrap()
+        });
 
         assert!(
             !backend
@@ -7647,6 +7667,7 @@ pub(super) mod tests {
             !closing.is_finished(),
             "the app waits past the short patience for the homeserver's answer"
         );
+        assert!(!waiting.is_finished());
         answer.send(()).unwrap();
         assert!(
             tokio::time::timeout(WAIT, &mut closing)
@@ -7655,6 +7676,14 @@ pub(super) mod tests {
                 .unwrap(),
             "the renewal was stored in time"
         );
+        let suspended_with: StoredSession = serde_json::from_str(
+            &tokio::time::timeout(WAIT, waiting)
+                .await
+                .expect("the wait ends once the renewal is stored")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tokens_of(&suspended_with).0, "access-renewed");
         refreshing
             .await
             .unwrap()

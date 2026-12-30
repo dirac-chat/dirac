@@ -744,12 +744,51 @@ impl Backend {
         futures_util::future::join_all(accounts.iter().map(AccountBackend::close_renewals)).await;
     }
 
+    /// Waits until no account's session renewal is under way, its answer
+    /// stored or the renewal failed; others may start after it. For a host
+    /// whose system suspends the app, and may end it then, but which goes on
+    /// when it does not.
+    pub async fn renewals_ended(&self) {
+        let accounts: Vec<_> = (self.inner.accounts.lock().unwrap().values())
+            .cloned()
+            .collect();
+        let ended = accounts.iter().map(|account| async {
+            let mut renewals = account.renewals();
+            // An error says that the account is gone, and its renewals too.
+            let _ = renewals.wait_for(|under_way| !under_way).await;
+        });
+        futures_util::future::join_all(ended).await;
+    }
+
     /// `close_renewals` for at most `patience`; says whether every renewal
     /// under way was stored in that time.
     pub async fn close_renewals_within(&self, patience: std::time::Duration) -> bool {
         matrix_sdk::timeout::timeout(self.close_renewals(), patience)
             .await
             .is_ok()
+    }
+
+    /// Waits until a session renewal of an account that is here now is under
+    /// way: for good if none ever is. For a host that asks its system for
+    /// time while one is (`renewals_ended`).
+    pub async fn renewal_began(&self) {
+        use futures_util::StreamExt;
+        let accounts: Vec<_> = (self.inner.accounts.lock().unwrap().values())
+            .cloned()
+            .collect();
+        let mut began: futures_util::stream::FuturesUnordered<_> = (accounts.iter())
+            .map(|account| async {
+                let mut renewals = account.renewals();
+                renewals.wait_for(|under_way| *under_way).await.is_ok()
+            })
+            .collect();
+        while let Some(began) = began.next().await {
+            // Otherwise the account is gone.
+            if began {
+                return;
+            }
+        }
+        std::future::pending().await
     }
 
     /// Stops every account's sync, before the process exits.
