@@ -16,31 +16,14 @@ import classNames from 'classnames';
 import { ReactEditor } from 'slate-react';
 import { Editor } from 'slate';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import {
-  Badge,
-  Box,
-  Chip,
-  ContainerColor,
-  Icon,
-  Icons,
-  Line,
-  Scroll,
-  Text,
-  as,
-  color,
-  config,
-  toRem,
-} from 'folds';
+import { Box, Chip, Icon, Icons, Scroll, Text, as, config, toRem } from 'folds';
 import { onPageCover } from '../../utils/pageCover';
 import {
-  DefaultPlaceholder,
-  CompactPlaceholder,
-  MessageBase,
   EventPreviewList,
   ShownEventsContext,
   ImageThumbnailPreference,
 } from '../../components/message';
-import { useSetting, useTimeZone, type SettingValue } from '../../state/preferences';
+import { useSetting, useTimeZone } from '../../state/preferences';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
 import { onceStaying } from '../../state/leftRoom';
@@ -54,7 +37,6 @@ import { makeStateEventParser } from './stateEventParser';
 import * as css from './RoomTimeline.css';
 import { markAsReadFailure, roomSetKey } from '../../utils/markRoomsRead';
 import { ReadFailuresContext } from './NoticeToasts';
-import { timeDayMonYear, today, yesterday } from '../../utils/time';
 import { diagnostics } from '../../utils/diagnostics';
 import { onUserReturn, userAtWindow } from '../../utils/userAtWindow';
 import { createMentionElement, moveCursor } from '../../components/editor';
@@ -81,7 +63,6 @@ import { canEditMessage, editedTextOf } from './message/messageEdit';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { useOpenPersonCard } from '../../state/personCard';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
-import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
 import { markScrolling } from './markScrolling';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
@@ -133,7 +114,6 @@ import {
   DividerBoundary,
   ImageRole,
   RoomVisit,
-  TimelineRow,
   buildRows,
   dividerAfter,
   dividerAtMarker,
@@ -156,7 +136,10 @@ import { failureText } from '../../utils/failureText';
 import { wasCancelled } from '../../utils/quietRetry';
 import { getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
-import { TimelineRowView } from './timeline/TimelineRowView';
+import { OlderFailed } from './timeline/TimelineDividers';
+import { OlderPlaceholders, NewerPlaceholder } from './timeline/TimelinePlaceholders';
+import { TimelineRows } from './timeline/TimelineRows';
+import { GAP_AFTER } from './timeline/gapId';
 import { TimelineRowContext } from './timeline/rowContext';
 
 const messageBoxHasFocus = (): boolean =>
@@ -182,16 +165,6 @@ const TimelineFloat = as<'div', css.TimelineFloatVariants>(
       {...props}
       ref={ref}
     />
-  )
-);
-
-const TimelineDivider = as<'div', { variant?: ContainerColor | 'Inherit' }>(
-  ({ variant, children, ...props }, ref) => (
-    <Box gap="100" justifyContent="Center" alignItems="Center" {...props} ref={ref}>
-      <Line style={{ flexGrow: 1 }} variant={variant} size="300" />
-      {children}
-      <Line style={{ flexGrow: 1 }} variant={variant} size="300" />
-    </Box>
   )
 );
 
@@ -265,61 +238,6 @@ const TAKEN_UP_MS = 200;
  * animation, as in v1.9.3.
  */
 const JUMP_HIGHLIGHT_MS = 2000;
-
-/**
- * Names the gap row before an event, or the one after it. There is one of the
- * latter at most: below a thread's newest reply.
- */
-const GAP_AFTER = 'after:';
-const gapIdOf = (eventId: string, after: boolean): string =>
-  after ? `${GAP_AFTER}${eventId}` : eventId;
-
-type TimelineGapProps = {
-  gapId: string;
-  failed: boolean;
-  loading: boolean;
-  space: SettingValue<'messageSpacing'>;
-  observer: React.RefObject<IntersectionObserver | undefined>;
-  onLoad: (gapId: string) => void;
-};
-/**
- * Messages missing between two rows, or below a thread's last one: the room
- * was away for longer than a sync reaches while it was open, and kept the rows
- * it showed. The gap loads as it nears the view (`observer`); a load that
- * failed says so and waits for a click. It keeps one height in every state, so
- * that nothing around it moves.
- */
-function TimelineGap({ gapId, failed, loading, space, observer, onLoad }: TimelineGapProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = ref.current;
-    const watcher = observer.current;
-    if (!element || !watcher) return undefined;
-    watcher.observe(element);
-    return () => watcher.unobserve(element);
-  }, [observer, gapId]);
-  return (
-    <div ref={ref} data-timeline-gap={gapId}>
-      <MessageBase space={space}>
-        <TimelineDivider variant="Surface">
-          <Chip
-            variant="SurfaceVariant"
-            radii="Pill"
-            outlined
-            disabled={!failed || loading}
-            onClick={() => onLoad(gapId)}
-          >
-            <Text size="L400">
-              {failed && !loading
-                ? 'Could not load the missing messages. Try again'
-                : 'Loading missing messages…'}
-            </Text>
-          </Chip>
-        </TimelineDivider>
-      </MessageBase>
-    </div>
-  );
-}
 
 /** How close to the bottom, in pixels, loading newer events starts. */
 const LOAD_NEWER_DISTANCE = 600;
@@ -3200,76 +3118,6 @@ export function RoomTimeline({
     ]
   );
 
-  const eventErrorInset = messageLayout === 'compact' ? config.space.S400 : toRem(64);
-
-  const renderGap = (gapId: string) => (
-    <TimelineGap
-      key={`gap:${gapId}`}
-      gapId={gapId}
-      failed={gapFailed.has(gapId)}
-      loading={gapLoading.has(gapId)}
-      space={messageSpacing}
-      observer={gapObserverRef}
-      onLoad={retryGap}
-    />
-  );
-
-  const renderRow = (row: TimelineRow) => {
-    const { item } = row;
-    const type = 'eventType' in item.body ? item.body.eventType : item.body.t;
-    const newDividerJSX = row.newDivider ? (
-      <MessageBase space={messageSpacing} data-new-divider>
-        <TimelineDivider style={{ color: color.Success.Main }} variant="Inherit">
-          <Badge as="span" size="500" variant="Success" fill="Solid" radii="300">
-            <Text size="L400">New Messages</Text>
-          </Badge>
-        </TimelineDivider>
-      </MessageBase>
-    ) : null;
-
-    const dayDividerJSX = row.dayDivider ? (
-      <MessageBase space={messageSpacing}>
-        <TimelineDivider variant="Surface">
-          <Badge as="span" size="500" variant="Secondary" fill="None" radii="300">
-            <Text size="L400" data-testid="day-divider">
-              {(() => {
-                if (today(item.ts, timeZone)) return 'Today';
-                if (yesterday(item.ts, timeZone)) return 'Yesterday';
-                return timeDayMonYear(item.ts, dateFormatString, timeZone);
-              })()}
-            </Text>
-          </Badge>
-        </TimelineDivider>
-      </MessageBase>
-    ) : null;
-
-    return (
-      <React.Fragment key={`${showHidden}:${item.id}`}>
-        {row.gapBefore && item.eventId && renderGap(gapIdOf(item.eventId, false))}
-        {newDividerJSX}
-        {dayDividerJSX}
-        <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>
-          <TimelineRowView
-            item={item}
-            poll={row.poll}
-            images={row.images}
-            highlightId={
-              highlightId && row.images?.some((image) => image.id === highlightId)
-                ? highlightId
-                : undefined
-            }
-            collapse={row.collapse}
-            highlight={highlightId === item.id}
-            edit={editId === item.id}
-            hiddenContentVisible={isHiddenContentVisible(item.eventId)}
-            ctx={ctx}
-          />
-        </TimelineEventErrorBoundary>
-        {row.gapAfter && item.eventId && renderGap(gapIdOf(item.eventId, true))}
-      </React.Fragment>
-    );
-  };
-
   const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
 
   return (
@@ -3310,64 +3158,39 @@ export function RoomTimeline({
               </div>
             )}
             {showOlderFailed && (
-              <MessageBase space={messageSpacing} data-older-failed>
-                <TimelineDivider variant="Surface">
-                  <Chip
-                    variant="SurfaceVariant"
-                    radii="Pill"
-                    outlined
-                    disabled={loadingBack}
-                    onClick={retryOlder}
-                  >
-                    <Text size="L400">Could not load older messages. Try again</Text>
-                  </Chip>
-                </TimelineDivider>
-              </MessageBase>
+              <OlderFailed
+                messageSpacing={messageSpacing}
+                loadingBack={loadingBack}
+                retryOlder={retryOlder}
+              />
             )}
             {showPlaceholders && (
-              <div data-older-placeholders ref={status === 'ready' ? observeBackAnchor : undefined}>
-                {messageLayout === 'compact' ? (
-                  <>
-                    <MessageBase>
-                      <CompactPlaceholder />
-                    </MessageBase>
-                    <MessageBase>
-                      <CompactPlaceholder />
-                    </MessageBase>
-                    <MessageBase>
-                      <CompactPlaceholder />
-                    </MessageBase>
-                    <MessageBase>
-                      <CompactPlaceholder />
-                    </MessageBase>
-                    <MessageBase>
-                      <CompactPlaceholder />
-                    </MessageBase>
-                  </>
-                ) : (
-                  <>
-                    <MessageBase>
-                      <DefaultPlaceholder />
-                    </MessageBase>
-                    <MessageBase>
-                      <DefaultPlaceholder />
-                    </MessageBase>
-                    <MessageBase>
-                      <DefaultPlaceholder />
-                    </MessageBase>
-                  </>
-                )}
-              </div>
+              <OlderPlaceholders
+                messageLayout={messageLayout}
+                observe={status === 'ready' ? observeBackAnchor : undefined}
+              />
             )}
 
-            {rows.map(renderRow)}
+            <TimelineRows
+              rows={rows}
+              showHidden={showHidden}
+              messageLayout={messageLayout}
+              messageSpacing={messageSpacing}
+              timeZone={timeZone}
+              dateFormatString={dateFormatString}
+              gapLoading={gapLoading}
+              gapFailed={gapFailed}
+              gapObserverRef={gapObserverRef}
+              retryGap={retryGap}
+              highlightId={highlightId}
+              editId={editId}
+              isHiddenContentVisible={isHiddenContentVisible}
+              ctx={ctx}
+            />
             {showNewerPlaceholder && (
-              <div data-newer-placeholder ref={observeFrontAnchor}>
-                <MessageBase>
-                  {messageLayout === 'compact' ? <CompactPlaceholder /> : <DefaultPlaceholder />}
-                </MessageBase>
+              <NewerPlaceholder messageLayout={messageLayout} observe={observeFrontAnchor}>
                 {spaceBelow}
-              </div>
+              </NewerPlaceholder>
             )}
             {!showNewerPlaceholder && spaceBelow}
             <div ref={place.belowRef} data-room-below />
