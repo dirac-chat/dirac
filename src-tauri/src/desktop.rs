@@ -102,6 +102,14 @@ pub fn take_second_start(app: &AppHandle) -> bool {
 /// a new copy rather than being handed to this one, which can no longer
 /// show a window, and the tray icon goes with the windows.
 pub fn let_go_as_the_app_ends(app: &AppHandle) {
+    // An end nobody asked the app for, as Quit from the Dock is
+    // (`hold_exit_request`): the windows are still there.
+    let asked_for = app
+        .try_state::<DesktopState>()
+        .is_some_and(|state| state.is_quitting.load(Ordering::SeqCst));
+    if !asked_for {
+        leave_the_screen(app);
+    }
     mark_ending(app);
     tauri_plugin_single_instance::destroy(app);
     let _ = app.remove_tray_by_id(TRAY_ID);
