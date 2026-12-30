@@ -39,6 +39,8 @@ type Props = {
   status: ReturnType<typeof useStreamStatus>;
   live: boolean;
   eventId?: string;
+  /** The message the thread opened at is still looked for (`useOpeningSearch`). */
+  searching: boolean;
   visit: RoomVisit;
   liveHandoff?: TimelineLiveHandoff;
   roomInputRef: RefObject<HTMLElement | null>;
@@ -61,6 +63,7 @@ type Props = {
  */
 export const useTimelineOpening = (props: Props) => {
   const { account, roomId, params, items, allRows, status, live, eventId, visit } = props;
+  const { searching } = props;
   const { liveHandoff, roomInputRef, onJump, onHold, onReady, onPainted, onClosed } = props;
   const { itemsRef, unreadLine, win, viewPlace, pages, scrolling } = props;
   const { counted, setCounted, holdOpening, markerPending, syncCounting, synced } = unreadLine;
@@ -70,7 +73,7 @@ export const useTimelineOpening = (props: Props) => {
     viewPlace;
   const { placedLinkRef, positioned, positionedRef, recordAnchor, restorePosition } = viewPlace;
   const { revealJump, scheduleMarkRead, scrollRef, setFollowingState, setHighlight } = viewPlace;
-  const { setPositioned, setReveal } = viewPlace;
+  const { setManualSeek, setPositioned, setReveal } = viewPlace;
   const { backFailedFor, checkLoadOlder, loadNewer, loadOlder, loadRetry, loadingBack } = pages;
   const { newerPage, newerToCome, olderPage, olderToCome } = pages;
   const { atMountedEnd, handleScroll, joinLiveAtEnd } = scrolling;
@@ -340,7 +343,7 @@ export const useTimelineOpening = (props: Props) => {
 
   // What stands above and below the rows comes and goes without them, as an
   // answer that there is nothing older can come before the last messages.
-  const showPlaceholders = status !== 'ready' || olderToCome;
+  const showPlaceholders = status !== 'ready' || olderToCome || searching;
   const showNewerPlaceholder = status === 'ready' && newerToCome;
   const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
 
@@ -353,7 +356,7 @@ export const useTimelineOpening = (props: Props) => {
       if (positionedRef.current) exposePositionedTimeline();
       return;
     }
-    if (!positionedRef.current && holdOpening) return;
+    if (!positionedRef.current && (holdOpening || searching)) return;
     if (!positionedRef.current) {
       positionedRef.current = true;
       setPositioned(true);
@@ -401,6 +404,7 @@ export const useTimelineOpening = (props: Props) => {
     setFollowingState,
     exposePositionedTimeline,
     holdOpening,
+    searching,
     markerPending,
     joinLiveAtEnd,
     live,
@@ -516,6 +520,8 @@ export const useTimelineOpening = (props: Props) => {
     lineOwedRef.current = undefined;
     setFollowingState(true);
     setHighlight(undefined);
+    // A message still looked for would take the view away from there.
+    setManualSeek(undefined);
     place.halt();
     if (scroll) pinToBottom(scroll);
     // The event the address named has been left behind: also when this live
@@ -533,6 +539,7 @@ export const useTimelineOpening = (props: Props) => {
     scrollRef,
     eventAnchorRef,
     setHighlight,
+    setManualSeek,
   ]);
 
   return {

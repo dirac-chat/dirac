@@ -54,7 +54,14 @@ import { useRooms } from '../../hooks/useRooms';
 import { useEdgeReached } from './useEdgeReached';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { ImageRole, RoomVisit, buildRows, groupImages, reachedStart } from './timelineRows';
+import {
+  ImageRole,
+  RoomVisit,
+  TimelineRow,
+  buildRows,
+  groupImages,
+  reachedStart,
+} from './timelineRows';
 import { usePushNotice } from '../../hooks/useNotice';
 import { failureText } from '../../utils/failureText';
 import { wasCancelled } from '../../utils/quietRetry';
@@ -66,6 +73,7 @@ import { TimelineFrame, TimelineIntro } from './timeline/TimelineFrame';
 import { OlderPlaceholders, NewerPlaceholder } from './timeline/TimelinePlaceholders';
 import { TimelineRows } from './timeline/TimelineRows';
 import { TimelineLiveHandoff } from './timeline/handoff';
+import { useOpeningSearch } from './timeline/openingSearch';
 import { TimelineRowContext } from './timeline/rowContext';
 import { wordsIn } from './timeline/shared';
 import { useNewMessagesLine } from './timeline/useNewMessagesLine';
@@ -88,6 +96,8 @@ const unreachableText = (error: BackendError): string =>
   isGone(error)
     ? 'The message could not be found.'
     : failureText('The message could not be shown', error);
+
+const NO_ROWS: TimelineRow[] = [];
 
 export type RoomTimelineHandle = {
   restoreAfterResize: () => void;
@@ -279,7 +289,8 @@ export function RoomTimeline({
   useEffect(() => {
     imageRolesRef.current = grouped.roles;
   }, [grouped]);
-  const allRows = grouped.rows;
+  const searching = useOpeningSearch(inThread, eventId, items);
+  const allRows = searching ? NO_ROWS : grouped.rows;
 
   // What messages no longer say is hidden, or with "Show Redacted Content"
   // shown, except on the messages the user turned it around for.
@@ -400,6 +411,7 @@ export function RoomTimeline({
     status,
     live,
     eventId,
+    searching,
     visit,
     liveHandoff,
     roomInputRef,
@@ -728,7 +740,7 @@ export function RoomTimeline({
         contentRef={contentRef}
         place={place}
         onScroll={handleScroll}
-        loading={status !== 'ready'}
+        loading={status !== 'ready' || searching}
         placed={positioned}
         live={live}
         over={
@@ -736,7 +748,7 @@ export function RoomTimeline({
             {unreadTarget && focus.t === 'live' && (
               <UnreadFloat onJump={handleJumpToUnread} onMarkAsRead={handleMarkAsRead} />
             )}
-            {(!following || !live) && <LatestFloat onJump={handleJumpToLatest} />}
+            {(!following || !live || searching) && <LatestFloat onJump={handleJumpToLatest} />}
             {imageViewer.viewer}
             <MessageViewerRenderer />
             <EncUrlPreviewPrompt encrypted={room.encrypted} />

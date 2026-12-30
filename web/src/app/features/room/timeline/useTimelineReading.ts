@@ -33,7 +33,9 @@ import {
   readMarkerIndex,
 } from '../timelineRows';
 import { OwnReads, onlyOwnSince } from '../ownReads';
+import { watchTimelineScrollInput } from '../timelineJump';
 import { wasCancelled } from '../../../utils/quietRetry';
+import { isSought } from './openingSearch';
 import { TimelineParams, BOTTOM_SLACK } from './shared';
 import { useNewMessagesLine } from './useNewMessagesLine';
 import { TimelineWindow } from './useRowWindow';
@@ -90,7 +92,8 @@ export const useTimelineReading = (props: Props) => {
   const { visitDivider, setVisitDivider } = unreadLine;
   const { allRowsRef, following, followingRef, rangeRef, rows } = win;
   const { contentRef, markReadCheckRef, place, recordAnchor, scrollInputAtRef } = viewPlace;
-  const { scrollRef, setFollowingState } = viewPlace;
+  const { scrollRef, setFollowingState, manualSeek, routeJump, placedLinkRef } = viewPlace;
+  const { scheduleMarkRead } = viewPlace;
   const { loadingBack } = pages;
   const { lineOwedRef, painted, paintedRef } = opening;
 
@@ -297,6 +300,24 @@ export const useTimelineReading = (props: Props) => {
    * phone's room list, the previous room's frame, a loading state), and the
    * window has focus and somebody at it. `covered` means only something over it is missing.
    */
+  // Whether a message further back in the thread is still looked for.
+  const seeksRef = useRef<() => boolean>(() => false);
+  seeksRef.current = () => {
+    if (!inThread) return false;
+    const linked = routeJump.target();
+    return isSought(
+      [manualSeek?.jump.target(), linked === placedLinkRef.current ? undefined : linked],
+      itemsRef.current
+    );
+  };
+  // Scrolling ends that, also where it moves nothing: the end is seen then.
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !inThread) return undefined;
+    return watchTimelineScrollInput(scroll, () => {
+      if (markedRef.current !== latestEventIdRef.current) scheduleMarkRead();
+    });
+  }, [inThread, scrollRef, scheduleMarkRead]);
   // What the last look missed, for the diagnostics.
   const unseenWhyRef = useRef('');
   const lookAtNewest = useCallback((): 'seen' | 'covered' | 'unseen' => {
@@ -308,6 +329,8 @@ export const useTimelineReading = (props: Props) => {
     const content = contentRef.current;
     const all = allRowsRef.current;
     if (!scroll || !content || all.length === 0) return unseen('empty');
+    // On its way to a message further back, the end of a thread is only passed.
+    if (seeksRef.current()) return unseen('searching');
     if (rangeRef.current.end !== all.length) return unseen('scrolled');
     if (place.aboveEnd() >= BOTTOM_SLACK) {
       return unseen('scrolled');
