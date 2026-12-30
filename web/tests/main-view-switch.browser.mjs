@@ -94,11 +94,13 @@ const lookLonger = (view) =>
 const lookUpLooms = async (view) => {
   const { page, over } = view;
   const child = (roomId) => ({ roomId, order: 'a', suggested: false, ts: 1 });
+  await view.world('holdRoom', CRAFTS);
   await view.world('setSpaces', [
     { roomId: GUILD, children: [child(LOOMS)] },
     { roomId: CRAFTS, children: [child(LOOMS)] },
   ]);
-  await view.world('holdRoom', CRAFTS);
+  // Until the page has taken that in, the room is in one space and opens at once.
+  await page.locator(`button[data-id="${CRAFTS}"]`).waitFor();
   await page.keyboard.press('ControlOrMeta+k');
   await over.getByRole('textbox').fill('Looms');
   await eventually(async () => (await view.offered())[0]?.startsWith('Looms'), true);
