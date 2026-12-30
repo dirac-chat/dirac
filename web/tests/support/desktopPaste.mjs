@@ -254,6 +254,18 @@ export const checkPastes = async ({
     const film = join(dir, 'long-log.txt');
     const filmBytes = Buffer.from('a line of the log\n'.repeat(330_000));
     writeFileSync(film, filmBytes);
+    // Words were copied in Dirac itself before: the clipboard is no longer its
+    // own then.
+    await typeInto(BOX, 'words copied here');
+    await press('ctrl+a');
+    await press('ctrl+c');
+    await emptyBox();
+    await paste();
+    await eventually(async () => (await box()) === 'words copied here', {
+      ...PATIENCE,
+      what: 'the words copied in Dirac',
+    });
+    await emptyBox();
     await copy({
       'text/uri-list': listOf(chart, film),
       'x-special/gnome-copied-files': `copy\n${listOf(chart, film)}`,

@@ -34,7 +34,8 @@ const KEPT: Duration = Duration::from_secs(60);
 /// The most one answer carries.
 const PART: u64 = 4 * 1024 * 1024;
 /// The page holds what is pasted in its memory, unlike a file picked in the
-/// dialog: a larger one is refused.
+/// dialog: of one paste no more than this is taken, and the files that would
+/// go past it are refused.
 const LARGEST: u64 = 512 * 1024 * 1024;
 
 /// The pictures that are taken, the first of them that is offered: programs
@@ -314,7 +315,7 @@ fn open(path: &Path) -> Result<(PastedFile, File), String> {
         }
         let file = File::open(path).ok()?;
         let about = file.metadata().ok()?;
-        (about.is_file() && about.len() <= LARGEST).then_some((file, about))
+        about.is_file().then_some((file, about))
     };
     let Some((file, about)) = read() else {
         return Err(name);
@@ -334,6 +335,25 @@ fn open(path: &Path) -> Result<(PastedFile, File), String> {
         },
         file,
     ))
+}
+
+/// Opens copied files as long as they are no larger than `most` together; and
+/// the names of those that are not taken.
+fn open_all(paths: &[PathBuf], most: u64) -> (Vec<(PastedFile, File)>, Vec<String>) {
+    let mut room = most;
+    let mut opened = Vec::new();
+    let mut refused = Vec::new();
+    for path in paths {
+        match open(path) {
+            Ok((about, file)) if about.size <= room => {
+                room -= about.size;
+                opened.push((about, file));
+            }
+            Ok((about, _)) => refused.push(about.name),
+            Err(name) => refused.push(name),
+        }
+    }
+    (opened, refused)
 }
 
 /// What the user just pasted, if it was files or a picture. A copied file
@@ -356,20 +376,15 @@ pub async fn pasted_files(
             .filter(|list| !list.ours)
         {
             let paths = paths_of(&String::from_utf8_lossy(&list.bytes));
-            let opened = tauri::async_runtime::spawn_blocking(move || {
-                paths.iter().map(|path| open(path)).collect::<Vec<_>>()
-            })
-            .await
-            .map_err(|err| err.to_string())?;
-            for one in opened {
-                match one {
-                    Ok((about, file)) => {
-                        let id = state().hold(Bytes::File(file), about.size);
-                        pasted.files.push(PastedFile { id, ..about });
-                    }
-                    Err(name) => pasted.refused.push(name),
-                }
+            let (opened, refused) =
+                tauri::async_runtime::spawn_blocking(move || open_all(&paths, LARGEST))
+                    .await
+                    .map_err(|err| err.to_string())?;
+            for (about, file) in opened {
+                let id = state().hold(Bytes::File(file), about.size);
+                pasted.files.push(PastedFile { id, ..about });
             }
+            pasted.refused = refused;
         }
     }
     if !pasted.files.is_empty() || !pasted.refused.is_empty() {
@@ -393,9 +408,14 @@ pub async fn pasted_files(
 
 /// The bytes of a pasted file from `start`, at most [`PART`] of them.
 #[tauri::command]
-pub async fn pasted_part(id: u64, start: u64) -> Result<tauri::ipc::Response, String> {
-    let bytes = state()
-        .reads(id, start)
+pub async fn pasted_part(
+    webview: tauri::Webview,
+    id: u64,
+    start: u64,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = (webview.label() == crate::desktop::MAIN_WINDOW_LABEL)
+        .then(|| state().reads(id, start))
+        .flatten()
         .ok_or_else(|| "the pasted file is gone".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {
         part_of(
@@ -517,6 +537,28 @@ mod tests {
         }
         assert!(read == whole);
         assert!(state.reads(id, 0).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_files_of_a_paste_are_counted_together() {
+        let dir = std::env::temp_dir().join(format!("dirac-pasted-all-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths: Vec<_> = [("a", 4), ("b", 5), ("c", 3), ("d", 1)]
+            .into_iter()
+            .map(|(name, size)| {
+                let path = dir.join(name);
+                std::fs::write(&path, vec![0; size]).unwrap();
+                path
+            })
+            .collect();
+        let (opened, refused) = open_all(&paths, 8);
+        let taken: Vec<_> = opened
+            .iter()
+            .map(|(about, _)| about.name.as_str())
+            .collect();
+        assert_eq!(taken, ["a", "c", "d"]);
+        assert_eq!(refused, ["b"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
