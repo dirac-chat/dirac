@@ -17,6 +17,7 @@
 /* eslint-disable no-console, no-await-in-loop */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -160,14 +161,19 @@ try {
     await mine.put(`/user/${encodeURIComponent(mine.userId)}/account_data/m.direct`, {
       [friend.userId]: [room],
     });
+    const child = spawn(wakeCommand, { shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    assert.equal((await lines.next()).value, 'ready');
+    // On GitHub's Macs none came from Apple.
+    child.stdin.write(
+      `${JSON.stringify({ 'device-token': randomBytes(32).toString('base64') })}\n`
+    );
+    assert.equal((await lines.next()).value, 'token');
     const { tag } = await until(
       async () => (await mine.get('/pushers')).pushers.find((one) => one.data?.tag)?.data,
       'the pusher'
     );
     await sleep(5000);
-    const child = spawn(wakeCommand, { shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    assert.equal((await lines.next()).value, 'ready');
     before = ready();
     await home();
     await until(() => ready() > before, 'the time of leaving to be given back', 30_000);

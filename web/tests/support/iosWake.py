@@ -8,6 +8,9 @@ in the app, whose main thread then calls the app's delegate as iOS would, once
 for each line of JSON on standard input. It answers each with what the app told
 iOS: 0 new data, 1 none, 2 failed. The app is suspended about 30 seconds after
 it left the screen, so its pushes have to come before.
+
+A line `{"device-token": "<base64>"}` gives the app a push token instead, as
+Apple does; on GitHub's Macs none came. Its answer is `token`.
 """
 
 import os
@@ -59,6 +62,13 @@ value = process.GetThreadAtIndex(0).GetFrameAtIndex(0).EvaluateExpression(
         if (!data) return;
         (void)[(id)[(Class)NSClassFromString(@"NSFileManager") defaultManager] removeItemAtPath:@"{push}" error:nil];
         id info = (id)[(Class)NSClassFromString(@"NSJSONSerialization") JSONObjectWithData:data options:0 error:nil];
+        id given = (id)[info objectForKey:@"device-token"];
+        if (given) {{
+            id token = (id)[(id)[(Class)NSClassFromString(@"NSData") alloc] initWithBase64EncodedString:given options:0];
+            (void)[(id)[app delegate] application:app didRegisterForRemoteNotificationsWithDeviceToken:token];
+            (void)[@"token" writeToFile:@"{answer}" atomically:YES encoding:4 error:nil];
+            return;
+        }}
         (void)[(id)[app delegate] application:app didReceiveRemoteNotification:info
             fetchCompletionHandler:^(unsigned long result) {{
                 (void)[(id)[(id)[(Class)NSClassFromString(@"NSNumber") numberWithUnsignedLong:result] stringValue]
