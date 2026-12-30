@@ -416,3 +416,18 @@ test('a message still on its way can be edited, an attachment on its way cannot'
   assert.equal(canEditMessage({ ...sent, editable: false }), false);
   assert.equal(canEditMessage({ ...sent, body: { t: 'redacted' } } as EventItem), false);
 });
+
+test('a message with unusual mentions is edited like any other', () => {
+  [
+    null,
+    'all',
+    7,
+    [],
+    { user_ids: 'all' },
+    { user_ids: { includes: 1 } },
+    { user_ids: [5, bob] },
+  ].forEach((mentions) => {
+    const original = message({ msgtype: 'm.text', body: 'Hello', 'm.mentions': mentions });
+    assert.deepEqual(edit(original, [alice]).mentions, { user_ids: [alice] });
+  });
+});

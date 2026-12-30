@@ -1541,7 +1541,8 @@ pub(crate) async fn as_it_reads(
         // An edit of a message no longer held: the edit stands for it.
         let (sender, content) = counted.edit.as_ref()?;
         let new_content = match content.get("m.new_content") {
-            Some(new_content) => new_content.clone(),
+            Some(new_content) if new_content.is_object() => new_content.clone(),
+            Some(_) => return None,
             // A record's, which keeps no text: the edit's own event says it,
             // where the device holds it readable.
             None => {

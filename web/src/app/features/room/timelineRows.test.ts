@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
+import { EventBody, EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
+import { newestEditable } from './message/messageEdit';
+import { timelineImages } from './timelineImages';
 import {
   ImageRole,
   buildRows,
@@ -881,4 +883,59 @@ test('a gap after the newest reply goes below the last row shown, above what is 
     rows.map((row) => !!row.gapAfter),
     [true, false]
   );
+});
+
+test('messages with unusual content have their rows, and the others theirs', () => {
+  const contents: JsonValue[] = [
+    null,
+    [],
+    ['m.image'],
+    'words',
+    7,
+    true,
+    {},
+    { msgtype: null },
+    { msgtype: 'm.image' },
+    { msgtype: 'm.image', body: 5, filename: null, url: 7, file: 'a file', info: null },
+    { msgtype: 'm.image', url: 'mxc://test/odd', file: null, info: { w: 'wide', mimetype: 3 } },
+    { msgtype: 'm.image', url: 'mxc://test/odd', info: { thumbnail_info: 1, thumbnail_file: 2 } },
+  ];
+  contents.forEach((content) => {
+    const odd: EventBody = { t: 'message', eventType: 'm.room.message', content };
+    const mine = event('@me:test', NOON + MINUTE, odd);
+    assert.ok(mine.kind === 'event');
+    mine.editable = true;
+    mine.previousContents = [content];
+    const items = [
+      event('@a:test', NOON, picture()),
+      event('@a:test', NOON, odd),
+      event('@a:test', NOON, { t: 'sticker', eventType: 'm.sticker', content }),
+      event('@a:test', NOON, picture()),
+      mine,
+    ];
+    const what = JSON.stringify(content);
+    const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+      inThread: false,
+      previousRoles: NO_ROLES,
+    });
+    assert.deepEqual(
+      groupsOf(rows).flat(),
+      items.map(({ id }) => id),
+      what
+    );
+    timelineImages(items).forEach((image) =>
+      Object.entries(image).forEach(([name, value]) => {
+        const kind = /EncInfo$|^encInfo$/.test(name)
+          ? 'object'
+          : /size|width|height|sentAt/i.test(name)
+          ? 'number'
+          : name === 'markedAsSpoiler'
+          ? 'boolean'
+          : 'string';
+        assert.ok(value === undefined || typeof value === kind, `${what}: ${name}`);
+      })
+    );
+    assert.equal(newestEditable(items)?.id, mine.id, what);
+    assert.equal(sentContent(mine), content);
+  });
 });

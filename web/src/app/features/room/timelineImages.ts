@@ -30,10 +30,19 @@ export type TimelineImage = {
   senderId: string;
 };
 
-const asObject = (value: unknown): Record<string, unknown> =>
+/** The fields of what an event holds. */
+export const asObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+
+const textOf = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+const numberOf = (value: unknown): number | undefined =>
+  typeof value === 'number' ? value : undefined;
+/** An encrypted file, which is one only with an address. */
+const fileOf = (value: unknown): IEncryptedFile | undefined =>
+  textOf(asObject(value).url) === undefined ? undefined : (value as IEncryptedFile);
 
 /** The picture an item shows: an image message or a sticker, sent and not removed. */
 export const timelineImageOf = (entry: TimelineItem): TimelineImage | undefined => {
@@ -49,30 +58,31 @@ export const timelineImageOf = (entry: TimelineItem): TimelineImage | undefined 
     return undefined;
   }
 
-  const mediaUrl = content.file?.url ?? content.url;
+  const encInfo = fileOf(content.file);
+  const mediaUrl = encInfo?.url ?? content.url;
   if (typeof mediaUrl !== 'string') return undefined;
-  const info = asObject(content.info) as NonNullable<IImageContent['info']>;
-  const thumbnailInfo = info.thumbnail_info;
+  const info = asObject(content.info);
+  const thumbnailInfo = asObject(info.thumbnail_info);
 
   const said = plainBodyOf({ ...content });
 
   return {
     eventId: entry.eventId,
     alt: said?.trim() ? said : 'Image',
-    filename: typeof content.filename === 'string' ? content.filename : undefined,
+    filename: textOf(content.filename),
     url: mediaUrl,
-    size: info.size,
-    width: info.w,
-    height: info.h,
+    size: numberOf(info.size),
+    width: numberOf(info.w),
+    height: numberOf(info.h),
     sentAt: entry.ts,
-    mimeType: info.mimetype,
-    encInfo: content.file,
-    thumbnailUrl: typeof info.thumbnail_url === 'string' ? info.thumbnail_url : undefined,
-    thumbnailWidth: thumbnailInfo?.w,
-    thumbnailHeight: thumbnailInfo?.h,
-    thumbnailMimeType: thumbnailInfo?.mimetype,
-    thumbnailSize: thumbnailInfo?.size,
-    thumbnailEncInfo: info.thumbnail_file,
+    mimeType: textOf(info.mimetype),
+    encInfo,
+    thumbnailUrl: textOf(info.thumbnail_url),
+    thumbnailWidth: numberOf(thumbnailInfo.w),
+    thumbnailHeight: numberOf(thumbnailInfo.h),
+    thumbnailMimeType: textOf(thumbnailInfo.mimetype),
+    thumbnailSize: numberOf(thumbnailInfo.size),
+    thumbnailEncInfo: fileOf(info.thumbnail_file),
     markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
     senderId: entry.sender,
   };

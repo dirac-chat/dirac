@@ -10,6 +10,7 @@ import { ImageContent, MSticker, RedactedContent } from '../../components/messag
 import * as htmlCss from '../../styles/CustomHtml.css';
 import { readPollStart } from '../../utils/pollContent';
 import { plainBodyOf } from '../../utils/room';
+import { asObject } from '../room/timelineImages';
 import type { SearchEvent } from './searchIndex';
 
 /** What a list of results gives all of its messages: the same objects from one drawing to the next. */
@@ -23,13 +24,13 @@ export type MessageLook = {
 
 type Content = Record<string, unknown>;
 
-const FILELESS: Record<string, string> = {
-  'm.image': 'Image attachment',
-  'm.video': 'Video attachment',
-  'm.file': 'File attachment',
-  'm.audio': 'Audio attachment',
-  'm.location': 'Location',
-};
+const FILELESS = new Map([
+  ['m.image', 'Image attachment'],
+  ['m.video', 'Video attachment'],
+  ['m.file', 'File attachment'],
+  ['m.audio', 'Audio attachment'],
+  ['m.location', 'Location'],
+]);
 
 const hasFile = ({ url, file }: Content): boolean =>
   typeof url === 'string' || (typeof file === 'object' && file !== null);
@@ -38,7 +39,8 @@ const hasFile = ({ url, file }: Content): boolean =>
 const filelessName = (type: string, content: Content): string | undefined => {
   if (hasFile(content)) return undefined;
   if (type === 'm.sticker') return 'Sticker';
-  return type === 'm.room.message' ? FILELESS[String(content.msgtype)] : undefined;
+  if (type !== 'm.room.message' || typeof content.msgtype !== 'string') return undefined;
+  return FILELESS.get(content.msgtype);
 };
 
 function Fileless({ name, words }: { name: string; words?: ReactNode }) {
@@ -97,7 +99,9 @@ export function ResultMessage({ event, look, senderName, nameShared }: ResultMes
   if (unsigned?.redacted_because) {
     return <RedactedContent reason={unsigned.redacted_because.content?.reason} />;
   }
-  const content: Content = event.content['m.new_content'] ?? event.content;
+  const sent = asObject(event.content);
+  const edited = asObject(sent['m.new_content']);
+  const content: Content = Object.keys(edited).length > 0 ? edited : sent;
   const fileless = filelessName(type, content);
   if (fileless) return <Fileless name={fileless} words={plainBodyOf(content)} />;
 
