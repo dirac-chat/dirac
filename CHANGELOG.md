@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.37] - 2026-12-29
+
 ### Fixes
 
 - Dirac now downloads less message history when you open a room or follow a link to a message. More messages load as you scroll.
