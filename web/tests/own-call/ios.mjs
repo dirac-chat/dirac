@@ -843,10 +843,13 @@ try {
     await it.js(`window.__ran = [Date.now()];
       window.__runs = setInterval(() => window.__ran.push(Date.now()), 500);`);
     const seen = {};
-    // All that turns something off, each with the app's main thread busy for two seconds right after
-    // the word came. One that is busy before gets no word of the page: that is not shown here.
+    // All that turns something off, each with the app's main thread a second at reading the word and
+    // then busy for two more. One that is busy before gets no word of the page: that is not shown here.
     // First, as the page's word on a hold counts only until the system has said one.
-    const busy = () => appLog().split('the test keeps the main thread busy').length - 1;
+    const busy = () =>
+      ["the test reads the page's word slowly", 'the test keeps the main thread busy'].map(
+        (line) => appLog().split(line).length - 1
+      );
     const busyBefore = busy();
     const wasOff = offsIn(appLog()).length;
     // What the browser got meanwhile, in ms after the press.
@@ -874,13 +877,14 @@ try {
       await pause(500);
       await off();
       const { at } = presses.at(-1);
-      await pause(4_500);
+      // Three seconds held, and a second later the app's log says when it went off.
+      await pause(6_000);
       const arrived = await lastArrived(first, app, at);
       seen.arrivedWhileBusy.push(...what.map((one) => ({ [one]: arrived[one] })));
       await on();
     }
     seen.whileBusy = offsIn(appLog()).slice(wasOff);
-    seen.timesBusy = busy() - busyBefore;
+    seen.timesBusy = busy().map((times, i) => times - busyBefore[i]);
     const before = lastSounds().length;
     await it.leaveFor(async () => {
       await pause(40_000);
@@ -954,7 +958,7 @@ try {
         seen.lastSounds.length === 2 &&
         seen.lastSounds.every(({ afterWord }) => stopped(afterWord)) &&
         // How late each was is judged by `note`; here that it was measured, and the thread busy.
-        seen.timesBusy === 3 &&
+        seen.timesBusy.every((times) => times === 3) &&
         // Nothing came until the thread was free again.
         seen.arrivedWhileBusy.length === 4 &&
         seen.arrivedWhileBusy.every((one) => Object.values(one).every((ms) => ms < 2_000)) &&

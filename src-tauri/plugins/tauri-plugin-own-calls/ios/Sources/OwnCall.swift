@@ -195,10 +195,13 @@ final class OwnCall {
     }
 
     /// Does what was asked for at `press`. Where that turns the microphone or the
-    /// camera off, the app's log says a second later when the last of it went on.
-    func silences(since press: TimeInterval, _ act: () -> Void) {
+    /// camera off, the app's log says a second later when the last of it went on, and
+    /// when its gate closed where that was not at once.
+    func silences(since press: TimeInterval, closed: TimeInterval? = nil, _ act: () -> Void) {
         let was = devices
         act()
+        let took = Int(((closed ?? press) - press) * 1000)
+        if took > 20 { log("the gate closed \(took) ms after the word") }
         for device in [CallDevices.Device.microphone, .camera] where was.on(device) && !devices.on(device) {
             let before = opened[device]
             let what = device == .microphone ? "sound" : "picture"

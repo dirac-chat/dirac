@@ -38,6 +38,7 @@ final class OwnCalls: NSObject {
             guard let start = try? JSONDecoder().decode(Start.self, from: Data(json.utf8)) else { return }
             call?.close()
             CallSound.setUp()
+            tryWord()
             let one = OwnCall(start)
             one.pictures = pictures
             call = one
@@ -45,17 +46,29 @@ final class OwnCalls: NSObject {
         }
     }
 
-    @objc static func ask(_ json: String) {
+    /// The way of a word that turns something off, gone once before there is a
+    /// microphone: what is used for the first time is slow.
+    private static func tryWord() {
+        _ = try? JSONDecoder().decode(Asked.self, from: Data(#"{"call":"","what":"hold","on":true}"#.utf8))
+        let taken = Hush.taken(by: "hold", on: true)
+        Hush.shared.begin(taken)
+        Hush.shared.end(taken)
+    }
+
+    /// `what` and `on` are in `json` too. They come beside it, as to read it can take
+    /// long the first time and on a busy device: what they turn off is off before.
+    @objc static func ask(_ json: String, what: String, on: Bool) {
         let press = ProcessInfo.processInfo.systemUptime
+        TestSignals.readSlowly()
         guard let asked = try? JSONDecoder().decode(Asked.self, from: Data(json.utf8)) else { return }
-        // Here and now, before what the main thread has to do first.
         let taken = Hush.taken(by: asked.what, on: asked.on ?? false)
         Hush.shared.begin(taken)
+        let closed = ProcessInfo.processInfo.systemUptime
         TestSignals.keepBusy()
         onMain {
             defer { Hush.shared.end(taken) }
             guard let call, call.name == asked.call else { return }
-            call.silences(since: press) { call.ask(asked) }
+            call.silences(since: press, closed: taken.isEmpty ? press : closed) { call.ask(asked) }
         }
     }
 

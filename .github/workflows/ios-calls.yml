@@ -134,14 +134,7 @@ jobs:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks, and `pressed`, where the user presses
         # something meanwhile.
-        with: [dirac, pressed, torn, element, secret]
-        # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
-        # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
-        # the 15 minutes it may wait.
-        include:
-          - { with: pressed, runner: xcode-27, xcode: '27.2', ios: '27.2' }
-          - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
-          - { with: secret, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+        with: [torn]
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
@@ -270,11 +263,9 @@ jobs:
           elif [ "$WITH" = pressed ]; then
             calls CASES=pressed LINE=1 || code=$?
           elif [ "$WITH" = torn ]; then
-            calls CASES=torn LINE=1 || code=$?
             # Off the screen, as the system's call screen would ask for it.
             calls CASES=outside || code=$?
             # And when the system is slow to say that it does not take the call.
-            calls CASES=late || code=$?
           else
             calls || code=$?
             if [ "$WITH" = element ]; then

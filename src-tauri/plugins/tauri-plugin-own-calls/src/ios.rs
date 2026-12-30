@@ -118,8 +118,9 @@ fn ask(
         "volume": volume, "emoji": emoji, "name": name, "mutes": mutes,
     });
     let asked = NSString::from_str(&asked.to_string());
-    // SAFETY: `ask(_:)` of OwnCalls.swift.
-    let _: () = unsafe { msg_send![side, ask: &*asked] };
+    let what = NSString::from_str(&what);
+    // SAFETY: `ask(_:what:on:)` of OwnCalls.swift.
+    let _: () = unsafe { msg_send![side, ask: &*asked, what: &*what, on: on.unwrap_or(false)] };
 }
 
 pub fn set_up<R: Runtime>(builder: Builder<R>) -> Builder<R> {

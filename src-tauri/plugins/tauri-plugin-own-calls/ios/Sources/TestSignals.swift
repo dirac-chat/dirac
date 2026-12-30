@@ -54,6 +54,15 @@ final class TestSignals {
     /// between the word and what the call does: `notifyutil -p chat.dirac.test.busy`.
     private var busy = false
 
+    /// To read that word takes a second then as well.
+    nonisolated static func readSlowly() {
+        #if targetEnvironment(simulator)
+        guard Thread.isMainThread, MainActor.assumeIsolated({ shared?.busy == true }) else { return }
+        log("the test reads the page's word slowly")
+        Thread.sleep(forTimeInterval: 1)
+        #endif
+    }
+
     nonisolated static func keepBusy() {
         #if targetEnvironment(simulator)
         DispatchQueue.main.async {
