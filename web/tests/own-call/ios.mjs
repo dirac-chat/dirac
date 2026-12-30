@@ -1281,7 +1281,9 @@ try {
       const until = Date.now();
       const { sound, picture } = await firstAfter(first, app, at);
       const right = !!sound === has.microphone && !!picture === has.camera;
-      const connections = right ? undefined : await first.outgoing();
+      const connections = right
+        ? undefined
+        : await first.outgoing().catch((error) => [{ notKnown: error.message }]);
       // The server needs some 20 s until it lets go whoever it has lost.
       if (!right) await pause(30_000);
       // Where the browser only has no key yet, all that is on is there once the key is.
@@ -1414,9 +1416,11 @@ try {
       'on>mute,unmute,mute',
       'on>mute;unmute',
       'deaf>mute',
-      ...Array(Number(process.env.UNMUTES_AGAIN ?? 0)).fill('muted>unmute,camera on'),
     ];
-    for (const acts of whilePressed ? all : []) {
+    // Some of them alone, in this order, where several machines share them: separated by `|`.
+    const chosen = process.env.ACTS?.split('|') ?? all;
+    if (!chosen.every((acts) => all.includes(acts))) throw new Error('ACTS names no case');
+    for (const acts of whilePressed ? chosen : []) {
       let done = await pressed(acts);
       if (done.void && voids === 0) {
         voids += 1;

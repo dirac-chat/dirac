@@ -49,6 +49,9 @@ export const iosApp = async ({
     'appium:wdaLocalPort': port,
     'appium:wdaLaunchTimeout': 240_000,
     'appium:newCommandTimeout': 0,
+    // Else it streams all that the simulator's system logs, which nobody reads here: most of a
+    // processor of a small Mac.
+    'appium:skipLogCapture': true,
     'appium:webviewConnectTimeout': 30_000,
     // The inspector names the app's process, not its identifier.
     'appium:additionalWebviewBundleIds': ['*'],

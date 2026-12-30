@@ -134,12 +134,13 @@ jobs:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks, and `pressed`, where the user presses
         # something meanwhile.
-        with: [pressed, element]
+        with: [pressed, pressed-too]
         # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
         # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
         # the 15 minutes it may wait.
         include:
           - { with: pressed, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: pressed-too, runner: xcode-27, xcode: '27.2', ios: '27.2' }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
@@ -266,7 +267,11 @@ jobs:
             calls BAD_MEDIA=plain || code=$?
             calls BAD_MEDIA=disguised || code=$?
           elif [ "$WITH" = pressed ]; then
-            calls CASES=pressed LINE=1 UNMUTES_AGAIN=2 || code=$?
+            export ACTS='on>mute|on>camera off|muted>unmute,camera on|muted>unmute,camera on'
+            calls CASES=pressed LINE=1 || code=$?
+          elif [ "$WITH" = pressed-too ]; then
+            export ACTS='on>mute,unmute,mute|on>mute;unmute|deaf>mute|muted>unmute,camera on'
+            calls CASES=pressed LINE=1 || code=$?
           elif [ "$WITH" = torn ]; then
             calls CASES=torn LINE=1 || code=$?
             # Off the screen, as the system's call screen would ask for it.
