@@ -209,7 +209,7 @@ async fn a_room_just_made_is_waited_for() {
     let dir = data_dir("just-made");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &proxy.url, &accounts[JOINING_ACCOUNTS.start]).await;
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
     late.store(true, SeqCst);
 
     let mut made = Vec::new();
