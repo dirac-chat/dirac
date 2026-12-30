@@ -26,6 +26,7 @@ use std::{
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use futures_util::FutureExt;
 use objc2::{
     MainThreadMarker, MainThreadOnly as _, msg_send,
     rc::Retained,
@@ -161,6 +162,11 @@ fn started_unseen(process: Arc<Process>) {
             OFF_SCREEN.store(true, Ordering::SeqCst);
             say_in_background(&process, true);
             stop(&process, turn);
+            ask_for_time(process.clone());
+            tauri::async_runtime::spawn(async move {
+                renewals_ended(&process).await;
+                give_time_back(Some(turn));
+            });
         });
     });
 }
@@ -188,9 +194,20 @@ fn left(process: &Arc<Process>) {
             tracing::warn!("a sync had not stopped as the app was suspended");
         }
         tokio::time::sleep(LAST_WRITES).await;
+        renewals_ended(&process).await;
         tracing::info!("the app is ready to be suspended");
         give_time_back(Some(turn));
     });
+}
+
+/// Waits for the session renewals under way to be stored, for as long as iOS
+/// gives the app time: one the homeserver carried out whose answer was never
+/// stored, as iOS ended the suspended app, would leave the session with tokens
+/// the homeserver no longer takes.
+async fn renewals_ended(process: &Process) {
+    if let Some(backend) = process.started() {
+        backend.renewals_ended().await;
+    }
 }
 
 /// Stops the syncs, unless the app has come back since `turn`.
@@ -240,6 +257,12 @@ fn ask_for_time(process: Arc<Process>) {
         tracing::warn!("iOS gives the app no more time");
         let turn = AWAY.lock().unwrap().turn;
         stop(&process, turn);
+        let renewing = process
+            .started()
+            .is_some_and(|backend| backend.renewals_ended().now_or_never().is_none());
+        if renewing {
+            tracing::warn!("a session renewal was still under way as the app was suspended");
+        }
         give_time_back(None);
     });
     let time = UIApplication::sharedApplication(main)

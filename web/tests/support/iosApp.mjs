@@ -42,6 +42,9 @@ export const iosApp = async ({
     'appium:bundleId': bundleId,
     'appium:wdaLocalPort': port,
     'appium:wdaLaunchTimeout': 240_000,
+    // The driver looks again whether the simulator has started, on a busy Mac
+    // for longer than the two minutes it takes otherwise.
+    'appium:simulatorStartupTimeout': 600_000,
     'appium:newCommandTimeout': 0,
     'appium:webviewConnectTimeout': 30_000,
     // The inspector names the app's process, not its identifier.
