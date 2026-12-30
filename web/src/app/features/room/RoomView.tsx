@@ -18,7 +18,8 @@ import { DownloadToasts } from './DownloadToasts';
 import { asksIntoThread, threadRootOf } from './intoThread';
 import { NoticeToasts } from './NoticeToasts';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
-import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
+import { RoomTimeline, RoomTimelineHandle } from './RoomTimeline';
+import { TimelineLiveHandoff } from './timeline/handoff';
 import { MessageViewerProvider } from './message/MessageViewerRenderer';
 import {
   RoomTimelineCrashed,
