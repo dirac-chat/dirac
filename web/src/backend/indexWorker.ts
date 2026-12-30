@@ -80,6 +80,8 @@ let working = 0;
  * to answer them, and every request behind it waiting.
  */
 let workingSince: number | undefined;
+/** Whether the last the tab heard of the work is that a phase started. */
+let toldBusy = false;
 
 /**
  * Tells the tab a phase of work on the index starts (`on`) or ended. The
@@ -93,9 +95,11 @@ const busy = (on: boolean) => {
   working += on ? 1 : -1;
   if (on && working === 1) workingSince = Date.now();
   if (!on && working === 0) workingSince = undefined;
-  // A worker held by a browser suite says nothing at all.
-  if (holding) return;
   if (on ? working !== 1 : working !== 0) return;
+  // A worker held by a browser suite says nothing more, but that the work it
+  // told of before is over: the tab waits far longer for one at work.
+  if (holding && !toldBusy) return;
+  toldBusy = on;
   (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
     t: 'busy',
     on,
