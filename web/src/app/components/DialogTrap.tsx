@@ -19,6 +19,7 @@ import {
   inTheMiddleOfWriting,
   letWritingGoOn,
   onLateKey,
+  othersGiveBack,
   returnPlace,
 } from '../utils/dialogFocus';
 
@@ -104,7 +105,11 @@ export function DialogTrap({
           frameRef.current ? dialogStart(frameRef.current, startAtFrame) : false,
         // A dialog can have nothing to tab to, as while it loads.
         fallbackFocus: () => frameRef.current ?? document.body,
-        setReturnFocus: () => returnPlace(frameRef.current, beforeRef.current ?? null) ?? false,
+        setReturnFocus: () => {
+          const before = beforeRef.current ?? null;
+          if (othersGiveBack(frameRef.current, before)) return false;
+          return returnPlace(frameRef.current, before) ?? false;
+        },
         ...focusTrapOptions,
         ...(typeof ownReturn === 'function' && {
           setReturnFocus: () => ownReturn((beforeRef.current ?? document.body) as HTMLElement),

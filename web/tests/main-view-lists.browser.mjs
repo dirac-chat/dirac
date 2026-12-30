@@ -610,6 +610,42 @@ await mainViewSuite((check) => {
     await focusIsOn('Join');
   });
 
+  check('a room gone before its dialog hands the focus to the next', {}, async (view) => {
+    const { page, over } = view;
+    const { keyboard } = page;
+    const leave = async (name, roomId, asked = 1) => {
+      await view.row(name).focus();
+      await view.menuByKey();
+      await over.getByRole('button', { name: 'Leave Room' }).focus();
+      await keyboard.press('Enter');
+      const answer = over.getByRole('button', { name: 'Leave', exact: true });
+      await answer.focus();
+      await apart(page);
+      // The sync says so before the homeserver answers.
+      await view.world('hold', 'room.leave');
+      await keyboard.press('Enter');
+      await eventually(async () => (await view.asked('room.leave')).length, asked);
+      await view.world('forget', roomId);
+      await view.row(name).waitFor({ state: 'detached' });
+      await view.world('release', 'room.leave');
+      await answer.waitFor({ state: 'detached' });
+    };
+    const focusIsOn = (words) =>
+      eventually(
+        () => page.evaluate(() => document.activeElement?.textContent?.trim().slice(0, 40)),
+        words
+      );
+    // Another row had the focus before.
+    await view.row('Harbor Plans').focus();
+    await leave('Trail Notes', '!trail:example.org');
+    await focusIsOn('Notices');
+    // The open one: the page that takes its place has it.
+    await keyboard.press('Enter');
+    await view.title.filter({ hasText: 'Notices' }).waitFor();
+    await leave('Notices', '!notices:example.org', 2);
+    await focusIsOn('!notices:example.org');
+  });
+
   check('what a menu cannot do it says', {}, async (view) => {
     const { page, over } = view;
     const menu = async (entry) => {

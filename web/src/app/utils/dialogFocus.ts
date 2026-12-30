@@ -282,6 +282,17 @@ export const owesFocus = (trail: Element[]): (() => void) => {
 export const owedPlace = (): HTMLElement | undefined =>
   owed && document.activeElement === document.body ? placeIn(owed) : undefined;
 
+/**
+ * Whether the focus of a dialog that goes together with `before`, what it was
+ * opened from, is not its own to give back: the menu that both were in gives
+ * it back, or something has it already.
+ */
+export const othersGiveBack = (closing: HTMLElement | null, before: Element | null): boolean => {
+  if (!before || before.isConnected) return false;
+  const now = document.activeElement;
+  return !!owed || (!!now && now !== document.body && !closing?.contains(now));
+};
+
 /** What has the focus as a dialog opens, or is about to get it back from a menu. */
 export const focusedBefore = (): Element | null => owedPlace() ?? document.activeElement;
 
