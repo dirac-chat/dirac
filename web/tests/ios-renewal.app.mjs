@@ -159,6 +159,15 @@ try {
   }
 
   if (cases.includes('push')) {
+    /** Says with the error whether the app still runs, and got its new token. */
+    const stuck = (error) => {
+      const apps = execFileSync('ps', ['-axo', 'stat,comm'], { encoding: 'utf8' })
+        .split('\n')
+        .filter((line) => line.includes('/Dirac'));
+      throw new Error(
+        `${error.message}; ${gate.taken} requests with the new token; ${apps.join('; ')}`
+      );
+    };
     assert.ok(wakeCommand && other, 'the push needs IOS_TEST_WAKE and a second account');
     const friend = await device(homeserver, other);
     const room = await friend.createRoom({ preset: 'private_chat', invite: [mine.userId] });
@@ -203,7 +212,6 @@ try {
     assert.equal((await lines.next()).value, '0', 'what the app answered iOS');
     const answered = Date.now() - at;
     assert.ok(gate.renewed > renewals, 'the push set no renewal off');
-    child.stdin.end();
     // The app holds on to its time by itself: the login could live without,
     // had iOS not suspended the app yet.
     const givenBack = said(GIVEN_BACK);
@@ -213,7 +221,9 @@ try {
     assert.equal(said(TIME_UP), timeUp, 'iOS ended the time before the answer: nothing is shown');
     assert.equal(said(GIVEN_BACK), givenBack, 'the time was given back during the renewal');
     release();
-    await until(() => said(GIVEN_BACK) > givenBack, 'the time to be given back', 5000);
+    await until(() => said(GIVEN_BACK) > givenBack, 'the time to be given back', 5000).catch(stuck);
+    // Not before: the app must not be touched while its time counts.
+    child.stdin.end();
     console.log(`ok: iOS had its answer after ${answered} ms, the renewal ${Date.now() - at} ms`);
     await endedThen();
   }
