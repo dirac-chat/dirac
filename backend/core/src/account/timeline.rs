@@ -4549,28 +4549,38 @@ impl Active {
         // Every copy of its edits known here: the cached ones, and the one
         // the homeserver bundled, with the cache's copy of that one, which
         // says whether it was redacted since.
-        let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-        if !super::mentions::redacted(&raw)
-            && let Some(bundled) = self.bundled_edit(room, &raw).await
-        {
+        let encrypted = super::mentions::came_encrypted(&event);
+        let copy = |edit: &TimelineEvent| super::mentions::edit_copy(encrypted, edit);
+        let mut copies: Vec<Value> = edits.iter().filter_map(copy).collect();
+        let bundled = if super::mentions::redacted(&raw) {
+            None
+        } else {
+            self.bundled_edit(room, &event).await
+        };
+        let read = bundled
+            .as_ref()
+            .is_some_and(|edit| super::mentions::replacement_of(edit).is_some());
+        if let Some(bundled) = bundled {
             if let Some((cache, _handles)) = &cache
                 && let Some(edit_id) = bundled["event_id"]
                     .as_str()
                     .and_then(|id| EventId::parse(id).ok())
                 && let Ok(Some(copy)) = cache.find_event(&edit_id).await
             {
-                copies.extend(raw_value(copy.raw()));
+                copies.extend(super::mentions::edit_copy(encrypted, &copy));
             }
             copies.push(bundled);
-        } else if fresh
+        }
+        if fresh
+            && !read
             && !super::mentions::redacted(&raw)
             && (raw.pointer("/unsigned/m.relations/m.replace").is_some()
                 || !super::replies::bundles_edits(room).await)
         {
             // A homeserver that bundles no edit with the event (Tuwunel) is
             // asked for its newest edits, as any is when the one it bundled
-            // cannot be read.
-            let edits = super::replies::newest_edits(room, id).await;
+            // cannot be read or is none.
+            let edits = super::replies::newest_edits(room, id, encrypted).await;
             copies.extend(edits.unwrap_or_default());
         }
         // A copy fetched now may be the first to say it, or an edit of it,
@@ -4794,6 +4804,8 @@ impl Active {
         {
             return Embedded::Unavailable;
         }
+        let encrypted = super::mentions::came_encrypted(&event);
+        let bundled = super::mentions::bundled_edit_of(room, &event).await;
         // A copy held here may not know yet what the search index does.
         let event = match raw_value(event.raw()) {
             Some(raw) => {
@@ -4805,9 +4817,14 @@ impl Active {
         // What it reads after its latest edit, as v1.9.3 showed it.
         let shown = match raw_value(event.raw()) {
             Some(raw) if !super::mentions::redacted(&raw) => {
-                let mut copies: Vec<Value> =
-                    edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-                copies.extend(super::mentions::bundled_edit_of(room, &raw).await);
+                let mut copies: Vec<Value> = edits
+                    .iter()
+                    .filter_map(|edit| super::mentions::edit_copy(encrypted, edit))
+                    .collect();
+                // The bundled one only while it is not known deleted.
+                copies.extend(
+                    bundled.filter(|_| raw.pointer("/unsigned/m.relations/m.replace").is_some()),
+                );
                 super::mentions::latest_content(&raw, &copies)
             }
             _ => None,

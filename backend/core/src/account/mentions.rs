@@ -41,7 +41,7 @@ use eyeball_im::VectorDiff;
 use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     Room,
-    deserialized_responses::TimelineEvent,
+    deserialized_responses::{TimelineEvent, UnsignedEventLocation},
     event_cache::RoomEventCacheUpdate,
     room::MessagesOptions,
     ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, serde::Raw, time::Instant},
@@ -196,10 +196,54 @@ pub(super) fn latest_edit(original: &Value, edits: &[Value]) -> Option<(String, 
         .and_then(|(edit, content)| Some((edit["event_id"].as_str()?.to_owned(), content.clone())))
 }
 
+/// Whether an event came encrypted, readable here or not.
+pub(super) fn came_encrypted(event: &TimelineEvent) -> bool {
+    event.kind.is_utd() || event.kind.encryption_info().is_some()
+}
+
+/// Takes the new content from an edit that is not one of its message: the
+/// copy still tells which edit it is and whether that was deleted.
+fn without_new_content(edit: &mut Value) {
+    if let Some(content) = edit.get_mut("content").and_then(Value::as_object_mut) {
+        content.remove("m.new_content");
+    }
+}
+
+/// A copy of an edit, for `latest_content` and every other reader of edits;
+/// `encrypted`: whether the message it edits came encrypted. By the rules of
+/// the spec only an encrypted edit says what such a message reads as.
+///
+/// Every copy of an edit is made here, or with its message in
+/// [`event_copy`]: the JSON alone no longer tells how it came.
+pub(super) fn edit_copy(encrypted: bool, edit: &TimelineEvent) -> Option<Value> {
+    let mut copy = raw_value(edit.raw())?;
+    if encrypted && !came_encrypted(edit) {
+        without_new_content(&mut copy);
+    }
+    Some(copy)
+}
+
+/// The JSON of an event, the edit bundled with it held to the same rule as
+/// those of [`edit_copy`].
+pub(super) fn event_copy(event: &TimelineEvent) -> Option<Value> {
+    let mut copy = raw_value(event.raw())?;
+    let edit_came_encrypted = event
+        .kind
+        .unsigned_encryption_map()
+        .is_some_and(|bundled| bundled.contains_key(&UnsignedEventLocation::RelationsReplace));
+    if came_encrypted(event)
+        && !edit_came_encrypted
+        && let Some(edit) = copy.pointer_mut(BUNDLED_EDIT)
+    {
+        without_new_content(edit);
+    }
+    Some(copy)
+}
+
 /// The edit the homeserver bundles with an event, decrypted when it is
 /// encrypted.
-pub(super) async fn bundled_edit_of(room: &Room, event: &Value) -> Option<Value> {
-    readable_edit(room, event.pointer("/unsigned/m.relations/m.replace")?).await
+pub(super) async fn bundled_edit_of(room: &Room, event: &TimelineEvent) -> Option<Value> {
+    readable_edit(room, event_copy(event)?.pointer(BUNDLED_EDIT)?).await
 }
 
 /// An edit, decrypted when it is encrypted; `None` while it cannot be.
@@ -215,6 +259,9 @@ pub(super) async fn readable_edit(room: &Room, edit: &Value) -> Option<Value> {
     raw_value(decrypted.raw()).filter(|edit| edit["type"] != ENCRYPTED)
 }
 
+/// Where an event's JSON has the edit the homeserver bundled with it.
+const BUNDLED_EDIT: &str = "/unsigned/m.relations/m.replace";
+
 /// What is left of an event a redaction names, for `latest_content`.
 fn redacted_stub(event_id: &str) -> Value {
     serde_json::json!({ "event_id": event_id, "content": {} })
@@ -222,7 +269,7 @@ fn redacted_stub(event_id: &str) -> Value {
 
 impl Active {
     /// The latest edit the homeserver bundled with an event, readable.
-    pub(super) async fn bundled_edit(&self, room: &Room, event: &Value) -> Option<Value> {
+    pub(super) async fn bundled_edit(&self, room: &Room, event: &TimelineEvent) -> Option<Value> {
         bundled_edit_of(room, event).await
     }
 
@@ -404,12 +451,12 @@ impl Active {
             .await;
         // Edits the page holds, by the event they edit, and what is left of
         // the events its deletions name: copies of edits for `latest_content`.
-        let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
-        for (raw, _) in &page {
+        let mut edits: HashMap<&str, Vec<&TimelineEvent>> = HashMap::new();
+        for (raw, event) in &page {
             if let Some(content) = raw.get("content")
                 && let Some(("m.replace", target)) = relation(content)
             {
-                edits.entry(target).or_default().push(raw.clone());
+                edits.entry(target).or_default().push(event);
             }
         }
         let stubs: Vec<Value> = page
@@ -417,8 +464,13 @@ impl Active {
             .filter_map(|(raw, _)| redacted_by(raw))
             .map(redacted_stub)
             .collect();
-        let copies_of = |target: &str| -> Vec<Value> {
-            let mut copies = edits.get(target).cloned().unwrap_or_default();
+        let copies_of = |target: &str, encrypted: bool| -> Vec<Value> {
+            let mut copies: Vec<Value> = edits
+                .get(target)
+                .into_iter()
+                .flatten()
+                .filter_map(|edit| edit_copy(encrypted, edit))
+                .collect();
             copies.extend(stubs.iter().cloned());
             copies
         };
@@ -469,8 +521,8 @@ impl Active {
             ) {
                 continue;
             }
-            let mut copies = copies_of(event_id.as_str());
-            copies.extend(self.bundled_edit(room, raw).await);
+            let mut copies = copies_of(event_id.as_str(), came_encrypted(event));
+            copies.extend(self.bundled_edit(room, event).await);
             let edit = latest_content(raw, &copies);
             if mentions_me(edit.as_ref().unwrap_or(content), &self.user_id, names) {
                 found.push(FoundMention {
@@ -487,7 +539,8 @@ impl Active {
         let candidates: Vec<String> = outside
             .into_iter()
             .filter(|target| {
-                let copies = copies_of(target);
+                // Loaded, the message itself says which of them count.
+                let copies = copies_of(target, false);
                 copies.iter().any(|edit| {
                     !redacted(edit)
                         && !stubs
@@ -764,6 +817,91 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// An event as the SDK gives one it decrypted, `with_edit`: and the edit
+    /// bundled with it.
+    fn decrypted(event: &Value, with_edit: bool) -> TimelineEvent {
+        let info = json!({
+            "sender": event["sender"], "sender_device": null, "forwarder": null,
+            "algorithm_info": { "MegolmV1AesSha2": {
+                "curve25519_key": "key", "sender_claimed_keys": {}, "session_id": "session",
+            } },
+            "verification_state": "Verified",
+        });
+        let bundled = with_edit.then(|| json!({ "RelationsReplace": { "Decrypted": info } }));
+        serde_json::from_value(json!({
+            "kind": { "Decrypted": {
+                "event": event, "encryption_info": info, "unsigned_encryption_info": bundled,
+            } },
+            "timestamp": 1,
+        }))
+        .unwrap()
+    }
+
+    /// An encrypted message reads as its newest encrypted edit, held or
+    /// bundled, and one that is not encrypted as its newest of either kind.
+    /// The copy of an edit that does not count still tells of its deletion.
+    #[test]
+    fn an_encrypted_message_reads_as_its_encrypted_edits() {
+        let plain = |event: &Value| {
+            TimelineEvent::from_plaintext(Raw::new(event).unwrap().cast_unchecked())
+        };
+        let original = json!({
+            "event_id": "$msg", "sender": "@bob:example.org", "origin_server_ts": 1,
+            "type": "m.room.message", "room_id": "!room:example.org",
+            "content": { "msgtype": "m.text", "body": "first" },
+        });
+        let edit = |id: &str, ts: u64, body: &str| {
+            json!({
+                "event_id": id, "sender": "@bob:example.org", "origin_server_ts": ts,
+                "type": "m.room.message", "room_id": "!room:example.org",
+                "content": {
+                    "msgtype": "m.text", "body": body,
+                    "m.new_content": { "msgtype": "m.text", "body": body },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$msg" },
+                },
+            })
+        };
+        let (older, newer) = (edit("$edit1", 2, "older"), edit("$edit2", 3, "newer"));
+        let reads = |message: &TimelineEvent, edits: &[TimelineEvent]| {
+            let raw = event_copy(message).unwrap();
+            let copies: Vec<Value> = edits
+                .iter()
+                .filter_map(|edit| edit_copy(came_encrypted(message), edit))
+                .chain(raw.pointer(BUNDLED_EDIT).cloned())
+                .collect();
+            let shown = latest_content(&raw, &copies).unwrap_or_else(|| raw["content"].clone());
+            shown["body"].as_str().unwrap().to_owned()
+        };
+        let sealed = decrypted(&original, false);
+        assert_eq!(reads(&sealed, &[plain(&newer)]), "first");
+        assert_eq!(
+            reads(&sealed, &[decrypted(&older, false), plain(&newer)]),
+            "older"
+        );
+        assert_eq!(reads(&sealed, &[decrypted(&newer, false)]), "newer");
+        assert_eq!(
+            reads(
+                &plain(&original),
+                &[decrypted(&older, false), plain(&newer)]
+            ),
+            "newer"
+        );
+        // Deleted, an edit has lost how it came.
+        let mut deleted = newer.clone();
+        deleted["content"] = json!({});
+        assert_eq!(
+            reads(&sealed, &[decrypted(&newer, false), plain(&deleted)]),
+            "first"
+        );
+        let mut bundled = original.clone();
+        bundled["unsigned"]["m.relations"]["m.replace"] = newer.clone();
+        assert_eq!(reads(&decrypted(&bundled, false), &[]), "first");
+        assert_eq!(reads(&decrypted(&bundled, true), &[]), "newer");
+        assert_eq!(reads(&plain(&bundled), &[]), "newer");
+        let copy = edit_copy(true, &plain(&newer)).unwrap();
+        assert_eq!(copy["event_id"], "$edit2");
+    }
 
     /// Only an edit by the rules of the spec counts: with any other, the
     /// message reads as before it.
