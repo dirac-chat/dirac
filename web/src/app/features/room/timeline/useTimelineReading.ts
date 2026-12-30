@@ -293,13 +293,6 @@ export const useTimelineReading = (props: Props) => {
     followingRef,
     setVisitDivider,
   ]);
-  /**
-   * Whether the user sees the room's newest message now: the live timeline
-   * is at its bottom, its newest row that shows anything is in view to its
-   * end, nothing is over that row (a dialog, the image viewer, a sheet, the
-   * phone's room list, the previous room's frame, a loading state), and the
-   * window has focus and somebody at it. `covered` means only something over it is missing.
-   */
   // Whether a message further back in the thread is still looked for.
   const seeksRef = useRef<() => boolean>(() => false);
   seeksRef.current = () => {
@@ -318,6 +311,13 @@ export const useTimelineReading = (props: Props) => {
       if (markedRef.current !== latestEventIdRef.current) scheduleMarkRead();
     });
   }, [inThread, scrollRef, scheduleMarkRead]);
+  /**
+   * Whether the user sees the room's newest message now: the live timeline
+   * is at its bottom, its newest row that shows anything is in view to its
+   * end, nothing is over that row (a dialog, the image viewer, a sheet, the
+   * phone's room list, the previous room's frame, a loading state), and the
+   * window has focus and somebody at it. `covered` means only something over it is missing.
+   */
   // What the last look missed, for the diagnostics.
   const unseenWhyRef = useRef('');
   const lookAtNewest = useCallback((): 'seen' | 'covered' | 'unseen' => {
