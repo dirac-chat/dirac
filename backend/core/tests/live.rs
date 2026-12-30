@@ -16008,21 +16008,15 @@ async fn recent_mentions_are_found_in_the_history() {
     );
 
     // An edit that is deleted leaves the message as it read before it.
-    let second_edit = ui
-        .try_request::<p::RawRequest>(
-            Some(&ivan),
-            RawRequestParams {
-                method: "PUT".to_owned(),
-                path: format!(
-                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-mentions-second-edit"
-                ),
-                query: None,
-                body: Some(edit(&greeting, pill("hello and welcome back"))),
-            },
-        )
-        .await
-        .expect("the second edit is sent");
-    let second_edit = second_edit["event_id"].as_str().unwrap().to_owned();
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &greeting,
+        edit(&greeting, pill("hello and welcome back")),
+    )
+    .await;
     let back = format!("{judy_local}: hello and welcome back");
     let mut reread = Vec::new();
     for _ in 0..60 {
@@ -16035,6 +16029,22 @@ async fn recent_mentions_are_found_in_the_history() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert_eq!(reread, [back], "the second edit reached her");
+    // Asked for only now: the sender's own timeline shows an edit before the
+    // homeserver has it.
+    let edits = ui
+        .request::<p::RawRequest>(
+            Some(&ivan),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v1/rooms/{room_id}/relations/{greeting}/m.replace"),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(edits["chunk"].as_array().map(Vec::len), Some(2), "{edits}");
+    // Newest first.
+    let second_edit = edits["chunk"][0]["event_id"].as_str().unwrap().to_owned();
     ui.try_request::<p::RawRequest>(
         Some(&ivan),
         RawRequestParams {
