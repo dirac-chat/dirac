@@ -1,12 +1,13 @@
-import React, { RefObject } from 'react';
+import React, { Fragment, RefObject } from 'react';
 import { config, toRem } from 'folds';
-import { useTimeZone, type SettingValue } from '../../../state/preferences';
 import { TimelineEventErrorBoundary } from '../../../components/error-boundary';
-import { TimelineRow } from '../timelineRows';
-import { NewMessagesDivider, DayDivider, TimelineGap } from './TimelineDividers';
-import { TimelineRowView } from './TimelineRowView';
+import type { EventItem } from '../../../../backend/protocol.gen';
+import type { SettingValue, useTimeZone } from '../../../state/preferences';
+import type { TimelineRow } from '../timelineRows';
 import { gapIdOf } from './gapId';
-import { TimelineRowContext } from './rowContext';
+import type { TimelineRowContext } from './rowContext';
+import { DayDivider, NewMessagesDivider, TimelineGap } from './TimelineDividers';
+import { TimelineRowView } from './TimelineRowView';
 
 type TimelineRowsProps = {
   /** The mounted rows, in order. */
@@ -29,7 +30,10 @@ type TimelineRowsProps = {
   ctx: TimelineRowContext;
 };
 
-/** The mounted rows of a timeline, with the lines and the gaps between them. */
+/** What a row that fails to draw says of its event. */
+const typeOf = ({ body }: EventItem): string => ('eventType' in body ? body.eventType : body.t);
+
+/** The mounted rows, each with what stands above and below it. */
 export function TimelineRows({
   rows,
   showHidden,
@@ -46,57 +50,54 @@ export function TimelineRows({
   isHiddenContentVisible,
   ctx,
 }: TimelineRowsProps) {
-  const eventErrorInset = messageLayout === 'compact' ? config.space.S400 : toRem(64);
-
-  const renderGap = (gapId: string) => (
-    <TimelineGap
-      key={`gap:${gapId}`}
-      gapId={gapId}
-      failed={gapFailed.has(gapId)}
-      loading={gapLoading.has(gapId)}
-      space={messageSpacing}
-      observer={gapObserverRef}
-      onLoad={retryGap}
-    />
-  );
-
-  const renderRow = (row: TimelineRow) => {
-    const { item } = row;
-    const type = 'eventType' in item.body ? item.body.eventType : item.body.t;
-
+  const gapAt = (eventId: string | undefined, after: boolean) => {
+    if (!eventId) return null;
+    const gapId = gapIdOf(eventId, after);
     return (
-      <React.Fragment key={`${showHidden}:${item.id}`}>
-        {row.gapBefore && item.eventId && renderGap(gapIdOf(item.eventId, false))}
-        {row.newDivider && <NewMessagesDivider messageSpacing={messageSpacing} />}
-        {row.dayDivider && (
-          <DayDivider
-            ts={item.ts}
-            messageSpacing={messageSpacing}
-            timeZone={timeZone}
-            dateFormatString={dateFormatString}
-          />
-        )}
-        <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>
-          <TimelineRowView
-            item={item}
-            poll={row.poll}
-            images={row.images}
-            highlightId={
-              highlightId && row.images?.some((image) => image.id === highlightId)
-                ? highlightId
-                : undefined
-            }
-            collapse={row.collapse}
-            highlight={highlightId === item.id}
-            edit={editId === item.id}
-            hiddenContentVisible={isHiddenContentVisible(item.eventId)}
-            ctx={ctx}
-          />
-        </TimelineEventErrorBoundary>
-        {row.gapAfter && item.eventId && renderGap(gapIdOf(item.eventId, true))}
-      </React.Fragment>
+      <TimelineGap
+        gapId={gapId}
+        failed={gapFailed.has(gapId)}
+        loading={gapLoading.has(gapId)}
+        space={messageSpacing}
+        observer={gapObserverRef}
+        onLoad={retryGap}
+      />
     );
   };
+  const inset = messageLayout === 'compact' ? config.space.S400 : toRem(64);
 
-  return <>{rows.map(renderRow)}</>;
+  return rows.map(
+    ({ item, poll, images, collapse, dayDivider, newDivider, gapBefore, gapAfter }) => {
+      const marked = highlightId !== undefined && images?.some(({ id }) => id === highlightId);
+      return (
+        // A row stays mounted while others come and go around it.
+        <Fragment key={`${showHidden}:${item.id}`}>
+          {gapBefore && gapAt(item.eventId, false)}
+          {newDivider && <NewMessagesDivider messageSpacing={messageSpacing} />}
+          {dayDivider && (
+            <DayDivider
+              ts={item.ts}
+              messageSpacing={messageSpacing}
+              timeZone={timeZone}
+              dateFormatString={dateFormatString}
+            />
+          )}
+          <TimelineEventErrorBoundary eventType={typeOf(item)} inset={inset}>
+            <TimelineRowView
+              item={item}
+              poll={poll}
+              images={images}
+              highlightId={marked ? highlightId : undefined}
+              collapse={collapse}
+              highlight={item.id === highlightId}
+              edit={item.id === editId}
+              hiddenContentVisible={isHiddenContentVisible(item.eventId)}
+              ctx={ctx}
+            />
+          </TimelineEventErrorBoundary>
+          {gapAfter && gapAt(item.eventId, true)}
+        </Fragment>
+      );
+    }
+  );
 }

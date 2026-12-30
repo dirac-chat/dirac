@@ -1,55 +1,81 @@
-import React, { useEffect, useRef } from 'react';
-import { Badge, Box, Chip, ContainerColor, Line, Text, as, color } from 'folds';
+import React, { ReactNode, RefObject, useEffect, useRef } from 'react';
+import { Chip, Line, Text } from 'folds';
 import { MessageBase } from '../../../components/message';
-import { useTimeZone, type SettingValue } from '../../../state/preferences';
-import { timeDayMonYear, today, yesterday } from '../../../utils/time';
+import { useToday } from '../../../hooks/useToday';
+import type { SettingValue } from '../../../state/preferences';
+import { TimeZone, timeDayMonYear, today, yesterday } from '../../../utils/time';
+import * as css from './timelineParts.css';
 
-const TimelineDivider = as<'div', { variant?: ContainerColor | 'Inherit' }>(
-  ({ variant, children, ...props }, ref) => (
-    <Box gap="100" justifyContent="Center" alignItems="Center" {...props} ref={ref}>
-      <Line style={{ flexGrow: 1 }} variant={variant} size="300" />
+type Spacing = SettingValue<'messageSpacing'>;
+
+/** What stands in the middle, between two rules. */
+function Across({ isNew, children }: { isNew?: boolean; children: ReactNode }) {
+  const rule = <Line className={css.Rule} variant="Inherit" size="300" />;
+  return (
+    <div className={isNew ? css.NewLine : css.PlainLine}>
+      {rule}
       {children}
-      <Line style={{ flexGrow: 1 }} variant={variant} size="300" />
-    </Box>
-  )
-);
+      {rule}
+    </div>
+  );
+}
 
-type Spaced = { messageSpacing: SettingValue<'messageSpacing'> };
+type RetryProps = { loading: boolean; onPress: () => void; children: string };
 
-/** Above the first message that is new. */
-export function NewMessagesDivider({ messageSpacing }: Spaced) {
+/** Asks again for messages that did not come. It is as high while they load. */
+function Retry({ loading, onPress, children }: RetryProps) {
+  return (
+    <Chip
+      variant="SurfaceVariant"
+      size="400"
+      radii="Pill"
+      outlined
+      disabled={loading}
+      onClick={onPress}
+    >
+      <Text as="span" size="L400">
+        {children}
+      </Text>
+    </Chip>
+  );
+}
+
+/** Stands above the first message that was not read yet. */
+export function NewMessagesDivider({ messageSpacing }: { messageSpacing: Spacing }) {
   return (
     <MessageBase space={messageSpacing} data-new-divider>
-      <TimelineDivider style={{ color: color.Success.Main }} variant="Inherit">
-        <Badge as="span" size="500" variant="Success" fill="Solid" radii="300">
-          <Text size="L400">New Messages</Text>
-        </Badge>
-      </TimelineDivider>
+      <Across isNew>
+        <Text as="span" size="L400" className={`${css.Label} ${css.NewLabel}`}>
+          New Messages
+        </Text>
+      </Across>
     </MessageBase>
   );
 }
 
-type DayDividerProps = Spaced & {
-  /** When the message below was sent. */
+const dayInWords = (ts: number, format: string, zone: TimeZone): string => {
+  if (today(ts, zone)) return 'Today';
+  if (yesterday(ts, zone)) return 'Yesterday';
+  return timeDayMonYear(ts, format, zone);
+};
+
+type DayDividerProps = {
   ts: number;
-  timeZone: ReturnType<typeof useTimeZone>;
+  messageSpacing: Spacing;
+  timeZone: TimeZone;
   dateFormatString: string;
 };
-/** Above the first message of a day. */
+
+/** Stands above the first message of a day. */
 export function DayDivider({ ts, messageSpacing, timeZone, dateFormatString }: DayDividerProps) {
+  useToday(timeZone);
   return (
     <MessageBase space={messageSpacing}>
-      <TimelineDivider variant="Surface">
-        <Badge as="span" size="500" variant="Secondary" fill="None" radii="300">
-          <Text size="L400" data-testid="day-divider">
-            {(() => {
-              if (today(ts, timeZone)) return 'Today';
-              if (yesterday(ts, timeZone)) return 'Yesterday';
-              return timeDayMonYear(ts, dateFormatString, timeZone);
-            })()}
-          </Text>
-        </Badge>
-      </TimelineDivider>
+      <Across>
+        <Text as="span" size="L400" className={css.Label} data-testid="day-divider">
+          {dayInWords(ts, dateFormatString, timeZone)}
+        </Text>
+      </Across>
     </MessageBase>
   );
 }
@@ -58,68 +84,55 @@ type TimelineGapProps = {
   gapId: string;
   failed: boolean;
   loading: boolean;
-  space: SettingValue<'messageSpacing'>;
-  observer: React.RefObject<IntersectionObserver | undefined>;
+  space: Spacing;
+  /** Tells when a gap comes into view. */
+  observer: RefObject<IntersectionObserver | undefined>;
   onLoad: (gapId: string) => void;
 };
-/**
- * Messages missing between two rows, or below a thread's last one: the room
- * was away for longer than a sync reaches while it was open, and kept the rows
- * it showed. The gap loads as it nears the view (`observer`); a load that
- * failed says so and waits for a click. It keeps one height in every state, so
- * that nothing around it moves.
- */
+
+/** Stands where messages are missing. They load by themselves as it comes into view. */
 export function TimelineGap({ gapId, failed, loading, space, observer, onLoad }: TimelineGapProps) {
-  const ref = useRef<HTMLDivElement>(null);
+  const gap = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const element = ref.current;
-    const watcher = observer.current;
-    if (!element || !watcher) return undefined;
-    watcher.observe(element);
-    return () => watcher.unobserve(element);
-  }, [observer, gapId]);
+    const element = gap.current;
+    // Before there is one, whoever makes it takes the gaps that are here.
+    const watching = observer.current;
+    if (!element || !watching) return undefined;
+    watching.observe(element);
+    return () => watching.unobserve(element);
+  }, [observer]);
+
+  const canRetry = failed && !loading;
   return (
-    <div ref={ref} data-timeline-gap={gapId}>
+    <div ref={gap} className={css.Around} data-timeline-gap={gapId}>
       <MessageBase space={space}>
-        <TimelineDivider variant="Surface">
-          <Chip
-            variant="SurfaceVariant"
-            radii="Pill"
-            outlined
-            disabled={!failed || loading}
-            onClick={() => onLoad(gapId)}
-          >
-            <Text size="L400">
-              {failed && !loading
-                ? 'Could not load the missing messages. Try again'
-                : 'Loading missing messages…'}
-            </Text>
-          </Chip>
-        </TimelineDivider>
+        <Across>
+          <Retry loading={!canRetry} onPress={() => onLoad(gapId)}>
+            {canRetry
+              ? 'Could not load the missing messages. Try again'
+              : 'Loading missing messages…'}
+          </Retry>
+        </Across>
       </MessageBase>
     </div>
   );
 }
 
-type OlderFailedProps = Spaced & {
+type OlderFailedProps = {
+  messageSpacing: Spacing;
   loadingBack: boolean;
   retryOlder: () => void;
 };
-/** Above the oldest message, when those before it could not be loaded. */
+
+/** Stands at the top when older messages did not come. */
 export function OlderFailed({ messageSpacing, loadingBack, retryOlder }: OlderFailedProps) {
   return (
     <MessageBase space={messageSpacing} data-older-failed>
-      <TimelineDivider variant="Surface">
-        <Chip
-          variant="SurfaceVariant"
-          radii="Pill"
-          outlined
-          disabled={loadingBack}
-          onClick={retryOlder}
-        >
-          <Text size="L400">Could not load older messages. Try again</Text>
-        </Chip>
-      </TimelineDivider>
+      <Across>
+        <Retry loading={loadingBack} onPress={retryOlder}>
+          Could not load older messages. Try again
+        </Retry>
+      </Across>
     </MessageBase>
   );
 }

@@ -1,67 +1,64 @@
-import React from 'react';
-import classNames from 'classnames';
-import { Box, Chip, Icon, Icons, Text, as } from 'folds';
-import * as css from '../RoomTimeline.css';
+import React, { MouseEventHandler } from 'react';
+import { Chip, Icon, IconSrc, Icons, Text } from 'folds';
+import * as css from './timelineParts.css';
 
-const TimelineFloat = as<'div', css.TimelineFloatVariants>(
-  ({ position, className, ...props }, ref) => (
-    <Box
-      className={classNames(css.TimelineFloat({ position }), className)}
-      justifyContent="Center"
-      alignItems="Center"
-      gap="200"
+type FloatButtonProps = {
+  variant: 'Primary' | 'SurfaceVariant';
+  onMouseDown?: MouseEventHandler<HTMLButtonElement>;
+  icon: IconSrc;
+  onPress: () => void;
+  children: string;
+};
+
+function FloatButton({ icon, onPress, children, ...props }: FloatButtonProps) {
+  return (
+    <Chip
       {...props}
-      ref={ref}
-    />
-  )
-);
+      size="400"
+      radii="Pill"
+      outlined
+      before={<Icon size="50" src={icon} />}
+      onClick={onPress}
+    >
+      <Text as="span" size="L400">
+        {children}
+      </Text>
+    </Chip>
+  );
+}
 
 type UnreadFloatProps = {
   onJump: () => void;
   onMarkAsRead: () => void;
 };
-/** At the top, while reading stopped further up than what is shown. */
+
+/** Offered while the unread messages begin further up. */
 export function UnreadFloat({ onJump, onMarkAsRead }: UnreadFloatProps) {
   return (
-    <TimelineFloat position="Top" data-timeline-float>
-      <Chip
-        variant="Primary"
-        radii="Pill"
-        outlined
-        before={<Icon size="50" src={Icons.MessageUnread} />}
-        onClick={onJump}
-      >
-        <Text size="L400">Jump to Unread</Text>
-      </Chip>
-      <Chip
-        variant="SurfaceVariant"
-        radii="Pill"
-        outlined
-        before={<Icon size="50" src={Icons.CheckTwice} />}
-        onClick={onMarkAsRead}
-      >
-        <Text size="L400">Mark as Read</Text>
-      </Chip>
-    </TimelineFloat>
+    <div className={css.FloatAtTop} data-timeline-float>
+      <FloatButton variant="Primary" icon={Icons.MessageUnread} onPress={onJump}>
+        Jump to Unread
+      </FloatButton>
+      <FloatButton variant="SurfaceVariant" icon={Icons.CheckTwice} onPress={onMarkAsRead}>
+        Mark as Read
+      </FloatButton>
+    </div>
   );
 }
 
-/** At the bottom, while the view is not at the newest message. */
+/** Offered while the newest messages are out of view. */
 export function LatestFloat({ onJump }: { onJump: () => void }) {
   return (
-    <TimelineFloat position="Bottom" data-timeline-float>
-      <Chip
+    <div className={css.FloatAtBottom} data-timeline-float>
+      <FloatButton
         variant="SurfaceVariant"
-        radii="Pill"
-        outlined
-        before={<Icon size="50" src={Icons.ArrowBottom} />}
-        // Keep the soft keyboard up when jumping to the latest message:
-        // cancel the default focus shift so the composer never blurs.
-        onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
-        onClick={onJump}
+        icon={Icons.ArrowBottom}
+        onPress={onJump}
+        // The message box keeps the focus, and a phone its keyboard.
+        onMouseDown={(evt) => evt.preventDefault()}
       >
-        <Text size="L400">Jump to Latest</Text>
-      </Chip>
-    </TimelineFloat>
+        Jump to Latest
+      </FloatButton>
+    </div>
   );
 }
