@@ -1,10 +1,10 @@
 import React, {
   ComponentProps,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react';
 import { Box, Line, Spinner } from 'folds';
@@ -59,6 +59,20 @@ const SearchColumn = lazyPart<ComponentProps<typeof SearchColumnComponent>>(() =
   import('./side-search/SearchColumn').then((module) => module.SearchColumn)
 );
 
+/** The width of what the ref is put on, as it is now: 0 before it is there. */
+const useMeasuredWidth = () => {
+  const [width, setWidth] = useState(0);
+  const ref = useCallback((element: HTMLElement | null) => {
+    if (!element) return undefined;
+    const measure = () => setWidth(element.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+};
+
 function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string }) {
   const { roomId } = room;
   const details = useRoomDetails(roomId);
@@ -84,9 +98,11 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // its full-page search.
   // The room's width (timeline and side column): where the search bar goes,
   // and whether the column fits beside the timeline.
-  const roomRef = useRef<HTMLDivElement>(null);
-  const [measuredWidth, setMeasuredWidth] = useState(0);
-  const roomWidth = measuredWidth / useRoomScale();
+  const roomScale = useRoomScale();
+  const [roomRef, measuredWidth] = useMeasuredWidth();
+  const roomWidth = measuredWidth / roomScale;
+  // The header has less than that where a call's chat stands beside it.
+  const [headerRef, headerWidth] = useMeasuredWidth();
   const sideSearch = useSideSearch();
   const searchOpen =
     sideSearch.open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
@@ -95,15 +111,6 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   const unreadMentions = useUnreadMentions(room);
   const besideOpen = !!beside.what && !beside.page;
   const navigate = useNavigate();
-  useLayoutEffect(() => {
-    const element = roomRef.current;
-    if (!element) return undefined;
-    const measure = () => setMeasuredWidth(element.getBoundingClientRect().width);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
   const [membersBeside, setMembersBeside] = useSetting('memberColumn');
   const [membersOverlayRoom, setMembersOverlayRoom] = useState<string>();
   const membersOver = membersOverlayRoom === roomId;
@@ -136,6 +143,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   const header = (
     <PanelErrorBoundary label="Room header" variant="inline">
       <Box
+        ref={headerRef}
         shrink="No"
         direction="Column"
         className={classNames(ContainerColor({ variant: 'Surface' }), HeaderOverThread)}
@@ -143,6 +151,8 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
         <RoomViewHeader
           room={room}
           direct={direct}
+          width={headerWidth / roomScale}
+          aboveResults={searchOpen && headerAbove}
           canInvite={permissions.action('invite')}
           canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
           callView={callView}
