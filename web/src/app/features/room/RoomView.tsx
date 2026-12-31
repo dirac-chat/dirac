@@ -57,24 +57,17 @@ import * as css from './RoomView.css';
 /** Where the chat of a call stands: beside the call, below it, or in its place. */
 export type CallChatPlace = 'beside' | 'below' | 'instead';
 
-// What stands around a call and the chat below it can share the height out otherwise.
 const CHAT_PLACES: Record<CallChatPlace, CSSProperties> = {
   beside: { flex: 'none', width: toRem(456) },
   // At least half of what it shares with the call, and more as one writes more.
-  below: {
-    flex: 'var(--chat-flex, 0 0 auto)',
-    width: '100%',
-    minHeight: 'var(--chat-least, 50%)',
-    maxHeight: '100%',
-    paddingBottom: 0,
-  },
+  below: { flex: 'none', width: '100%', minHeight: '50%', maxHeight: '100%', paddingBottom: 0 },
   instead: { flex: 'none', width: '100%' },
 };
 /** What is left of the messages of a chat below its call, however much is written. */
 const LEAST_MESSAGES: CSSProperties = { flexBasis: toRem(75), minHeight: toRem(75) };
 /** A call above its chat has the height that leaves. */
 const CALL_ABOVE: CSSProperties = {
-  flex: 'var(--call-flex, 1 1 0)',
+  flex: '1 1 0px',
   width: '100%',
   minHeight: 0,
   overflow: 'hidden',
