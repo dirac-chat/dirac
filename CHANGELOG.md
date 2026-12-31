@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Calls
+
+- In medium-sized windows, such as on a tablet held upright, the call and its controls now stay visible above the chat.
+- In small windows, the call controls now appear at the bottom when pinned messages, Recent Mentions, or the room list cover the call.
+
 ### Fixes
 
 - You no longer lose your place if the layout changes just as Dirac scrolls to an older message, or if the window resizes just as scrolling stops.
@@ -22,10 +27,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - If a call or system prompt interrupts a restart on Android, Dirac now comes back when you’re done. If you went to the Home screen, you stay there.
 - In Safari and the Mac app, Dirac now usually keeps new messages in view when several arrive just as you scroll to the bottom of a room.
 - In narrow desktop windows, leaving a room with the keyboard now moves focus to the next room in the list. If you leave the last room, focus moves up one row.
-
-### Calls
-
-- In medium-sized windows, such as on a tablet held upright, the call and its controls now stay visible above the chat.
 
 ## [v2.0.0-alpha.39] - 2026-12-30
 
