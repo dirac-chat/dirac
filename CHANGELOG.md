@@ -4,6 +4,17 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- Dirac no longer jumps back to the latest messages if you scroll up just after opening a room or press Escape as soon as you start editing an older message.
+- In encrypted rooms, replies, the thread list, pinned messages, Recent Mentions, search results, unread counts, and notifications now reflect edits just as the conversation does. After you run alpha.40, older versions can’t read the data Dirac keeps for message searches.
+- In the Linux app, you can now paste screenshots, pictures, and files copied from other apps into a room or thread. Use Ctrl+V, Shift+Insert, or Paste from the menu.
+- On Linux, you can paste up to 512 MB of files at once. Dirac lists the files and folders it skips. For larger files, use Attach or drag them into the chat.
+- On Android, if you tap a notification or share something with Dirac while it’s restarting, the app now opens the message or lets you send what you shared. It can still miss a tap or share just as the old window closes.
+- If a call or system prompt interrupts a restart on Android, Dirac now comes back when you’re done. If you went to the Home screen, you stay there.
+- In Safari and the Mac app, Dirac now usually keeps new messages in view when several arrive just as you scroll to the bottom of a room.
+- In narrow desktop windows, leaving a room with the keyboard now moves focus to the next room in the list. If you leave the last room, focus moves up one row.
+
 ## [v2.0.0-alpha.39] - 2026-12-30
 
 ### Fixes
