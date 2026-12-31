@@ -94,6 +94,9 @@ export const isTooLate = (at: number, move: FarMove, end: number): boolean => {
   return Math.abs(at - after(from)) < Math.abs(at - after(to));
 };
 
+/** A far move, and when it was made. */
+type WatchedMove = FarMove & { since: number };
+
 export class TimelinePlace {
   /** Rows loaded but not mounted below the mounted ones. */
   rowsBelow = 0;
@@ -130,13 +133,19 @@ export class TimelinePlace {
 
   private wheelWay = 0;
 
-  /** The last far move of the view, while the position can still be late. */
-  private moved?: FarMove & { seen: boolean; frame: number };
+  /**
+   * The far moves of the view to where it is now, the last one first, while the
+   * position can still be late: it can be the one from before any of them.
+   */
+  private moved?: { moves: WatchedMove[]; seen: boolean; frame: number };
 
   /** Whether the position counts from the bottom. */
   readonly fromBottom: boolean;
 
   private readonly tellsLate: boolean;
+
+  /** Told as the position is set at rest, from and to where, while nothing in view moves. */
+  onSettled?: (from: number, to: number) => void;
 
   /** Told once the position is right again after it was found late. */
   onKnown?: () => void;
@@ -156,9 +165,10 @@ export class TimelinePlace {
         if (event.deltaY === 0) return;
         this.wheelAt = performance.now();
         this.wheelWay = event.deltaY;
-        if (!this.moved) return;
-        this.moved.turned += event.deltaY;
-        this.moved.way = event.deltaY;
+        this.moved?.moves.forEach((move) => {
+          move.turned += event.deltaY;
+          move.way = event.deltaY;
+        });
       };
       scroll.addEventListener('wheel', onWheel, { passive: true });
       return () => {
@@ -321,21 +331,36 @@ export class TimelinePlace {
 
   /** Whether the position is still the one from before the view was moved. */
   get late(): boolean {
-    const { scroll, moved } = this;
-    if (!scroll || !moved) return false;
-    const late = isTooLate(scroll.scrollTop, moved, scroll.scrollHeight - scroll.clientHeight);
-    if (late) moved.seen = true;
+    const late = !!this.untold();
+    if (late && this.moved) this.moved.seen = true;
     return late;
   }
 
-  /** After the page moved the view from there: its position can come late if it scrolls. */
-  private watchMove(from: number) {
+  /** The move that the position does not tell of yet. */
+  private untold(): WatchedMove | undefined {
+    const { scroll, moved } = this;
+    if (!scroll || !moved) return undefined;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    return moved.moves.find((move) => isTooLate(scroll.scrollTop, move, end));
+  }
+
+  /**
+   * After the page moved the view from there: its position can come late if it
+   * scrolls. So it can still for the `earlier` moves, which now lead here, too.
+   */
+  private watchMove(from: number, earlier: WatchedMove[] = []) {
     const to = this.scroll?.scrollTop ?? from;
-    if (performance.now() - this.wheelAt >= WHEEL_MS || Math.abs(to - from) < FAR) return;
-    const moved = { from, to, turned: 0, way: this.wheelWay, seen: !!this.moved?.seen, frame: 0 };
+    const since = performance.now();
+    const moves = earlier
+      .filter((move) => since - move.since < LATE_MS)
+      .map((move) => ({ ...move, to }));
+    if (Math.abs(to - from) >= FAR)
+      moves.unshift({ from, to, turned: 0, way: this.wheelWay, since });
+    if (since - this.wheelAt >= WHEEL_MS || moves.length === 0) return;
+    const moved = { moves, seen: !!this.moved?.seen, frame: 0 };
     this.forgetMove();
     this.moved = moved;
-    const until = performance.now() + LATE_MS;
+    const until = since + LATE_MS;
     let last: number | undefined;
     let still = 0;
     let frames = 0;
@@ -347,13 +372,14 @@ export class TimelinePlace {
       still = at === last ? still + 1 : 0;
       last = at;
       const { late } = this;
+      const untold = this.untold();
       const early = frames < LATE_FRAMES || performance.now() < until;
       if (early || (late && still < REST_FRAMES)) {
         moved.frame = requestAnimationFrame(next);
         return;
       }
       this.moved = undefined;
-      if (late) scroll.scrollTop = at + to - from;
+      if (untold) scroll.scrollTop = at + untold.to - untold.from;
       if (moved.seen) this.onKnown?.();
     };
     moved.frame = requestAnimationFrame(next);
@@ -395,11 +421,13 @@ export class TimelinePlace {
     if (!this.fromBottom) {
       const from = scroll.scrollTop;
       const by = scroll.scrollHeight - scroll.clientHeight - from;
-      if (keepsScroll && Math.abs(by) < 1) return;
+      // Already there: a move just made is still watched, its position can yet come late.
+      if ((keepsScroll || this.moved) && Math.abs(by) < 1) return;
+      const earlier = this.late ? [] : this.moved?.moves;
       this.forgetMove();
       if (keepsScroll) scrollWithRows(scroll, by);
       else scrollToBottom(scroll, 'instant');
-      this.watchMove(from);
+      this.watchMove(from, earlier);
       return;
     }
     this.setSpace(0);
@@ -488,9 +516,10 @@ export class TimelinePlace {
     const space = Math.max(spaceAtRest(this.space, this.rowsBelow, height), this.below);
     const by = space - this.space;
     if (Math.abs(by) < 1) return;
-    const to = scroll.scrollTop - by;
+    const from = scroll.scrollTop;
     this.setSpace(space);
-    scroll.scrollTop = to;
+    scroll.scrollTop = from - by;
+    this.onSettled?.(from, scroll.scrollTop);
   }
 
   private setSpace(space: number) {

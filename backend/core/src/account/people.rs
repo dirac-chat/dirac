@@ -1129,6 +1129,7 @@ mod tests {
 
     fn written(n: usize, room_id: &str, sender: String) -> Change {
         Change::Message(Message {
+            came_encrypted: None,
             event_id: format!("$m{n}"),
             room_id: room_id.to_owned(),
             sender,

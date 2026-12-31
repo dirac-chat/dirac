@@ -10,8 +10,9 @@ import classNames from 'classnames';
 import { PopOut as FoldsPopOut } from 'folds';
 
 import { useMenuInDrawer } from '../../hooks/usePointerInput';
-import { owesFocus, placeIn, trailOf } from '../../utils/dialogFocus';
+import { focusIsOwed, owesFocus, placeIn, returnPlace, trailOf } from '../../utils/dialogFocus';
 import { focusInRow } from '../../utils/focusBack';
+import { touchFocusUi } from '../../utils/touchFocusGuard';
 import { MobileActionMenu } from '../mobile-action-menu';
 import { keepInside } from './keptInside';
 import * as css from './popout.css';
@@ -24,9 +25,10 @@ type PopOutProps = ComponentProps<typeof FoldsPopOut> & {
 /**
  * What was opened and closed with keys gives the focus back to what had it
  * before: else it is nowhere, and Tab starts over at the top of the window.
- * A mouse leaves the focus alone, as does whatever took it meanwhile.
+ * A mouse leaves the focus alone, as does whatever took it meanwhile. A sheet
+ * does that itself (`useSheetFocus`), but where its opener went with it.
  */
-const useFocusBack = (open: boolean) => {
+const useFocusBack = (open: boolean, sheet: boolean) => {
   useLayoutEffect(() => {
     if (!open) return undefined;
     // The opener, and what it is in: the buttons of a row can go with the focus.
@@ -43,7 +45,7 @@ const useFocusBack = (open: boolean) => {
     return () => {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointer, true);
-      if (!byKey) return;
+      if (!byKey || (sheet && touchFocusUi())) return;
       // A room's row can be in another place by now, or gone.
       const inRow = focusInRow(trail[0]);
       const given = owesFocus(trail);
@@ -51,11 +53,15 @@ const useFocusBack = (open: boolean) => {
         given();
         // A dialog that the menu opened gives it back itself.
         if (document.activeElement !== document.body) return;
+        if (sheet && trail[0].isConnected) return;
         if (!trail[0].isConnected && inRow()) return;
-        placeIn(trail)?.focus({ preventScroll: true });
+        const place = placeIn(trail);
+        if (place) place.focus({ preventScroll: true });
+        // The menu this one was in gives it back to its own opener.
+        else if (!focusIsOwed()) returnPlace(null, trail[0])?.focus({ preventScroll: true });
       });
     };
-  }, [open]);
+  }, [open, sheet]);
 };
 
 /**
@@ -87,7 +93,7 @@ const useKeptInside = ({ anchor, position, align, offset, alignOffset }: Partial
 export function PopOut({ anchor, content, children, wideSheet, className, ...props }: PopOutProps) {
   const inDrawer = useMenuInDrawer(anchor);
   const layer = useKeptInside({ ...props, anchor: inDrawer ? undefined : anchor });
-  useFocusBack(!!anchor && !inDrawer);
+  useFocusBack(!!anchor, inDrawer);
   const [dismissedAnchor, setDismissedAnchor] = useState<typeof anchor>();
 
   useEffect(() => {

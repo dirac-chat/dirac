@@ -374,6 +374,12 @@ async fn private_settings_follow_the_account_to_verified_devices() {
     let servers = ["two.example", "three.example"];
     assert_eq!(a.servers(servers).await, b.servers(servers).await);
 
+    let part = &a.ui.replica(a.settings).value["accountPrivate"];
+    assert!(
+        part["note"].is_null(),
+        "nothing to tell before the reset: {part}"
+    );
+
     // The identity is reset while the second device is away.
     b.away.store(true, SeqCst);
     let key = a.reset_identity(&me.password).await;
@@ -382,7 +388,8 @@ async fn private_settings_follow_the_account_to_verified_devices() {
         private_has(now, &all) && now["keywords"] == json!(["kettle", "teapot"])
     })
     .await;
-    assert!(a.ui.replica(a.settings).value["accountPrivate"]["note"].is_null());
+    let part = &a.ui.replica(a.settings).value["accountPrivate"];
+    assert!(part["note"].is_null(), "nothing to tell of it: {part}");
     b.set(&[("activity", json!(true))]).await;
     b.away.store(false, SeqCst);
     b.until(

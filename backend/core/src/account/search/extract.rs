@@ -204,8 +204,14 @@ fn body_of(content: &Value, poll: bool, me: &UserId) -> Body {
 }
 
 /// What a readable event changes in the index; `None` for an event the
-/// index does not take.
-pub(super) fn change_of(room_id: &str, event: &Value, me: &UserId) -> Option<Change> {
+/// index does not take. `came_encrypted`: whether it came encrypted, which its
+/// JSON does not tell.
+pub(super) fn change_of(
+    room_id: &str,
+    event: &Value,
+    came_encrypted: Option<bool>,
+    me: &UserId,
+) -> Option<Change> {
     let envelope = envelope(event)?;
     if is_redacted(event) {
         return Some(Change::Redaction {
@@ -250,6 +256,7 @@ pub(super) fn change_of(room_id: &str, event: &Value, me: &UserId) -> Option<Cha
                     sender: envelope.sender.to_owned(),
                     ts: envelope.ts,
                     body: body_of(new_content, poll, me),
+                    came_encrypted,
                 }));
             }
             let kind = if poll {
@@ -277,6 +284,7 @@ pub(super) fn change_of(room_id: &str, event: &Value, me: &UserId) -> Option<Cha
                 thread_root,
                 reply_to,
                 body: body_of(content, poll, me),
+                came_encrypted,
             }))
         }
         _ => None,
@@ -346,6 +354,7 @@ mod tests {
                     "m.relates_to": { "m.in_reply_to": { "event_id": "$parent" } },
                 }),
             ),
+            None,
             me(),
         );
         let Some(Change::Message(message)) = change else {
@@ -368,6 +377,7 @@ mod tests {
                 MESSAGE,
                 json!({ "msgtype": "m.image", "body": "our cat", "filename": "IMG_0042.jpg" }),
             ),
+            None,
             me(),
         ) else {
             panic!("a message");
@@ -389,6 +399,7 @@ mod tests {
                     "m.relates_to": { "rel_type": "m.replace", "event_id": "$orig" },
                 }),
             ),
+            None,
             me(),
         );
         let Some(Change::Edit(edit)) = edit else {
@@ -406,6 +417,7 @@ mod tests {
                     "m.relates_to": { "rel_type": "m.annotation", "event_id": "$t", "key": "mxc://x/y" },
                 }),
             ),
+            None,
             me(),
         );
         let Some(Change::Reaction(reaction)) = reaction else {
@@ -416,11 +428,11 @@ mod tests {
         let mut gone = event(MESSAGE, json!({}));
         gone["unsigned"] = json!({ "redacted_because": { "type": REDACTION } });
         assert!(matches!(
-            change_of("!r", &gone, me()),
+            change_of("!r", &gone, None, me()),
             Some(Change::Redaction { event_id, .. }) if event_id == "$e"
         ));
         assert!(matches!(
-            change_of("!r", &event(REDACTION, json!({ "redacts": "$x" })), me()),
+            change_of("!r", &event(REDACTION, json!({ "redacts": "$x" })), None, me()),
             Some(Change::Redaction { event_id, .. }) if event_id == "$x"
         ));
         // The homeserver's redacted copy of an event this device could not
@@ -445,6 +457,7 @@ mod tests {
                     "m.text": [{ "body": "Lunch where? (a poll)" }],
                 }),
             ),
+            None,
             me(),
         ) else {
             panic!("a poll");
@@ -456,7 +469,7 @@ mod tests {
             "{}",
             poll.body.text
         );
-        assert!(change_of("!r", &event("m.room.member", json!({})), me()).is_none());
+        assert!(change_of("!r", &event("m.room.member", json!({})), None, me()).is_none());
     }
 
     #[test]

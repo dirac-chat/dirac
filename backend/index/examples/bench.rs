@@ -33,6 +33,7 @@ fn message(i: usize, size: usize) -> Change {
     };
     let room = if i <= size { "!room" } else { "!other" };
     Change::Message(Message {
+        came_encrypted: None,
         event_id: format!("${i}"),
         room_id: room.to_owned(),
         sender: format!("@user{}:bench", i % 10),

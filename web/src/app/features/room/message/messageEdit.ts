@@ -117,6 +117,16 @@ export const replySenderOf = async (
   return sender;
 };
 
+/** Who a message mentions, as its content says. */
+const mentionsIn = (content: Content | undefined): { users: string[]; room: boolean } => {
+  const mentions = content?.['m.mentions'] as { user_ids?: unknown; room?: unknown } | null;
+  const users: unknown[] = Array.isArray(mentions?.user_ids) ? mentions.user_ids : [];
+  return {
+    users: users.filter((userId): userId is string => typeof userId === 'string'),
+    room: mentions?.room === true,
+  };
+};
+
 /**
  * Builds the new content of an edited message from the current editor state.
  * Returns `undefined` when the message is empty or unchanged, in which case
@@ -137,7 +147,7 @@ export const getMessageEdit = (
   const isMedia = isMediaMsgType(latestContent.msgtype);
 
   const [prevBody, prevCustomHtml] = getEditableText(latestContent);
-  const prevMentions = latestContent['m.mentions'] as Mentions | undefined;
+  const prevMentions = mentionsIn(latestContent);
 
   // A text message can't be emptied; a media caption can (revert to bare media).
   if (plainText === '' && !isMedia) return undefined;
@@ -166,15 +176,15 @@ export const getMessageEdit = (
   // turning a previously silent reply into a ping.
   const replyTarget = item.inReplyTo?.event;
   const replySender = replyTarget?.t === 'ready' ? replyTarget.event.sender : knownReplySender;
-  if (replySender && prevMentions?.user_ids?.includes(replySender)) {
+  if (replySender && prevMentions.users.includes(replySender)) {
     mentionData.users.add(replySender);
   }
   const mMentions = getMentionContent(Array.from(mentionData.users), mentionData.room);
   // The replacement describes all current mentions; the edit itself only
   // notifies newly mentioned users (or a newly added room mention).
   const editMentions = getMentionContent(
-    Array.from(mentionData.users).filter((userId) => !prevMentions?.user_ids?.includes(userId)),
-    mentionData.room && prevMentions?.room !== true
+    Array.from(mentionData.users).filter((userId) => !prevMentions.users.includes(userId)),
+    mentionData.room && !prevMentions.room
   );
 
   let newContent: Content;
@@ -269,8 +279,7 @@ export const saveMessageEdit = async ({
   if (!edit) return false;
 
   const target = item.inReplyTo;
-  const previous = messageContent(item)?.['m.mentions'] as Mentions | undefined;
-  if (target && target.event.t !== 'ready' && previous?.user_ids?.length) {
+  if (target && target.event.t !== 'ready' && mentionsIn(messageContent(item)).users.length > 0) {
     const replySender = await Promise.race([
       replySenderOf(item, fetchEvent),
       abortOf(signal),

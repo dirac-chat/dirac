@@ -4,6 +4,7 @@ import {
   dialogStart,
   focusedBefore,
   openedFrom,
+  othersGiveBack,
   returnPlace,
 } from '../utils/dialogFocus';
 import { touchFocusUi } from '../utils/touchFocusGuard';
@@ -33,8 +34,9 @@ export const useSheetFocus = (startAtFrame?: boolean) => {
 
   const onCloseAutoFocus = useCallback((event: Event) => {
     event.preventDefault();
-    if (!frameRef.current) return;
-    returnPlace(frameRef.current, beforeRef.current)?.focus();
+    const frame = frameRef.current;
+    if (!frame) return;
+    if (!othersGiveBack(frame, beforeRef.current)) returnPlace(frame, beforeRef.current)?.focus();
     frameRef.current = null;
   }, []);
 

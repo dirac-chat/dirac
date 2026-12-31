@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assertNeverBlack, comingRecording } from './androidStart.mjs';
+import { assertNeverBlack, comingRecording, gapFrames } from './androidStart.mjs';
 import { wrongFrames } from './x11Frames.mjs';
 
 const PIXELS = 3000;
@@ -124,4 +124,52 @@ test('the launcher whose icons go before the app comes is not the app', () => {
 test('an app that never comes, and one that never covers the launcher', () => {
   assert.deepEqual(said(record(frame(), frame(), frame()), 'light').frames, []);
   assert.equal(said(record(frame(), frame(LIGHT, 0.5), frame(LIGHT, 0.5)), 'light').covered, false);
+});
+
+// A screen of 30 by 100 pixels in `color`, `strip` columns of it in `other` from `x` on.
+const screen = (color, { other = color, x = 0, strip = 0, from = 0 } = {}) => {
+  const [width, height] = [30, 100];
+  const rgb = Buffer.alloc(width * height * 3);
+  for (let at = 0; at < width * height; at += 1) {
+    const column = at % width;
+    const inStrip = column >= x && column < x + strip && at >= from * width;
+    rgb.set(inStrip ? other : color, at * 3);
+  }
+  return { width, height, rgb };
+};
+const shown = (...screens) => ({
+  frames: screens.map((one, i) => ({ light: 1, dark: 1, ...one, t: i * 20 })),
+});
+/** A screen `comingRecording` found to be the launcher's. */
+const home = { ...screen(DARK), light: 0, dark: 0 };
+
+[
+  { theme: 'light', own: LIGHT, other: DARK },
+  { theme: 'dark', own: DARK, other: LIGHT },
+].forEach(({ theme, own, other }) => {
+  test(`a gap between two ${theme} windows that slide is found, however narrow`, () => {
+    const recording = shown(screen(own), screen(own, { other, x: 28, strip: 1 }), screen(own));
+    assert.deepEqual(
+      gapFrames(recording, theme).map((f) => f.t),
+      [20]
+    );
+  });
+
+  test(`what is around a ${theme} window that is coming, or in it, is no gap`, () => {
+    const recording = shown(
+      screen(own, { other, x: 0, strip: 3 }),
+      screen(own),
+      screen(own, { other, x: 10, strip: 10, from: 60 })
+    );
+    assert.deepEqual(gapFrames(recording, theme), []);
+  });
+
+  test(`the launcher beside a ${theme} window that comes a second time is no gap`, () => {
+    const beside = screen(own, { other, x: 27, strip: 3 });
+    const recording = shown(screen(own), home, beside, screen(own), beside, screen(own));
+    assert.deepEqual(
+      gapFrames(recording, theme).map((f) => f.t),
+      [80]
+    );
+  });
 });

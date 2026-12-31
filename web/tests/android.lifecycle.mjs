@@ -247,7 +247,7 @@ const currentApk = process.env.ANDROID_TEST_APK;
 
 /** The activity in front, as `package/class`. */
 const inFront = () =>
-  /ResumedActivity[:=] *ActivityRecord\{\S+ \S+ (\S+)/.exec(
+  /ResumedActivity[:=] *ActivityRecord\{\S+ \S+ ([^\s}]+)/.exec(
     shell('dumpsys activity activities')
   )?.[1] ?? '';
 /** Processes Android has started for the app since the log was cleared. */

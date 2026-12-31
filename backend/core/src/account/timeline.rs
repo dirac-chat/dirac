@@ -1051,7 +1051,7 @@ impl Marks {
 /// The raw content the event shows: that of its latest edit if it has one.
 fn shown_content(item: &EventTimelineItem) -> Option<Value> {
     if let Some(edit) = item.latest_edit_json().and_then(raw_value)
-        && let Some(new_content) = edit.pointer("/content/m.new_content")
+        && let Some(new_content) = super::mentions::replacement_of(&edit)
     {
         return Some(new_content.clone());
     }
@@ -1247,27 +1247,15 @@ async fn look_up_earlier(
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let sender = event.sender().as_str();
         let original = event.original_json().and_then(raw_value);
-        let original_type = original.as_ref().map(|original| &original["type"]);
         let mut edits: Vec<(u64, OwnedEventId, Value)> = relations
             .iter()
-            .filter_map(|edit| raw_value(edit.raw()))
-            .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
-            // Only an edit of this very message, of the message's own type;
-            // one deleted since has no new content left.
-            .filter(|edit| {
-                edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
-                    && edit
-                        .pointer("/content/m.relates_to/event_id")
-                        .and_then(Value::as_str)
-                        == Some(event_id.as_str())
-                    && Some(&edit["type"]) == original_type
-            })
+            .filter_map(|edit| valid_edit(event, edit))
+            .filter(|edit| edit["event_id"] != edit_id.as_str())
             .filter_map(|edit| {
                 let ts = edit["origin_server_ts"].as_u64()?;
                 let id = OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?;
-                Some((ts, id, edit.pointer("/content/m.new_content")?.clone()))
+                Some((ts, id, super::mentions::replacement_of(&edit)?.clone()))
             })
             .collect();
         edits.sort_by_key(|(ts, _, _)| *ts);
@@ -1294,35 +1282,38 @@ async fn look_up_earlier(
     looked_up
 }
 
-/// The newest edit of `event` the room's event cache holds: by the same
-/// sender, of the message's own type, not deleted.
+/// An edit of `event` the room's event cache holds, as JSON, if it counts by
+/// the rules the SDK keeps for the edits it gives itself; one deleted since has
+/// no new content left.
+fn valid_edit(event: &EventTimelineItem, edit: &TimelineEvent) -> Option<Value> {
+    matrix_sdk::check_validity_of_replacement_events(
+        event.original_json()?,
+        event.encryption_info(),
+        edit.raw(),
+        edit.encryption_info().map(|info| &**info),
+    )
+    .ok()?;
+    raw_value(edit.raw()).filter(|edit| super::mentions::replacement_of(edit).is_some())
+}
+
+/// The newest valid edit of `event` the room's event cache holds.
 async fn newest_held(
     cache: &matrix_sdk::event_cache::RoomEventCache,
     event: &EventTimelineItem,
 ) -> Option<Newest> {
     let event_id = event.event_id()?;
-    let original = event.original_json().and_then(raw_value)?;
     let relations = cache
         .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
         .await
         .unwrap_or_default();
     relations
         .iter()
-        .filter_map(|edit| raw_value(edit.raw()))
-        .filter(|edit| {
-            edit["sender"] == original["sender"]
-                && edit["type"] == original["type"]
-                && edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
-                && edit
-                    .pointer("/content/m.relates_to/event_id")
-                    .and_then(Value::as_str)
-                    == Some(event_id.as_str())
-        })
+        .filter_map(|edit| valid_edit(event, edit))
         .filter_map(|edit| {
             Some(Newest {
                 edit_id: OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?,
                 ts: edit["origin_server_ts"].as_u64()?,
-                content: edit.pointer("/content/m.new_content")?.clone(),
+                content: super::mentions::replacement_of(&edit)?.clone(),
             })
         })
         .max_by_key(|newest| newest.ts)
@@ -4558,28 +4549,38 @@ impl Active {
         // Every copy of its edits known here: the cached ones, and the one
         // the homeserver bundled, with the cache's copy of that one, which
         // says whether it was redacted since.
-        let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-        if !super::mentions::redacted(&raw)
-            && let Some(bundled) = self.bundled_edit(room, &raw).await
-        {
+        let encrypted = super::mentions::came_encrypted(&event);
+        let copy = |edit: &TimelineEvent| super::mentions::edit_copy(encrypted, edit);
+        let mut copies: Vec<Value> = edits.iter().filter_map(copy).collect();
+        let bundled = if super::mentions::redacted(&raw) {
+            None
+        } else {
+            self.bundled_edit(room, &event).await
+        };
+        let read = bundled
+            .as_ref()
+            .is_some_and(|edit| super::mentions::replacement_of(edit).is_some());
+        if let Some(bundled) = bundled {
             if let Some((cache, _handles)) = &cache
                 && let Some(edit_id) = bundled["event_id"]
                     .as_str()
                     .and_then(|id| EventId::parse(id).ok())
                 && let Ok(Some(copy)) = cache.find_event(&edit_id).await
             {
-                copies.extend(raw_value(copy.raw()));
+                copies.extend(super::mentions::edit_copy(encrypted, &copy));
             }
             copies.push(bundled);
-        } else if fresh
+        }
+        if fresh
+            && !read
             && !super::mentions::redacted(&raw)
             && (raw.pointer("/unsigned/m.relations/m.replace").is_some()
                 || !super::replies::bundles_edits(room).await)
         {
             // A homeserver that bundles no edit with the event (Tuwunel) is
             // asked for its newest edits, as any is when the one it bundled
-            // cannot be read.
-            let edits = super::replies::newest_edits(room, id).await;
+            // cannot be read or is none.
+            let edits = super::replies::newest_edits(room, id, encrypted).await;
             copies.extend(edits.unwrap_or_default());
         }
         // A copy fetched now may be the first to say it, or an edit of it,
@@ -4630,6 +4631,11 @@ impl Active {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
         let (event, raw, shown, _, edits) = self.with_edits(&room, &id, params.fresh, None).await?;
+        // Someone else's vote, as `event.raw` has it: on its own, as a pin, it
+        // would tell who chose what.
+        if others_vote(&raw, &self.user_id) {
+            return Err(BackendError::not_found("no such event"));
+        }
         // Nothing of a user the account ignores: their message cannot be
         // loaded, as the homeserver no longer gives it (a pinned message, a
         // quote in a search result).
@@ -4803,6 +4809,8 @@ impl Active {
         {
             return Embedded::Unavailable;
         }
+        let encrypted = super::mentions::came_encrypted(&event);
+        let bundled = super::mentions::bundled_edit_of(room, &event).await;
         // A copy held here may not know yet what the search index does.
         let event = match raw_value(event.raw()) {
             Some(raw) => {
@@ -4814,9 +4822,14 @@ impl Active {
         // What it reads after its latest edit, as v1.9.3 showed it.
         let shown = match raw_value(event.raw()) {
             Some(raw) if !super::mentions::redacted(&raw) => {
-                let mut copies: Vec<Value> =
-                    edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-                copies.extend(super::mentions::bundled_edit_of(room, &raw).await);
+                let mut copies: Vec<Value> = edits
+                    .iter()
+                    .filter_map(|edit| super::mentions::edit_copy(encrypted, edit))
+                    .collect();
+                // The bundled one only while it is not known deleted.
+                copies.extend(
+                    bundled.filter(|_| raw.pointer("/unsigned/m.relations/m.replace").is_some()),
+                );
                 super::mentions::latest_content(&raw, &copies)
             }
             _ => None,

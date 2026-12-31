@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
-import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
+import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RENEWAL_JOB, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -472,7 +472,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSyncBriefly', 'nativeEndBriefSyncs', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeRenewalsEnded', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSyncBriefly', 'nativeEndBriefSyncs', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -517,9 +517,24 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.ok(restart, 'the restart activity');
   assert.match(restart, /android:process=":restart"/);
   assert.match(restart, /android:exported="false"/);
+  // What covers it while it waits does not end it, and there is only one.
+  assert.doesNotMatch(restart, /noHistory/);
+  assert.match(restart, /android:launchMode="singleTask"/);
+  // A new restart gets a window of its own, not one an earlier restart left.
+  assert.match(RESTART, /val first = !leaving\s*if \(first\) \{[\s\S]*?if \(first\) restart\.addFlags\(Intent\.FLAG_ACTIVITY_CLEAR_TASK\)\s*context\.startActivity\(restart\)/);
   // In the app's theme: its window covers the restart in the app's colors.
   assert.doesNotMatch(restart, /android:theme=/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
+  // Off the screen a session renewal under way has a job that holds the
+  // process, unless the push worker, which waits for it itself, runs.
+  assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/RenewalJob.kt'), 'utf8'), RENEWAL_JOB);
+  assert.match(manifest, /<service android:name="chat\.dirac\.backend\.RenewalJob" android:exported="false" android:permission="android\.permission\.BIND_JOB_SERVICE" \/>/);
+  assert.match(RENEWAL_JOB, /DiracBackend\.renewalsEnded\(BUDGET_MS\) \{ jobFinished\(params, false\) \}\s*return true/);
+  // Not internal: Kotlin would name it otherwise, and Rust not find it.
+  assert.match(DIRAC_BACKEND, /@JvmStatic\n  fun renewalBegan\(context: Context\) \{\s*if \(works\.get\(\) == 0\) RenewalJob\.hold\(context\)/);
+  assert.match(DIRAC_BACKEND_RULES, /^-keep class chat\.dirac\.backend\.DiracBackend \{ \*\*\* renewalBegan\(android\.content\.Context\); \}$/m);
+  const worker = readFileSync(new URL('./android-push/DiracPushWork.kt', import.meta.url), 'utf8');
+  assert.match(worker, /DiracBackend\.workBegan\(\)[\s\S]*if \(!DiracPushWork\.renewalsEnded\(store\.arrivals, ::remaining\)\) break[\s\S]*finally \{[^}]*DiracBackend\.workEnded\(context\)\s*\}/);
   // The old process stores a session renewal under way before it is ended.
   assert.match(RESTART, /DiracBackend\.closeRenewals\(RENEWAL_BUDGET_MS\)/);
   assert.match(RESTART, /RENEWAL_BUDGET_MS = 130_000L/);
@@ -571,6 +586,26 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(over, /@JvmStatic\s*fun app\(context: Context\) \{[^}]*leave\(context, Intent\.makeRestartActivityTask\(/);
   assert.match(over, /activity\.intent = Intent\(\)\s*leave\(activity, next\)/);
   assert.match(DIRAC_BACKEND_RULES, /^-keep class chat\.dirac\.backend\.Restart \{ public static void app\(android\.content\.Context\); \}$/m);
+  // The old activity goes before its process does, and what Restart starts
+  // clears nothing then: Android may have started the app for a tap already,
+  // which came to the new process itself and wins. It goes only while Restart
+  // is in front: a tap is on its way to it otherwise.
+  assert.match(RESTART, /ended = endActivity\(old\)[\s\S]*?Process\.killProcess\(old\)/);
+  assert.match(RESTART, /val end = now \|\| front\s*try \{\s*if \(end\) task\(\)\?\.finishAndRemoveTask\(\)\s*\} catch \(_: IllegalArgumentException\)/);
+  // What Android started in the old process at its very end is started again.
+  assert.match(RESTART, /if \(late == null\) oldIsGone\(ended\) else startDropped\(opening\)/);
+  assert.match(RESTART, /val start = Intent\(next\)\.addCategory\(HANDED\)[\s\S]*?if \(cleared\) start\.flags = start\.flags and Intent\.FLAG_ACTIVITY_CLEAR_TASK\.inv\(\)\s*else start\.addFlags\(Intent\.FLAG_ACTIVITY_CLEAR_TASK\)/);
+  // One window does not slide past the other where Android would do that.
+  assert.match(RESTART, /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) \{\s*start\.addFlags\(Intent\.FLAG_ACTIVITY_NO_ANIMATION\)\s*\}[\s\S]*?startActivity\(start\)/);
+  assert.match(RESTART, /if \(!created && intent\.hasCategory\(HANDED\) && \(!opens \|\| opened\)\) return false/);
+  assert.match(created, /if \(!Restart\.accepts\(intent, false\)\) return[\s\S]*DiracNotifications\.offerTap\(intent\)/);
+  // An opening the old process was still given is handed on before it ends.
+  assert.match(RESTART, /while \(ended && arrived\(\) && alive\(old\)[^\n]*\n\s*Process\.killProcess\(old\)/);
+  assert.match(created, /Intent\.ACTION_SEND_MULTIPLE\) this\.intent = intent\s*DiracNotifications/);
+  // Covered while it waits, it starts the app once it is in front again.
+  assert.match(RESTART, /if \(front \|\| there && opens\(next\(intent\)\)\) startNext\(\) else if \(there\) finish\(\)/);
+  assert.match(RESTART, /else if \(gone && starts == 0\) startNext\(\)/);
+  assert.match(created, /if \(Restart\.leaving && !passing && !isFinishing\) Restart\.again\(this\)/);
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.

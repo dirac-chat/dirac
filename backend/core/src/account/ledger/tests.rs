@@ -3625,7 +3625,7 @@ async fn a_stale_page_brings_back_no_row_read_or_redacted_since() {
         "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "secret" },
     });
     assert_eq!(
-        unread::listed_reads(&cache, id("$c"), false, page_c, 1).await,
+        unread::listed_reads(&cache, id("$c"), false, &timeline_event(page_c), 1).await,
         None
     );
     let page_edit = json!({
@@ -3637,7 +3637,7 @@ async fn a_stale_page_brings_back_no_row_read_or_redacted_since() {
         },
     });
     assert_eq!(
-        unread::listed_reads(&cache, id("$c"), true, page_edit, 2).await,
+        unread::listed_reads(&cache, id("$c"), true, &timeline_event(page_edit), 2).await,
         None
     );
 }
@@ -4435,7 +4435,7 @@ async fn a_message_the_list_has_redacted_is_never_shown_from_the_device() {
     assert!(!unread::listed_redacted(&plain));
     // The page's stripped copy never gives way to the device's.
     assert_eq!(
-        unread::listed_reads(&cache, id("$a"), false, stripped, 1).await,
+        unread::listed_reads(&cache, id("$a"), false, &timeline_event(stripped), 1).await,
         None
     );
     // What the list does with it: read here too.

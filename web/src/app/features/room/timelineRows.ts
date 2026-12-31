@@ -1,6 +1,7 @@
 import { EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
 import { TimeZone, inSameDay, minuteDifference } from '../../utils/time';
 import { unsentState } from './message/sendStatus';
+import { asObject } from './timelineImages';
 
 /** One event as the timeline shows it, with what goes above it. */
 export type TimelineRow = {
@@ -476,7 +477,7 @@ const IMAGE_GROUP_MINUTES = 5;
 const groupable = (item: EventItem, options: ImageGroupOptions): 'yes' | 'no' | 'notYet' => {
   const { body } = item;
   if (body.t !== 'message' || body.eventType !== 'm.room.message') return 'no';
-  const content = body.content as { msgtype?: unknown; body?: unknown; filename?: unknown };
+  const content = asObject(body.content);
   if (content.msgtype !== 'm.image') return 'no';
   if (typeof content.filename === 'string' && content.filename !== content.body) return 'no';
   if (item.edited) return 'no';

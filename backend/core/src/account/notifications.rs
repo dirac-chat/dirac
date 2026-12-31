@@ -411,10 +411,13 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             let Some(event_id) = event.event_id().map(ToOwned::to_owned) else {
                 continue;
             };
-            let active = active.clone();
+            let telling = active.clone();
             let room = room.clone();
             let sealed = event.clone();
-            spawn(async move {
+            // Ends with the account: no key comes once its sync stopped, and
+            // a clear of the cache waits until nothing holds the client.
+            active.tasks.spawn_tracked(async move {
+                let active = telling;
                 let Some(cache) = active.client.event_cache() else {
                     return;
                 };
@@ -551,8 +554,9 @@ pub(super) async fn announce_read(active: &Arc<Active>, room: &Room, events: &[T
         }
         // Its key can come a moment later, as in `announce`; the device may
         // hold no copy of the event in its cache.
-        let (active, room, raw) = (active.clone(), room.clone(), event.raw().clone());
-        spawn(async move {
+        let (telling, room, raw) = (active.clone(), room.clone(), event.raw().clone());
+        active.tasks.spawn_tracked(async move {
+            let active = telling;
             for _ in 0..KEY_WAIT_TRIES {
                 if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
                     && !is_sealed(&event)
@@ -956,6 +960,7 @@ async fn unshielded(
             &parsed.event_id,
             parsed.sender.as_str(),
             event,
+            info.is_some(),
         )
         .await
         {
@@ -1982,15 +1987,17 @@ impl Active {
                 continue;
             }
             let mut event = item["event"].clone();
+            let Ok(raw) = serde_json::value::to_raw_value(&event) else {
+                continue;
+            };
+            let raw = Raw::<AnySyncTimelineEvent>::from_json(raw);
+            let mut page = TimelineEvent::from_plaintext(raw.clone());
             if event["type"] == ENCRYPTED
-                && let Ok(raw) = serde_json::value::to_raw_value(&event)
+                && let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
+                && let Ok(json) = serde_json::from_str(read.raw().json().get())
             {
-                let raw = Raw::<AnySyncTimelineEvent>::from_json(raw);
-                if let Ok(read) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
-                    && let Ok(read) = serde_json::from_str(read.raw().json().get())
-                {
-                    event = read;
-                }
+                event = json;
+                page = read;
             }
             self.search_saw(room_id, &event).await;
             let kind = RoomKind {
@@ -2032,7 +2039,7 @@ impl Active {
                 let message = super::unread::edited(&event["content"])
                     .map(|target| target.to_string())
                     .unwrap_or_else(|| event_id.to_owned());
-                event = match self.as_it_reads(&room, event, ts).await {
+                event = match self.as_it_reads(&room, event, &page, ts).await {
                     Some(event) => event,
                     None => {
                         if let Ok(message) = OwnedEventId::try_from(message.as_str()) {
@@ -2098,6 +2105,7 @@ impl Active {
         &self,
         room: &Room,
         event: serde_json::Value,
+        page: &TimelineEvent,
         ts: u64,
     ) -> Option<serde_json::Value> {
         let target = super::unread::edited(&event["content"]);
@@ -2114,7 +2122,7 @@ impl Active {
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
             return Some(event);
         };
-        super::unread::listed_reads(&cache, id, target.is_some(), event, ts).await
+        super::unread::listed_reads(&cache, id, target.is_some(), page, ts).await
     }
 
     pub(super) async fn notifications_stream(
@@ -2413,6 +2421,64 @@ mod tests {
         assert_eq!(told(&rules, true, &mention).await, [None, loud], "blocked");
         rules.specials.user_mention = SpecialLevel::Disable;
         assert_eq!(told(&rules, false, &mention).await, [None; 2]);
+
+        account.shutdown().await;
+        drop((account, active, room));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The waits for the key of a sealed message end with the account: one
+    /// that went on would hold the client for as long as it waits, and a
+    /// clear of the cache would find the account busy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_wait_for_a_key_ends_with_the_account() {
+        use std::{collections::HashSet, time::Duration};
+
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "POST" && request.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": "!vault:example.org" })))
+        })
+        .await;
+        let room_id = owned_room_id!("!vault:example.org");
+        let room = active.client.join_room_by_id(&room_id).await.unwrap();
+        let sealed = |id: &str| {
+            let event = json!({
+                "event_id": id, "sender": "@writer:example.org", "origin_server_ts": 2,
+                "type": "m.room.encrypted", "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgA",
+                    "session_id": "none", "sender_key": "none", "device_id": "WRITER",
+                },
+            });
+            TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+        };
+        let mut synced = JoinedRoomUpdate::default();
+        synced.timeline.events.push(sealed("$synced"));
+        let mut updates = RoomUpdates::default();
+        updates.joined.insert(room_id.clone(), synced);
+
+        let others: HashSet<_> = active.tasks.watched().iter().map(|t| t.id()).collect();
+        super::announce(&active, &updates).await;
+        super::announce_read(&active, &room, &[sealed("$read")]).await;
+        let waits: Vec<_> = active
+            .tasks
+            .watched()
+            .into_iter()
+            .filter(|task| !others.contains(&task.id()))
+            .collect();
+        assert!(
+            waits.len() >= 2,
+            "the account keeps the waits: {}",
+            waits.len()
+        );
+
+        active.stop_tasks();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !waits.iter().all(|task| task.is_finished()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the waits end with the account");
 
         account.shutdown().await;
         drop((account, active, room));

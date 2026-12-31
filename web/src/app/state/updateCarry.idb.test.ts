@@ -127,6 +127,12 @@ const settled = () =>
     setTimeout(resolve, 50);
   });
 
+/** Until a page has read all it can of the files it was left, however long that takes. */
+const filesBack = async (): Promise<void> => {
+  await settled();
+  if (anyFilesBeingRead()) await filesBack();
+};
+
 test('files given to a room that has not taken them in yet wait there after an update', async () => {
   const shared = room('garden');
   const open = room('harbor');
@@ -138,7 +144,7 @@ test('files given to a room that has not taken them in yet wait there after an u
   });
 
   let page = await update(await load());
-  await settled();
+  await filesBack();
   assert.deepEqual(named(store.get(handedTo(shared))), ['one.png', 'two.png']);
   assert.equal(await store.get(handedTo(shared))[0].text(), 'one.png');
   assert.deepEqual(named(store.get(handedTo(open))), ['late.png']);
@@ -153,7 +159,7 @@ test('files given to a room that has not taken them in yet wait there after an u
   // Taken in, they come back no more; the others wait through a second update.
   store.set(handedTo(open), []);
   page = await update(page);
-  await settled();
+  await filesBack();
   assert.deepEqual(named(store.get(handedTo(shared))), ['one.png', 'two.png']);
   assert.deepEqual(store.get(handedTo(open)), []);
   assert.deepEqual(await page.takeCarriedFiles(open, () => false), []);
@@ -275,7 +281,7 @@ test('files wait again after the app restarts, shared ones by their copies', asy
   store.set(roomIdToUploadItemsAtomFamily(board), { type: 'PUT', item: [staged(photo, true)] });
 
   const page = await restart(await load());
-  await settled();
+  await filesBack();
   assert.deepEqual([...(restarts[restarts.length - 1]?.shares ?? [])].sort(), [
     '4f0c-film',
     '4f0c-photo',
@@ -564,7 +570,7 @@ test('a file that does not come back whole is named, and never attached', async 
   await (await load()).carryOverAndReload();
   await breakThem();
   let page = await nextPage();
-  await settled();
+  await filesBack();
   assert.deepEqual(named(store.get(handedTo(waiting))), ['there.png']);
   const seen = async (key: string) =>
     (await page.takeCarriedFiles(key, () => false)).map(({ file, lost }) => [file.name, !!lost]);
@@ -583,7 +589,7 @@ test('a file that does not come back whole is named, and never attached', async 
   await (await load()).carryOverAndReload();
   await change((files) => files.map((each) => ({ ...each, proof: undefined })))();
   await nextPage();
-  await settled();
+  await filesBack();
   assert.deepEqual(named(store.get(handedTo(waiting))), ['older.png']);
   store.set(handedTo(waiting), []);
 });
@@ -610,7 +616,7 @@ test('a shared file whose copy the app no longer has to its end is named', async
     }
   );
   const page = await restart(await load());
-  await settled();
+  await filesBack();
   assert.deepEqual(asked, [
     'whole bytes=899-899',
     'cut bytes=900-900',

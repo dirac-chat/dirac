@@ -12412,6 +12412,9 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         },
     );
     leaves.caught().await;
+    // The homeserver has taken the decline by now: its answer about the room
+    // would take the invitation off the list again before it is seen there.
+    asks.arm();
     rule.inject_invitation.store(true, SeqCst);
     ui.request::<p::TimelineSend>(Some(&frank), send(&porch, "anyone home"))
         .await;
@@ -12432,7 +12435,6 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         shown_as(&stoop, "invited"),
     )
     .await;
-    asks.arm();
     leaves.release();
     ui.answer::<p::RoomLeave>(declining)
         .await
@@ -14115,6 +14117,36 @@ async fn an_edited_message_keeps_what_it_said_before() {
     })
     .await;
 
+    // Nor is one of its own type without a proper new content, the newest
+    // of all.
+    ui.request::<p::RawRequest>(
+        Some(&kim),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-no-content"),
+            Some(json!({
+                "msgtype": "m.text",
+                "body": "* no content",
+                "m.new_content": null,
+                "m.relates_to": { "rel_type": "m.replace", "event_id": message_id },
+            })),
+        ),
+    )
+    .await;
+    ui.request::<p::TimelineSend>(Some(&kim), send("one last thing"))
+        .await;
+    ui.wait(
+        timeline,
+        "the message after the edit without content",
+        |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "one last thing" && item["eventId"].is_string())
+                .map(|_| ())
+        },
+    )
+    .await;
+
     // A timeline focused on the message, which loads none of its edits but
     // the latest one bundled with it, finds the earlier ones in the room's
     // event cache.
@@ -14311,6 +14343,418 @@ async fn an_edited_message_keeps_what_it_said_before() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In an encrypted room too an edited message says what it said before, in the
+/// room and in a timeline focused on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_encrypted_message_keeps_what_it_said_before() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("sealed-drafts");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Sealed Drafts",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&me),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            content: json!({ "msgtype": "m.text", "body": "first draft" }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    let (item_id, message_id) = ui
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "first draft" && item["eventId"].is_string())
+                .map(|(item, _)| {
+                    let field = |name: &str| item[name].as_str().unwrap().to_owned();
+                    (field("id"), field("eventId"))
+                })
+        })
+        .await;
+    let before = |r: &support::Replica, text: &str, earlier: &[&str]| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| {
+                *body == text
+                    && item["edited"] == true
+                    && item["previousContents"].as_array().is_some_and(|contents| {
+                        contents.iter().map(|content| &content["body"]).eq(earlier)
+                    })
+            })
+            .then_some(())
+    };
+    for (text, earlier) in [
+        ("second draft", &["first draft"][..]),
+        ("last draft", &["first draft", "second draft"][..]),
+    ] {
+        ui.request::<p::TimelineEdit>(
+            Some(&me),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: item_id.clone(),
+                content: json!({ "msgtype": "m.text", "body": text }),
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+        ui.wait(timeline, "the edit with what came before", |r| {
+            before(r, text, earlier)
+        })
+        .await;
+    }
+    let focused = ui
+        .subscribe::<p::Timeline>(
+            Some(&me),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Event {
+                    event_id: message_id,
+                },
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(focused, "the versions in the focused timeline", |r| {
+        before(r, "last draft", &["first draft", "second draft"])
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The reply lines, the thread list, the search and a single message read an
+/// encrypted message as its timeline does: as sent after an edit that is not encrypted,
+/// and as edited after one that is, also with the other sent after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_message_reads_the_same_in_every_view() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("sealed-views");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[0]).await;
+    stored_index_choice(&mut ui, &me, true).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Sealed Views",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let (root, root_item) = say_in(&mut ui, &me, &room_id, Focus::Live, "as sent").await;
+    let thread = Focus::Thread {
+        root_id: root.clone(),
+    };
+    let (answer, _) = say_in(&mut ui, &me, &room_id, thread, "the answer").await;
+    let send = |body: &str, reply_to: Option<String>| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to,
+        txn_id: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&me), send("a reply", Some(root.clone())))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+
+    // Edits sent as they are, past the encryption of the room.
+    for (step, expected) in [("first", "as sent"), ("second", "as edited")] {
+        if step == "second" {
+            ui.request::<p::TimelineEdit>(
+                Some(&me),
+                EditParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    show_hidden: false,
+                    item_id: root_item.clone(),
+                    content: json!({ "msgtype": "m.text", "body": "as edited" }),
+                    mentions: None,
+                    edit_id: None,
+                },
+            )
+            .await;
+            ui.wait(timeline, "the encrypted edit", |r| {
+                messages(&r.list)
+                    .iter()
+                    .any(|(item, body)| *body == "as edited" && item["eventId"] == root.as_str())
+                    .then_some(())
+            })
+            .await;
+        }
+        for (n, target) in [&root, &answer].into_iter().enumerate() {
+            ui.request::<p::RawRequest>(
+                Some(&me),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-views-{step}-{n}"
+                    ),
+                    query: None,
+                    body: Some(json!({
+                        "msgtype": "m.text",
+                        "body": "* not encrypted",
+                        "m.new_content": { "msgtype": "m.text", "body": "not encrypted" },
+                        "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+                    })),
+                },
+            )
+            .await;
+        }
+        // Behind the edits: once this shows, they came.
+        let after = format!("after the {step}");
+        ui.request::<p::TimelineSend>(Some(&me), send(&after, None))
+            .await;
+        ui.wait(timeline, "what was sent after the edits", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(item, body)| *body == after && item["eventId"].is_string())
+                .then_some(())
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+
+        ui.wait(timeline, "the reply line", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, body)| *body == "a reply")
+                .filter(|(item, _)| {
+                    summary_text(&item["inReplyTo"]["event"]["event"]) == Some(expected)
+                })
+                .map(|_| ())
+        })
+        .await;
+        ui.wait(threads, "the row of the thread", |r| {
+            let row = r.keyed.get(&root)?;
+            (summary_text(&row["root"]) == Some(expected)
+                && summary_text(&row["latest"]) == Some("the answer"))
+            .then_some(())
+        })
+        .await;
+        ui.wait(timeline, "the latest reply below the message", |r| {
+            r.list
+                .iter()
+                .find(|item| item["eventId"] == root.as_str())
+                .filter(|item| {
+                    summary_text(&item["threadSummary"]["latest"]["event"]) == Some("the answer")
+                })
+                .map(|_| ())
+        })
+        .await;
+        let found = indexed_bodies(&mut ui, &me, &room_id, &after).await;
+        for said in [expected, "the answer"] {
+            assert!(found.iter().any(|body| body == said), "{step}: {found:?}");
+        }
+        assert!(
+            !found.iter().any(|body| body == "not encrypted"),
+            "{found:?}"
+        );
+        for fresh in [false, true] {
+            for (event_id, expected) in [(&root, expected), (&answer, "the answer")] {
+                let item = ui
+                    .request::<p::EventItemGet>(
+                        Some(&me),
+                        p::timeline::EventParams {
+                            room_id: room_id.clone(),
+                            event_id: event_id.clone(),
+                            fresh,
+                        },
+                    )
+                    .await;
+                let p::timeline::EventBody::Message { content, .. } = &item.body else {
+                    panic!("{:?}", item.body);
+                };
+                assert_eq!(content["body"], expected, "{step}, fresh: {fresh}");
+            }
+        }
+    }
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A message of an encrypted room names the user where its timeline says so:
+/// Recent Mentions and the unread counts go by the encrypted edit of it, not
+/// by one that is not encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_message_names_the_user_the_same_in_every_view() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let (boss_dir, dir) = (data_dir("sealed-names-boss"), data_dir("sealed-names"));
+    let (boss_backend, backend) = (start(&boss_dir).await, start(&dir).await);
+    let (mut boss_ui, mut ui) = (Ui::connect(&boss_backend), Ui::connect(&backend));
+    let boss = login(&mut boss_ui, &homeserver, &accounts[0]).await;
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = joined_from_invitation(
+        &mut boss_ui,
+        &mut ui,
+        (&boss, &me),
+        rooms,
+        json!({
+            "name": "Sealed Names",
+            "preset": "private_chat",
+            "initial_state": [{
+                "type": "m.room.encryption",
+                "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let mentions = p::timeline::MentionsParams {
+        room_id: room_id.clone(),
+        names: false,
+        from: None,
+        until: None,
+        limit: 1000,
+        scan: None,
+    };
+    let naming = json!({
+        "msgtype": "m.text", "body": "hello you", "m.mentions": { "user_ids": [me] },
+    });
+    let (said, item_id) = say_in(&mut boss_ui, &boss, &room_id, Focus::Live, "hello").await;
+    boss_ui
+        .request::<p::RawRequest>(
+            Some(&boss),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-names"
+                ),
+                query: None,
+                body: Some(json!({
+                    "msgtype": "m.text",
+                    "body": "* hello you",
+                    "m.mentions": { "user_ids": [me] },
+                    "m.new_content": naming,
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": said },
+                })),
+            },
+        )
+        .await;
+    say_in(&mut boss_ui, &boss, &room_id, Focus::Live, "after it").await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let shows = |r: &Replica, wanted: &str| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == wanted)
+            .then_some(())
+    };
+    ui.wait(timeline, "what came after the edit", |r| {
+        shows(r, "after it")
+    })
+    .await;
+    ui.wait(rooms, "both messages unread", |r| {
+        (r.keyed.get(&room_id)?["unread"]["messages"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    ui.wait(rooms, "no mention", |r| {
+        (r.keyed.get(&room_id)?["unread"]["mentions"] == 0).then_some(())
+    })
+    .await;
+    let found = ui
+        .request::<p::RoomMentions>(Some(&me), mentions.clone())
+        .await;
+    assert!(found_ids(&found).is_empty(), "{:?}", found_ids(&found));
+
+    boss_ui
+        .request::<p::TimelineEdit>(
+            Some(&boss),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                content: naming,
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+    ui.wait(timeline, "the encrypted edit", |r| shows(r, "hello you"))
+        .await;
+    ui.wait(rooms, "the mention", |r| {
+        (r.keyed.get(&room_id)?["unread"]["mentions"] == 1).then_some(())
+    })
+    .await;
+    let found = ui.request::<p::RoomMentions>(Some(&me), mentions).await;
+    assert_eq!(found_ids(&found), [said]);
+
+    drop((boss_ui, ui));
+    boss_backend.shutdown().await;
+    backend.shutdown().await;
+    for dir in [boss_dir, dir] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The poll of a timeline replica that asks `question`, with its item.
@@ -14521,6 +14965,9 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
         .await;
     let error = refused.expect_err("someone else's vote is not given out");
     assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+    ui.try_request::<p::EventItemGet>(Some(&frank), vote_alone())
+        .await
+        .expect_err("the vote as a timeline has it");
     let own = ui.request::<p::EventRaw>(Some(&grace), vote_alone()).await;
     assert_eq!(own["sender"], grace.as_str(), "{own}");
 
@@ -15573,21 +16020,15 @@ async fn recent_mentions_are_found_in_the_history() {
     );
 
     // An edit that is deleted leaves the message as it read before it.
-    let second_edit = ui
-        .try_request::<p::RawRequest>(
-            Some(&ivan),
-            RawRequestParams {
-                method: "PUT".to_owned(),
-                path: format!(
-                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-mentions-second-edit"
-                ),
-                query: None,
-                body: Some(edit(&greeting, pill("hello and welcome back"))),
-            },
-        )
-        .await
-        .expect("the second edit is sent");
-    let second_edit = second_edit["event_id"].as_str().unwrap().to_owned();
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &greeting,
+        edit(&greeting, pill("hello and welcome back")),
+    )
+    .await;
     let back = format!("{judy_local}: hello and welcome back");
     let mut reread = Vec::new();
     for _ in 0..60 {
@@ -15600,6 +16041,22 @@ async fn recent_mentions_are_found_in_the_history() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert_eq!(reread, [back], "the second edit reached her");
+    // Asked for only now: the sender's own timeline shows an edit before the
+    // homeserver has it.
+    let edits = ui
+        .request::<p::RawRequest>(
+            Some(&ivan),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v1/rooms/{room_id}/relations/{greeting}/m.replace"),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(edits["chunk"].as_array().map(Vec::len), Some(2), "{edits}");
+    // Newest first.
+    let second_edit = edits["chunk"][0]["event_id"].as_str().unwrap().to_owned();
     ui.try_request::<p::RawRequest>(
         Some(&ivan),
         RawRequestParams {
@@ -34387,15 +34844,34 @@ async fn a_read_places_a_marker_by_the_homeservers_order_not_by_times() {
 /// shown again after a restart, from what the device stored, as before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_summary_survives_a_restart() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
     assert!(accounts.len() >= 2, "this test needs two accounts");
+    // After the restart the homeserver has no older messages to give: what
+    // is shown then is what the device stored.
+    let stored_only = Arc::new(AtomicBool::new(false));
+    let alone = stored_only.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if !alone.load(SeqCst) || !seen.path.ends_with("/messages") {
+            return Verdict::Forward;
+        }
+        Verdict::Edit(Box::new(|status, mut body| {
+            if let Some(page) = body.as_object_mut() {
+                page.insert("chunk".to_owned(), json!([]));
+                page.remove("end");
+            }
+            (status, body)
+        }))
+    })
+    .await;
     let dir = data_dir("thread-summary-restart");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
     let friend = login(&mut ui, &homeserver, &accounts[1]).await;
     let room_id = ui
         .request::<p::RoomCreate>(
@@ -34449,6 +34925,18 @@ async fn a_thread_summary_survives_a_restart() {
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
         .await;
+    // The timeline opens with the newest part of what the device holds, which
+    // can be the last message alone: older ones are paged in, as the page
+    // does while its view is not full.
+    let older = || PaginateParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        dir: Direction::Back,
+        count: 20,
+    };
+    ui.request::<p::TimelinePaginate>(Some(&account), older())
+        .await;
     let before = ui
         .wait(timeline, "the root with its summary", |r| {
             summary(&r.list).filter(|s| s["count"] == 1)
@@ -34462,6 +34950,7 @@ async fn a_thread_summary_survives_a_restart() {
     // The stores close a moment after: a backend started on them before
     // finds the old one's lease on them, and a timeline opened then fails.
     support::assert_closed(&dir, "the backend shut down").await;
+    stored_only.store(true, SeqCst);
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
@@ -34471,6 +34960,8 @@ async fn a_thread_summary_survives_a_restart() {
     .await;
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelinePaginate>(Some(&account), older())
         .await;
     let after = ui
         .wait(

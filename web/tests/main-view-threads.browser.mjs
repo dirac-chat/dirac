@@ -16,6 +16,73 @@ const PIER = 'See you at the pier';
 const ORDER = 'I can order the planks';
 const BERTHS = 'Two berths need planks';
 
+const IPAD = {
+  hasTouch: true,
+  userAgent:
+    'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+};
+const LONG = '!attic:example.org';
+/** A thread of 1000 messages, of which as many come at a time as fit on a page, each a while after it is asked for. */
+const longThread = (late = 150, newestBy = ADA) => [
+  [
+    'history',
+    LONG,
+    Array.from({ length: 1000 }, (_, index) => ({
+      id: `$box-${index + 1}`,
+      sender: index === 999 ? newestBy : ADA,
+      text: `Box ${index + 1}`,
+      ts: NOW - (1001 - index) * 60_000,
+      ...(index > 0 && { threadRoot: '$box-1' }),
+      ...(index === 998 && {
+        inReplyTo: {
+          eventId: '$box-301',
+          event: {
+            t: 'ready',
+            event: {
+              id: '$box-301',
+              eventId: '$box-301',
+              sender: ADA,
+              ts: NOW - 700 * 60_000,
+              isOwn: false,
+              body: { t: 'message', content: { msgtype: 'm.text', body: 'Box 301' } },
+            },
+          },
+        },
+      }),
+    })),
+  ],
+  ['loadThreadsBy', 100],
+  ['answerAfter', 'timeline.paginate', late],
+];
+/** Goes to an address within the app. */
+const goes = (view, to) =>
+  view.page.evaluate((address) => {
+    window.location.hash = address;
+  }, to);
+/** Notes, frame by frame, which messages of the thread are in sight. */
+const watchBoxes = (view) =>
+  view.page.evaluate(() => {
+    /** @type {Set<number>} */
+    const seen = new Set();
+    /** @type {any} */ (window).boxesSeen = () => [...seen];
+    const look = () => {
+      const view = document.querySelector('[data-testid="timeline"]')?.getBoundingClientRect();
+      document
+        .querySelectorAll('[data-testid="timeline"] [data-message-id^="$box-"]')
+        .forEach((row) => {
+          const { top, bottom, height } = row.getBoundingClientRect();
+          if (view && height > 0 && bottom > view.top && top < view.bottom)
+            seen.add(Number(row.getAttribute('data-message-id')?.slice(5)));
+        });
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+const boxesSeen = (view) => view.page.evaluate(() => /** @type {any} */ (window).boxesSeen());
+/** How often a thread was marked as read. */
+const threadReads = async (view) =>
+  (await view.asked('timeline.markRead')).filter(({ focus }) => focus.t === 'thread').length;
+
 /** The first words of the threads listed, from top to bottom. */
 const titles = (view) =>
   view.page.locator('[data-thread-id]').evaluateAll((all) =>
@@ -440,6 +507,133 @@ await mainViewSuite((check) => {
       await eventually(async () => (await titles(view)).length, 60, 'all of them');
       await more.waitFor({ state: 'detached' });
     }
+  );
+
+  [
+    ['', undefined],
+    ...(process.env.MAIN_VIEW_TEST_BROWSER === 'webkit' ? [] : [[', on an iPad', IPAD]]),
+  ].forEach(([on, screen]) => {
+    check(
+      `a thread opened at an old message shows nothing newer on the way, and is not read${on}`,
+      { at, screen, world: longThread() },
+      async (view) => {
+        await view.message(PIER).waitFor();
+        await watchBoxes(view);
+        await goes(view, `/home/${LONG}/$box-301?thread=$box-1`);
+        await view.page.locator('[data-older-placeholders]').waitFor();
+        await view.sees(view.message('Box 301'));
+        await view.page.waitForTimeout(1500);
+        const seen = await boxesSeen(view);
+        assert.ok(Math.max(...seen) < 400, `Box ${Math.max(...seen)} was in sight`);
+        assert.equal(await threadReads(view), 0);
+        await view.sees(view.message('Box 301'), 'it stays');
+        // At its newest message it is read as ever.
+        await view.button('Jump to Latest').click();
+        await view.sees(view.message('Box 1000'));
+        await eventually(() => threadReads(view), 1, 'read');
+      }
+    );
+  });
+
+  check(
+    'a thread that looks for an old message can be shown at its newest instead',
+    { at, world: longThread() },
+    async (view) => {
+      await view.message(PIER).waitFor();
+      await view.world('hold', 'timeline.paginate');
+      await goes(view, `/home/${LONG}/$box-301?thread=$box-1`);
+      await eventually(async () => (await view.asked('timeline.paginate')).length > 0, true);
+      await view.page.waitForTimeout(500);
+      await view.wheel(-300);
+      await view.page.waitForTimeout(300);
+      assert.equal(await threadReads(view), 0);
+      assert.equal(await view.page.locator('[data-message-id^="$box-"]').count(), 0);
+      await view.button('Jump to Latest').click();
+      await view.sees(view.message('Box 1000'));
+      await eventually(() => threadReads(view), 1, 'read');
+      await view.world('release', 'timeline.paginate');
+      await view.page.waitForTimeout(1000);
+      await view.sees(view.message('Box 1000'), 'it stays there');
+    }
+  );
+
+  check(
+    'the up arrow edits nothing while a thread looks for an old message',
+    // On a phone or tablet the message box itself says what it edits.
+    { at, phone: true, world: longThread(150, '@robin:example.org') },
+    async (view) => {
+      const edits = view.page.getByText('Editing Message');
+      await view.message(PIER).waitFor();
+      await view.world('hold', 'timeline.paginate');
+      await goes(view, `/home/${LONG}/$box-301?thread=$box-1`);
+      await eventually(async () => (await view.asked('timeline.paginate')).length > 0, true);
+      await view.composer.click();
+      await view.page.keyboard.press('ArrowUp');
+      await view.page.waitForTimeout(500);
+      assert.equal(await edits.count(), 0);
+      await view.button('Jump to Latest').click();
+      await view.sees(view.message('Box 1000'));
+      await view.page.waitForTimeout(500);
+      assert.equal(await edits.count(), 0, 'nor afterwards by itself');
+      await view.composer.click();
+      await view.page.keyboard.press('ArrowUp');
+      await edits.waitFor();
+      await view.world('release', 'timeline.paginate');
+    }
+  );
+
+  check(
+    'an old message that does not load is asked for again, and shown',
+    { at, world: longThread(0) },
+    async (view) => {
+      await view.message(PIER).waitFor();
+      await view.world('refuse', 'timeline.paginate');
+      await goes(view, `/home/${LONG}/$box-301?thread=$box-1`);
+      const again = view.button('Could not load older messages. Try again');
+      await view.sees(again);
+      assert.equal(await view.page.locator('[data-message-id^="$box-"]').count(), 0);
+      await view.world('allow', 'timeline.paginate');
+      await again.click();
+      await view.sees(view.message('Box 301'));
+      assert.equal(await threadReads(view), 0);
+    }
+  );
+
+  [false, true].forEach((stops) =>
+    check(
+      `what a thread shows stays while an older message is looked for, and ${
+        stops ? 'is read once that ends' : 'what comes is not read'
+      }`,
+      { at, world: longThread() },
+      async (view) => {
+        await view.message(PIER).waitFor();
+        await goes(view, `/home/${LONG}?thread=$box-1`);
+        await view.sees(view.message('Box 1000'));
+        await eventually(() => threadReads(view), 1, 'read');
+        await view.world('hold', 'timeline.paginate');
+        const row = view.page.locator('[data-message-id="$box-999"]');
+        await row.locator('[data-event-id="$box-301"]').first().click();
+        await view.world('push', LONG, {
+          id: '$box-1001',
+          sender: ADA,
+          text: 'Box 1001',
+          threadRoot: '$box-1',
+        });
+        await view.sees(view.message('Box 1001'), 'what comes shows');
+        await view.page.waitForTimeout(1500);
+        assert.equal(await threadReads(view), 1);
+        await view.sees(row, 'it stays');
+        if (stops) await view.wheel(100);
+        await view.world('release', 'timeline.paginate');
+        if (stops) {
+          await eventually(() => threadReads(view), 2, 'read');
+          await view.sees(view.message('Box 1001'), 'it stays there');
+        } else {
+          await view.sees(view.message('Box 301'));
+          assert.equal(await threadReads(view), 1);
+        }
+      }
+    )
   );
 
   check('on a phone a thread is a page of its own', { at, phone: true }, async (view) => {

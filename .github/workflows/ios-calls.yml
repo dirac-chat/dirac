@@ -32,6 +32,37 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
+  web:
+    name: Web client, the other side of the call
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
+        with:
+          # Nothing is saved: builds of master could read it.
+          read-cache-of: staging
+      - name: Build
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: npm run build --prefix web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-calls-web
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   app:
     name: App for the simulator
     runs-on: macos-26
@@ -92,7 +123,7 @@ jobs:
 
   calls:
     name: Calls, ${{ matrix.with }}
-    needs: [app]
+    needs: [web, app]
     runs-on: ${{ matrix.runner || 'macos-26' }}
     timeout-minutes: 130
     strategy:
@@ -103,7 +134,14 @@ jobs:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks, and `pressed`, where the user presses
         # something meanwhile.
-        with: [element]
+        with: [dirac, pressed, torn, element, secret]
+        # How a call recovers cannot be told on a Mac that stands still for seconds, as the regular
+        # ones do under this. Those with Xcode 27 did not, but are few: a job often gets none within
+        # the 15 minutes it may wait.
+        include:
+          - { with: pressed, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: secret, runner: xcode-27, xcode: '27.2', ios: '27.2' }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
@@ -186,7 +224,7 @@ jobs:
               const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
               console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith(process.argv[1])).udid);' "$1"
           }
-          udid="$(simulator 'iPhone')"
+          udid="$(simulator 'iPad Pro 13')"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid"
           xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
           # What drives the simulator, built before the test's clock runs.
@@ -238,8 +276,19 @@ jobs:
             # And when the system is slow to say that it does not take the call.
             calls CASES=late || code=$?
           else
-            settle
-            calls CASES=look DEVICE=phone || code=$?
+            calls || code=$?
+            if [ "$WITH" = element ]; then
+              # The call's screen, here and on an iPhone.
+              calls CASES=look || code=$?
+              calls CASES=above || code=$?
+              xcrun simctl shutdown "$udid"
+              udid="$(simulator 'iPhone')"
+              xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
+              settle
+              xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
+              xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
+              calls CASES=look DEVICE=phone || code=$?
+            fi
           fi
           tail -5 "$shots/appium.log" | cut -c1-300
           exit "${code:-0}"

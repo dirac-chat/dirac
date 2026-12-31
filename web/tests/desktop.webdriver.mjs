@@ -43,6 +43,7 @@ import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { startNotificationServer } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
+import { checkPastes, xKeys } from './support/desktopPaste.mjs';
 import { checkStarts } from './support/desktopStart.mjs';
 import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
 import { installRawLink } from './support/rawLink.mjs';
@@ -1301,6 +1302,9 @@ const run = async () => {
   );
   const [, blankServer, blankId] = sentBlank.content.url.match(/^mxc:\/\/([^/]+)\/(.+)$/);
   assert.equal((await friend.download(blankServer, blankId)).length, 0);
+
+  // Pictures and files copied in other programs are pasted.
+  await checkPastes({ js, click, typeInto, press: xKeys(xdotool), friend, roomId: talk });
 
   // In an encrypted room the picture is encrypted before it leaves the
   // page; it shows decrypted all the same.

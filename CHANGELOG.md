@@ -4,6 +4,54 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.41] - 2026-12-31
+
+### Calls
+
+- In medium-sized windows, such as on a tablet held upright, the call and its controls now stay visible above the chat.
+- In small windows, the call controls now appear at the bottom when pinned messages, Recent Mentions, or the room list cover the call.
+
+### Fixes
+
+- You no longer lose your place if the layout changes just as Dirac scrolls to an older message, or if the window resizes just as scrolling stops.
+- In Safari and the Mac app, new messages now stay in view even when several arrive just as you scroll to the bottom of a room.
+- On Android 13 and later, Dirac’s window no longer slides off the screen when the app restarts. On Android 13, you may still briefly see your wallpaper.
+
+## [v2.0.0-alpha.40] - 2026-12-30
+
+### Fixes
+
+- Dirac no longer jumps back to the latest messages if you scroll up just after opening a room or press Escape as soon as you start editing an older message.
+- In encrypted rooms, replies, the thread list, pinned messages, Recent Mentions, search results, unread counts, and notifications now reflect edits just as the conversation does. After you run alpha.40, older versions can’t read the data Dirac keeps for message searches.
+- In the Linux app, you can now paste screenshots, pictures, and files copied from other apps into a room or thread. Use Ctrl+V, Shift+Insert, or Paste from the menu.
+- On Linux, you can paste up to 512 MB of files at once. Dirac lists the files and folders it skips. For larger files, use Attach or drag them into the chat.
+- On Android, if you tap a notification or share something with Dirac while it’s restarting, the app now opens the message or lets you send what you shared. It can still miss a tap or share just as the old window closes.
+- If a call or system prompt interrupts a restart on Android, Dirac now comes back when you’re done. If you went to the Home screen, you stay there.
+- In Safari and the Mac app, Dirac now usually keeps new messages in view when several arrive just as you scroll to the bottom of a room.
+- In narrow desktop windows, leaving a room with the keyboard now moves focus to the next room in the list. If you leave the last room, focus moves up one row.
+
+## [v2.0.0-alpha.39] - 2026-12-30
+
+### Fixes
+
+- Messages with unusual content now display correctly, even when you open a room at an older message.
+- In a browser, you no longer have to retry a message sent in one Dirac tab just as you close or reload another.
+- Polls now display correctly in the thread list, regardless of which app created them.
+- If two people or devices using Dirac ask to verify each other at the same time, one request now stays open for the recipient to accept or decline.
+- If your server refuses to unpin a message, the message now reappears in the list with the reason and a Retry button.
+- Just after an encrypted message arrives, clearing the cache is now less likely to fail because your account is busy.
+- When you use the keyboard to leave a room, focus now moves to the next room in the list or, at the end of the list, the previous one. In narrow windows, it can still jump elsewhere.
+
+## [v2.0.0-alpha.38] - 2026-12-30
+
+### Fixes
+
+- When you quit the desktop app, the window now closes right away, even if Dirac is still waiting for your server. On a Mac in full screen, the window stays open until Dirac finishes quitting.
+- When you follow a link to an older message in a thread, Dirac no longer shows the newest replies first or marks them as read. You can choose Jump to Latest while the message loads.
+- If you select a quoted message in an open thread, the replies you’re reading stay in view while the original loads. New replies that arrive in the meantime stay unread.
+- During a call, pinned messages and mentions no longer hide the chat when you open a thread or follow a message link in the same room.
+- Dirac no longer signs you out when it runs in the background on Android or when you quit just before an update on Windows. This was rare and mostly affected older sign-ins.
+
 ## [v2.0.0-alpha.37] - 2026-12-29
 
 ### Fixes

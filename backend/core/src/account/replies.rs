@@ -1057,9 +1057,12 @@ async fn resolve(
                 Some((sealed, settled)) => (sealed.event, sealed.edits, true, settled),
                 None => match load_from(room, event_id, fresh, Some(single_attempt())).await {
                     Ok((event, edits, cached)) => {
-                        let mut copies: Vec<Value> =
-                            edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-                        copies.extend(raw_value(event.raw()).and_then(|raw| {
+                        let encrypted = super::mentions::came_encrypted(&event);
+                        let mut copies: Vec<Value> = edits
+                            .iter()
+                            .filter_map(|edit| super::mentions::edit_copy(encrypted, edit))
+                            .collect();
+                        copies.extend(super::mentions::event_copy(&event).and_then(|raw| {
                             raw.pointer("/unsigned/m.relations/m.replace").cloned()
                         }));
                         (event, copies, cached, (!cached).then_some(gap))
@@ -1093,12 +1096,15 @@ async fn resolve(
             sessions = decrypt_edits(room, &mut copies).await;
             // A homeserver that bundles no edit with the event (Tuwunel) is
             // asked for its newest edits, as any is when the one it bundled
-            // cannot be read.
+            // cannot be read or is none.
             if !cached
-                && copies.iter().all(|edit| edit["type"] == ENCRYPTED)
+                && copies
+                    .iter()
+                    .all(|edit| super::mentions::replacement_of(edit).is_none())
                 && (!copies.is_empty() || !bundles_edits(room).await)
             {
-                let edits = newest_edits(room, event_id).await;
+                let edits =
+                    newest_edits(room, event_id, super::mentions::came_encrypted(&event)).await;
                 settled = settled.filter(|_| edits.is_some());
                 copies.extend(edits.unwrap_or_default());
                 sessions = decrypt_edits(room, &mut copies).await;
@@ -1209,8 +1215,12 @@ pub(super) async fn bundles_edits(room: &Room) -> bool {
 }
 
 /// The newest edits the homeserver has of `event_id`, as raw events; `None`
-/// when it cannot say now.
-pub(super) async fn newest_edits(room: &Room, event_id: &EventId) -> Option<Vec<Value>> {
+/// when it cannot say now. `encrypted`: whether the event came encrypted.
+pub(super) async fn newest_edits(
+    room: &Room,
+    event_id: &EventId,
+    encrypted: bool,
+) -> Option<Vec<Value>> {
     let options = matrix_sdk::room::RelationsOptions {
         dir: matrix_sdk::ruma::api::Direction::Backward,
         limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
@@ -1223,7 +1233,7 @@ pub(super) async fn newest_edits(room: &Room, event_id: &EventId) -> Option<Vec<
     Some(
         page.chunk
             .iter()
-            .filter_map(|edit| raw_value(edit.raw()))
+            .filter_map(|edit| super::mentions::edit_copy(encrypted, edit))
             .collect(),
     )
 }

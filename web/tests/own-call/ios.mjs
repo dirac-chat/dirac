@@ -344,6 +344,19 @@ const appLog = () => {
   if (!existsSync(logFile)) logFile = logIn(execFileSync('xcrun', FOLDER, { encoding: 'utf8' }));
   return readFileSync(logFile, 'utf8');
 };
+/**
+ * What the app did off the screen where a call ended there: it says that the call goes on, and after
+ * its end that it can be suspended, with all the time it needed.
+ */
+const suspendedInOrder = (log) => {
+  const goesOn = log.indexOf('a call goes on off the screen');
+  const ready = log.lastIndexOf('the app is ready to be suspended');
+  const tooSoon = [
+    'iOS gives the app no more time',
+    'a session renewal was still under way',
+  ].filter((one) => log.includes(one));
+  return { goesOn, ready, tooSoon, right: goesOn >= 0 && ready > goesOn && tooSoon.length === 0 };
+};
 /** When the last sound of the microphone went on for each time it was turned off. */
 const lastSounds = () =>
   offsIn(appLog())
@@ -1146,6 +1159,8 @@ try {
     seen.button = await firstAfter(first, app, button);
     // Its end, which the others and the media server hear of while the page stands still.
     let there;
+    const words = `Written meanwhile ${Date.now()}`;
+    const logBefore = appLog().length;
     await it.leaveFor(async () => {
       await pause(20_000);
       outside('end');
@@ -1156,11 +1171,24 @@ try {
         },
         { timeout: 20_000 * SLOW, interval: 500 }
       ).catch(() => false);
+      // Until the app has nothing more to do off the screen.
+      await pause(30_000);
+      seen.offScreen = suspendedInOrder(appLog().slice(logBefore));
+      await users[1].send(room, words);
     });
     const closed = await eventually(
       () => it.js(`return !document.querySelector('[data-testid="call-stage"]')`),
       PATIENCE
     ).catch(() => false);
+    // The syncs run again, and so does a call.
+    seen.shown = await eventually(
+      () => it.js('return document.body.innerText.includes(arguments[0]);', words),
+      PATIENCE
+    ).catch(() => false);
+    if (!(await first.gaveUp())) await first.leave();
+    if (!closed) await leave();
+    await pause(2_000);
+    seen.again = (await inTwo()).worst;
     await note(
       'outside',
       seen.before.sound &&
@@ -1184,12 +1212,13 @@ try {
           .every((one) => !one.void && Object.values(one.arrived).every((ms) => ms < 2_800)) &&
         back.worst < LIMIT &&
         !!there &&
-        !!closed,
+        !!closed &&
+        seen.offScreen.right &&
+        !!seen.shown &&
+        seen.again < LIMIT,
       { ...seen, back: back.times, left: !!there, closed: !!closed }
     );
-    if (!(await first.gaveUp())) await first.leave();
-    if (!closed) await leave();
-    await pause(2_000);
+    await out();
   }
   for (const name of ['freeze', 'restart'].filter((one) => cases.includes(one))) {
     const { FREEZE_FILE: file, FREEZE_SECONDS: seconds = '40' } = process.env;

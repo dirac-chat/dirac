@@ -384,6 +384,9 @@ export class World {
 
   private readonly pauses = new Map<CommandName, number>();
 
+  /** More of what the homeserver sent, by event (`setRaw`). */
+  private readonly rawFields = new Map<string, Record<string, JsonValue>>();
+
   /** Commands refused until the suite says otherwise, with the error. */
   private readonly refused = new Map<string, Refusal>();
 
@@ -1034,6 +1037,7 @@ export class World {
   private raw(roomId: string, eventId: string): JsonValue {
     const event = this.find(roomId, eventId);
     return {
+      ...this.rawFields.get(eventId),
       event_id: eventId,
       room_id: roomId,
       sender: event.sender,
@@ -1041,6 +1045,11 @@ export class World {
       type: 'm.room.message',
       content: event.body.t === 'message' ? event.body.content : {},
     };
+  }
+
+  /** What the homeserver sent of an event beside that. */
+  setRaw(eventId: string, fields: Record<string, JsonValue>) {
+    this.rawFields.set(eventId, fields);
   }
 
   /** A space and the rooms in it, as the homeserver tells of them. */
@@ -2703,6 +2712,7 @@ export type WorldControl = Pick<
   | 'release'
   | 'delayRows'
   | 'answerAfter'
+  | 'setRaw'
   | 'loadThreadsBy'
   | 'holdRoom'
   | 'holdTimelines'
@@ -2805,6 +2815,7 @@ export const controlOf = (world: World): WorldControl => ({
   release: world.release.bind(world),
   delayRows: world.delayRows.bind(world),
   answerAfter: world.answerAfter.bind(world),
+  setRaw: world.setRaw.bind(world),
   loadThreadsBy: world.loadThreadsBy.bind(world),
   holdRoom: world.holdRoom.bind(world),
   holdTimelines: world.holdTimelines.bind(world),

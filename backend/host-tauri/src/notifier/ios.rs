@@ -681,6 +681,10 @@ fn hear_pushes() {
     ) {
         let carried = carried(info);
         let answer = Answer(answer.copy());
+        // A push can be what has the session renewed, as its token ran out
+        // while the app was suspended. The renewal goes on past the push's
+        // own time, and iOS may suspend the app once it has its answer.
+        let time = crate::ios::Time::ask("push");
         tauri::async_runtime::spawn(async move {
             let answer = answer;
             let new = tokio::time::timeout(ANSWERED_WITHIN, woken(carried)).await;
@@ -693,6 +697,10 @@ fn hear_pushes() {
                 let answer = answer;
                 answer.0.call((result,));
             });
+            if let Some(process) = process::current() {
+                crate::ios::renewals_ended(&process).await;
+            }
+            drop(time);
         });
     }
 

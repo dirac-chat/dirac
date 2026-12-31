@@ -316,6 +316,15 @@ impl FlowIds {
     }
 }
 
+/// Whether a request of this device ended as it was made, because the other
+/// side's in place, which crossed it, is the one that goes on.
+fn overtaken(request: &VerificationRequest, in_place: Option<&Flow>) -> bool {
+    request.is_cancelled()
+        && in_place.is_some_and(|flow| {
+            !flow.over() && flow.request.other_user_id() == request.other_user_id()
+        })
+}
+
 /// When a request was sent, in milliseconds since the epoch, if its event
 /// says.
 fn sent_at(request: &VerificationRequest) -> Option<u64> {
@@ -1284,7 +1293,8 @@ impl Verifications {
     /// place of the flow `give_up_for` found, `reserved`. Fails `not_found`
     /// if another flow came in place meanwhile, such as a request from
     /// another device: the request just sent is canceled then, and the flow
-    /// in place stays.
+    /// in place stays. One that ended as it was made, because the other side
+    /// asked at the same moment, is no failure: the user is asked instead.
     fn follow_asked(
         self: &Arc<Self>,
         request: VerificationRequest,
@@ -1299,7 +1309,8 @@ impl Verifications {
             false,
             asked,
             Some(reserved),
-        ) {
+        ) || overtaken(&request, self.flow.lock().unwrap().as_ref())
+        {
             return Ok(());
         }
         self.keep(spawn(async move {
@@ -1348,10 +1359,18 @@ impl Verifications {
                 return false;
             }
             // A request this device sent takes the place of the flow it was
-            // sent for, and of no other that came meanwhile.
+            // sent for, and of no other that came meanwhile, unless that one
+            // is over: of two requests that cross, the SDK ends the one that
+            // does not count (see its `verification::requests`).
             if let Some(reserved) = reserved
                 && flow.as_ref().map_or(0, |flow| flow.installed) != reserved
+                && (request.is_cancelled() || !flow.as_ref().is_some_and(Flow::over))
             {
+                return false;
+            }
+            // This one is that request, ended as it was made: the other
+            // side's stays shown.
+            if !incoming && overtaken(&request, flow.as_ref()) {
                 return false;
             }
             // A flow ID another verification has is not taken for this one.
@@ -1382,7 +1401,12 @@ impl Verifications {
                     request.other_user_id().to_owned(),
                     request.flow_id().to_owned(),
                 );
-                let displayed = flow.as_ref().and_then(|flow| sent_at(&flow.request));
+                // Not one of ours that is over: the request that crossed it
+                // may be the older one, and is asked instead of it.
+                let displayed = flow
+                    .as_ref()
+                    .filter(|flow| !(flow.over() && flow.request.we_started()))
+                    .and_then(|flow| sent_at(&flow.request));
                 let admitted =
                     self.shown
                         .lock()
@@ -2430,6 +2454,10 @@ impl Active {
 
     /// Wakes the account's phones for the request just sent, see `wake`.
     fn wake_phones(&self, request: VerificationRequest, asked: Option<OwnedDeviceId>) {
+        // Over already, see `follow_asked`.
+        if request.is_cancelled() {
+            return;
+        }
         let client = self.client.clone();
         self.keep(spawn(async move {
             wake::wake_for(&client, request, asked.as_deref()).await
@@ -3534,6 +3562,25 @@ mod tests {
             self.verifications.request(flow_id).unwrap().sas.unwrap()
         }
 
+        /// Asks the other side, as the app does for one device, where the
+        /// flow `reserved` was in place when the user pressed.
+        async fn ask(&self, other: &Side, reserved: u64) -> Result<VerificationRequest> {
+            let (user_id, device_id) = (other.client.user_id(), other.client.device_id());
+            let request = self
+                .client
+                .encryption()
+                .get_device(user_id.unwrap(), device_id.unwrap())
+                .await
+                .unwrap()
+                .expect("the sides know each other")
+                .request_verification_with_methods(methods(true))
+                .await
+                .unwrap();
+            self.verifications
+                .follow_asked(request.clone(), true, None, reserved)?;
+            Ok(request)
+        }
+
         /// What the app does by itself after a message failed.
         async fn resend(&self, flow_id: &str) -> matrix_sdk::Result<bool> {
             let handles = self.verifications.request(flow_id).unwrap();
@@ -3679,6 +3726,189 @@ mod tests {
     /// and whether the start of that side is the first to arrive.
     fn crossings() -> impl Iterator<Item = (bool, bool, bool)> {
         (0..8).map(|n| (n & 1 == 0, n & 2 == 0, n & 4 == 0))
+    }
+
+    /// Two devices of one account ask each other before either heard of the
+    /// other's request. One request goes on, the other is given up: one
+    /// device waits and the other is asked, whichever sent or heard first,
+    /// and nothing is accepted before the user accepts it there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_requests_at_the_same_moment_leave_one() {
+        for crossing @ (smaller_sends_first, smaller_hears_first) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let (between, smaller, larger) = Between::new(true).await;
+            let sides = [&smaller, &larger];
+            for side in sides {
+                side.verifications.listen(&side.client);
+            }
+            let asking = if smaller_sends_first {
+                [(&smaller, &larger), (&larger, &smaller)]
+            } else {
+                [(&larger, &smaller), (&smaller, &larger)]
+            };
+            for (asks, asked) in asking {
+                asks.ask(asked, 0).await.unwrap();
+            }
+            let hearing = if smaller_hears_first {
+                [&smaller, &larger]
+            } else {
+                [&larger, &smaller]
+            };
+            for side in hearing {
+                between.bring(side).await;
+            }
+            between
+                .until(&format!("one request, {crossing:?}"), sides, || {
+                    let (waits, asked) = (smaller.shown(), larger.shown());
+                    waits.flow_id == asked.flow_id && !waits.incoming && asked.incoming
+                })
+                .await;
+            let flow_id = smaller.shown().flow_id;
+            // What the other request still brings changes nothing.
+            for side in sides {
+                between.bring(side).await;
+                assert_eq!(side.shown().flow_id, flow_id, "{crossing:?}");
+                assert_eq!(side.shown().phase, VerificationPhase::Requested);
+            }
+
+            larger.verifications.accept(&flow_id, true).await.unwrap();
+            between
+                .until(&format!("ready, {crossing:?}"), sides, || {
+                    sides.iter().all(|side| side.shown().can_scan)
+                })
+                .await;
+            smaller.verifications.start_sas(&flow_id).await.unwrap();
+            between
+                .until(&format!("comparing, {crossing:?}"), sides, || {
+                    sides
+                        .iter()
+                        .all(|side| side.shown().phase == VerificationPhase::Compare)
+                })
+                .await;
+            assert_eq!(smaller.shown().emojis, larger.shown().emojis);
+            for side in sides {
+                assert!(!side.sas(&flow_id).is_done(), "nobody confirmed yet");
+                side.sas(&flow_id).confirm().await.unwrap();
+            }
+            between
+                .until(&format!("done, {crossing:?}"), sides, || {
+                    sides.iter().all(|side| side.sas(&flow_id).is_done())
+                })
+                .await;
+        }
+    }
+
+    /// The other side asked first, and its request can be read only once this
+    /// device asked too, as when its room key comes late: it is the older one
+    /// then, and is shown all the same in the place of this device's, which it
+    /// ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_crossed_is_asked_though_it_comes_late() {
+        let (between, smaller, larger) = Between::new(true).await;
+        let theirs = smaller.ask(&larger, 0).await.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let ours = larger.ask(&smaller, 0).await.unwrap();
+        assert!(sent_at(&theirs) < sent_at(&ours));
+        between.bring(&larger).await;
+        assert!(ours.is_cancelled());
+        let theirs = larger
+            .client
+            .encryption()
+            .get_verification_request(smaller.client.user_id().unwrap(), theirs.flow_id())
+            .await
+            .expect("the request came");
+        larger
+            .verifications
+            .follow_announced_request(theirs.clone());
+        let shown = larger.shown();
+        assert_eq!(shown.flow_id, theirs.flow_id());
+        assert!(shown.incoming);
+        assert_eq!(shown.phase, VerificationPhase::Requested);
+    }
+
+    /// A request that the homeserver did not take is over: the other side
+    /// knows nothing of it, and its own request is asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_that_was_not_sent_stands_in_no_way() {
+        let (between, smaller, larger) = Between::new(true).await;
+        for side in [&smaller, &larger] {
+            side.verifications.listen(&side.client);
+        }
+        between.lose(Losing {
+            kind: "request",
+            nth: 1,
+            what: Lost::Message,
+        });
+        let device = smaller
+            .client
+            .encryption()
+            .get_device(
+                larger.client.user_id().unwrap(),
+                larger.client.device_id().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let refused = device
+            .request_verification_with_methods(methods(true))
+            .await;
+        assert!(refused.is_err());
+
+        let theirs = larger.ask(&smaller, 0).await.unwrap();
+        between
+            .until("the other's request", [&smaller, &larger], || {
+                let shown = smaller.verifications.state.borrow().clone();
+                shown.is_some_and(|shown| shown.flow_id == theirs.flow_id() && shown.incoming)
+            })
+            .await;
+        assert_eq!(smaller.shown().phase, VerificationPhase::Requested);
+        assert!(!theirs.is_cancelled());
+    }
+
+    /// The other side's request came just before this device's own is made,
+    /// shown already or while the user's press was carried out. One of the
+    /// two stays shown, the one that goes on, and pressing is no failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_made_as_another_comes_leaves_one() {
+        for (smaller_presses, shown_when_pressed) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let case = format!("{smaller_presses}, {shown_when_pressed}");
+            let (between, smaller, larger) = Between::new(true).await;
+            let sides = [&smaller, &larger];
+            for side in sides {
+                side.verifications.listen(&side.client);
+            }
+            let (presses, other) = if smaller_presses {
+                (&smaller, &larger)
+            } else {
+                (&larger, &smaller)
+            };
+            let theirs = other.ask(presses, 0).await.unwrap();
+            between.bring(presses).await;
+            assert_eq!(presses.shown().flow_id, theirs.flow_id(), "{case}");
+            assert!(presses.shown().incoming);
+
+            let reserved = if shown_when_pressed {
+                presses.verifications.give_up_for(None).await.unwrap()
+            } else {
+                0
+            };
+            let ours = presses.ask(other, reserved).await.unwrap();
+            let goes_on = if smaller_presses { &ours } else { &theirs };
+            assert_eq!(presses.shown().flow_id, goes_on.flow_id(), "{case}");
+            between
+                .until(&format!("one request, {case}"), sides, || {
+                    let (waits, asked) = (smaller.shown(), larger.shown());
+                    waits.flow_id == asked.flow_id && !waits.incoming && asked.incoming
+                })
+                .await;
+            assert_eq!(smaller.shown().flow_id, goes_on.flow_id(), "{case}");
+            for side in sides {
+                assert_eq!(side.shown().phase, VerificationPhase::Requested, "{case}");
+            }
+        }
     }
 
     /// Both sides start comparing emoji before either heard of the other's

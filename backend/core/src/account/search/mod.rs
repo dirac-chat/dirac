@@ -2049,10 +2049,12 @@ impl Active {
     ) {
         let changes: Vec<Change> = events
             .into_iter()
-            .filter_map(|event| match read_event(room_id, event, &self.user_id) {
-                Some(change @ Change::Redaction { .. }) => Some(change),
-                _ => None,
-            })
+            .filter_map(
+                |event| match read_event(room_id, event, None, &self.user_id) {
+                    Some(change @ Change::Redaction { .. }) => Some(change),
+                    _ => None,
+                },
+            )
             .collect();
         if !changes.is_empty() {
             self.search.record_targets(&changes).await;
@@ -2503,14 +2505,19 @@ fn is_sealed(event: &Value) -> bool {
 }
 
 /// What one event changes in the index, as given; `None` for one it does
-/// not take.
-fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> {
+/// not take. `came_encrypted`: see `change_of`.
+fn read_event(
+    room_id: &str,
+    event: &Value,
+    came_encrypted: Option<bool>,
+    me: &OwnedUserId,
+) -> Option<Change> {
     if is_sealed(event) {
         sealed_of(room_id, event)
             .map(Change::Sealed)
             .or_else(|| extract::redacted_copy(room_id, event))
     } else {
-        change_of(room_id, event, me)
+        change_of(room_id, event, came_encrypted, me)
     }
 }
 
@@ -3523,7 +3530,7 @@ fn redactions_of(updates: &RoomUpdates, me: &OwnedUserId) -> Vec<Change> {
         |room_id: &str, events: &[matrix_sdk::deserialized_responses::TimelineEvent]| {
             events
                 .iter()
-                .filter_map(|event| read_event(room_id, &raw_value(event.raw())?, me))
+                .filter_map(|event| read_event(room_id, &raw_value(event.raw())?, None, me))
                 .filter(|change| matches!(change, Change::Redaction { .. }))
                 .collect::<Vec<_>>()
         };
@@ -3715,13 +3722,15 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                     gaps = true;
                 }
                 for event in &update.timeline.events {
+                    let encrypted = Some(super::mentions::came_encrypted(event));
                     let Some(event) = raw_value(event.raw()) else {
                         continue;
                     };
                     if moves_head && let Some(head) = head_of(room_id, &event) {
                         heads.push(head);
                     }
-                    let Some(change) = read_event(room_id, &event, &active.user_id) else {
+                    let Some(change) = read_event(room_id, &event, encrypted, &active.user_id)
+                    else {
                         continue;
                     };
                     // Recorded as a target when it came (`drain`).
@@ -3766,6 +3775,7 @@ async fn read_page(
         .iter()
         .filter_map(|raw| Some((raw_value(raw)?, raw)))
         .collect();
+    let encrypted: Vec<bool> = events.iter().map(|(event, _)| is_sealed(event)).collect();
     let decrypt = async |events: &mut Vec<(Value, &Raw<AnyTimelineEvent>)>| {
         for (event, source) in events.iter_mut() {
             if !is_sealed(event) {
@@ -3790,8 +3800,9 @@ async fn read_page(
     }
     events
         .into_iter()
-        .map(|(event, _)| {
-            let change = read_event(room_id, &event, &active.user_id);
+        .zip(encrypted)
+        .map(|((event, _), encrypted)| {
+            let change = read_event(room_id, &event, Some(encrypted), &active.user_id);
             (event, change)
         })
         .collect()
@@ -4595,7 +4606,7 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: u64) {
             Err(_) => None,
         };
         match read {
-            Some(read) => match change_of(&event.room_id, &read, &active.user_id) {
+            Some(read) => match change_of(&event.room_id, &read, Some(true), &active.user_id) {
                 Some(change) => changes.push(change),
                 None => changes.push(Change::Unsealed {
                     room_id: event.room_id,
@@ -4806,7 +4817,7 @@ mod tests {
     fn the_history_of_a_room_not_picked_stays_out_whatever_it_is() {
         use serde_json::json;
         let me = OwnedUserId::try_from("@me:x").unwrap();
-        let read = |event: Value| change_of("!r:x", &event, &me).expect("a change");
+        let read = |event: Value| change_of("!r:x", &event, None, &me).expect("a change");
         let message = read(json!({
             "type": "m.room.message", "event_id": "$m", "sender": "@a:x",
             "origin_server_ts": 500, "content": { "msgtype": "m.text", "body": "old" }
@@ -5268,6 +5279,7 @@ mod tests {
             let mut index = open_owned(&path, &owner).unwrap();
             index.handle(Op::SetEnabled(true)).unwrap();
             let message = Message {
+                came_encrypted: None,
                 event_id: "$old".to_owned(),
                 room_id: room.to_owned(),
                 sender: "@other:example.org".to_owned(),
@@ -5334,6 +5346,7 @@ mod tests {
     fn said(id: &str, room: &str, text: &str) -> Change {
         use dirac_index::model::{Body, Message, MessageKind};
         Change::Message(Message {
+            came_encrypted: None,
             event_id: id.to_owned(),
             room_id: room.to_owned(),
             sender: "@other:example.org".to_owned(),
@@ -5691,6 +5704,7 @@ mod tests {
             .await
             .unwrap();
         let message = Message {
+            came_encrypted: None,
             event_id: "$said".to_owned(),
             room_id: HALL.to_owned(),
             sender: "@me:example.org".to_owned(),
@@ -5837,6 +5851,7 @@ mod tests {
             .await
             .unwrap();
         let message = Message {
+            came_encrypted: None,
             event_id: "$secret".to_owned(),
             room_id: HALL.to_owned(),
             sender: "@other:example.org".to_owned(),
@@ -6267,6 +6282,7 @@ mod tests {
             if i % 3 == 0 {
                 let text = format!("common word{} edited {i}", i % 50);
                 batch.push(Change::Edit(Edit {
+                    came_encrypted: None,
                     event_id: format!("$e{i}"),
                     room_id: HALL.to_owned(),
                     target: id.clone(),
@@ -8300,6 +8316,7 @@ mod tests {
             .await
             .unwrap();
         let message = |id: &str| Message {
+            came_encrypted: None,
             event_id: id.to_owned(),
             room_id: HALL.to_owned(),
             sender: "@other:example.org".to_owned(),
@@ -8431,6 +8448,7 @@ mod tests {
             .unwrap();
         let text = "zqxbusy as edited".to_owned();
         let edit = Change::Edit(Edit {
+            came_encrypted: None,
             event_id: "$edit".to_owned(),
             room_id: HALL.to_owned(),
             target: "$said".to_owned(),

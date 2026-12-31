@@ -23,6 +23,8 @@ mod media_permission;
 mod menu;
 #[cfg(desktop)]
 mod message_box;
+#[cfg(target_os = "linux")]
+mod pasted_files;
 #[cfg(desktop)]
 mod question_window;
 #[cfg(desktop)]
@@ -166,6 +168,10 @@ fn main() {
             media_permission::capture_loaded,
             media_permission::capture_end,
             desktop::capture_answer,
+            #[cfg(target_os = "linux")]
+            pasted_files::pasted_files,
+            #[cfg(target_os = "linux")]
+            pasted_files::pasted_part,
             #[cfg(all(feature = "capture-probe", target_os = "macos"))]
             capture_probe::probe_note,
             #[cfg(all(feature = "capture-probe", target_os = "macos"))]
@@ -293,12 +299,17 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             api.prevent_exit();
         } else {
             desktop::mark_ending(app);
+            desktop::leave_the_screen(app);
         }
         return;
     }
     #[cfg(desktop)]
-    if let tauri::RunEvent::ExitRequested { .. } = &event {
+    if let tauri::RunEvent::ExitRequested { code, .. } = &event {
         desktop::mark_ending(app);
+        // A restart keeps its window until the app ends: it comes back.
+        if *code != Some(tauri::RESTART_EXIT_CODE) {
+            desktop::leave_the_screen(app);
+        }
     }
     // The plugins, and the backend with them, have heard of the end before.
     #[cfg(target_os = "macos")]

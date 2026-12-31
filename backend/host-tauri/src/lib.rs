@@ -29,6 +29,8 @@
 //! page reserved with `reserve_file`, which `save` then writes: the page
 //! never holds it.
 
+#![recursion_limit = "256"]
+
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(desktop)]
@@ -1497,12 +1499,16 @@ fn ends_within(
 /// Ends the backend as the app ends: what the page wrote is kept, a session
 /// renewal under way is let finish and be stored, and the syncs end their
 /// requests. Once only; after it the app must end. For the app's exit, and
-/// before anything else ends the process (an installer taking over).
+/// before anything else ends the process (an installer taking over). Asked
+/// again meanwhile (the app is quit while an update waits here), it returns
+/// once that is done: the process ends after it.
 pub fn end<R: Runtime>(app: &AppHandle<R>) {
-    static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if ENDED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
+    static ENDED: std::sync::Once = std::sync::Once::new();
+    // Also after a panic in it, which must not keep the app from ending.
+    ENDED.call_once_force(|_| end_backend(app));
+}
+
+fn end_backend<R: Runtime>(app: &AppHandle<R>) {
     // What the page wrote just before its window closed is kept.
     if !webview_storage::PAGE_WRITES.wait(std::time::Duration::from_secs(3)) {
         tracing::warn!("a write of the page's storage was still under way as the app ended");

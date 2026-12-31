@@ -619,6 +619,10 @@ pub(crate) struct Background {
     generation: u64,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     timer: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// Holds the process while a session renewal is under way
+    /// (`Process::hold_for_renewals`).
+    #[cfg(target_os = "android")]
+    renewals: Option<tauri::async_runtime::JoinHandle<()>>,
     pub(crate) paused: bool,
 }
 
@@ -659,6 +663,7 @@ impl Process {
     #[cfg(target_os = "android")]
     pub(crate) fn went_away(self: &Arc<Self>) {
         let mut background = self.background.lock().unwrap();
+        self.hold_for_renewals(&mut background);
         if background.timer.is_some() || background.paused {
             return;
         }
@@ -678,12 +683,51 @@ impl Process {
         }));
     }
 
+    /// For as long as the app is off the screen, Android is asked to leave
+    /// the process be whenever a session renewal is under way. It freezes a
+    /// process that shows nothing after some ten seconds and may end it at
+    /// any time: a renewal the homeserver carried out whose answer was never
+    /// stored would leave the session with tokens the homeserver no longer
+    /// takes.
+    #[cfg(target_os = "android")]
+    fn hold_for_renewals(self: &Arc<Self>, background: &mut Background) {
+        if background.renewals.is_some() {
+            return;
+        }
+        let process = self.clone();
+        background.renewals = Some(tauri::async_runtime::spawn(async move {
+            let Ok(backend) = process.backend().await else {
+                return;
+            };
+            loop {
+                backend.renewal_began().await;
+                if let Err(error) = crate::notifier::android::hold_for_renewal().await {
+                    tracing::warn!(%error, "Android was not asked for time to renew a session");
+                }
+                backend.renewals_ended().await;
+            }
+        }));
+    }
+
+    /// The process was started without a window: as after leaving the screen.
+    #[cfg(target_os = "android")]
+    pub(crate) fn started_unseen(self: &Arc<Self>) {
+        let mut background = self.background.lock().unwrap();
+        if !on_screen() {
+            self.hold_for_renewals(&mut background);
+        }
+    }
+
     /// The activity is on screen: cancel the grace period and sync now.
     pub(crate) fn came_back(&self) {
         let mut background = self.background.lock().unwrap();
         background.generation += 1;
         if let Some(timer) = background.timer.take() {
             timer.abort();
+        }
+        #[cfg(target_os = "android")]
+        if let Some(renewals) = background.renewals.take() {
+            renewals.abort();
         }
         if std::mem::take(&mut background.paused)
             && let Some(backend) = self.backend.get()

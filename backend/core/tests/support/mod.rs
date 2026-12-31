@@ -13,8 +13,8 @@ use dirac_core::{
     Backend, Connection,
     host::{Host, MediaSession, native::DirHost},
     protocol::{
-        AskKind, BackendError, Capability, Command, Down, HostKind, KeyedOp, ListOp, Shape,
-        StreamDef, Up,
+        AskKind, BackendError, Capability, Command, Down, ErrorCode, HostKind, KeyedOp, ListOp,
+        RoomCreate, Shape, StreamDef, Up,
     },
 };
 use serde::Deserialize;
@@ -394,6 +394,8 @@ pub struct Ui {
     asks: Vec<(u32, u32, AskKind, Value)>,
     /// Questions the backend withdrew.
     pub unasked: Vec<u32>,
+    /// The rooms accounts made here: (account, room ID, when).
+    made: Vec<(String, String, tokio::time::Instant)>,
 }
 
 impl Ui {
@@ -412,6 +414,7 @@ impl Ui {
             events: Vec::new(),
             asks: Vec::new(),
             unasked: Vec::new(),
+            made: Vec::new(),
         }
     }
 
@@ -654,6 +657,16 @@ impl Ui {
         &mut self,
         account: Option<&str>,
         params: C::Params,
+        answer: impl FnMut(AskKind, &Value) -> Value,
+    ) -> Result<C::Result, BackendError> {
+        let params = serde_json::to_value(params).unwrap();
+        self.try_value::<C>(account, params, answer).await
+    }
+
+    async fn try_value<C: Command>(
+        &mut self,
+        account: Option<&str>,
+        params: Value,
         mut answer: impl FnMut(AskKind, &Value) -> Value,
     ) -> Result<C::Result, BackendError> {
         enum Next {
@@ -668,7 +681,7 @@ impl Ui {
                 account: account.map(str::to_owned),
                 sign_in: None,
                 method: C::NAME.to_owned(),
-                params: serde_json::to_value(params).unwrap(),
+                params,
             },
         );
         loop {
@@ -684,6 +697,14 @@ impl Ui {
                 .await;
             match next {
                 Next::Done(result) => {
+                    if C::NAME == RoomCreate::NAME
+                        && let Ok(value) = &result
+                        && let (Some(account), Some(room_id)) = (account, value["roomId"].as_str())
+                    {
+                        let now = tokio::time::Instant::now();
+                        self.made
+                            .push((account.to_owned(), room_id.to_owned(), now));
+                    }
                     return result.map(|value| {
                         serde_json::from_value(value).expect("the result has the declared type")
                     });
@@ -697,15 +718,40 @@ impl Ui {
         }
     }
 
+    /// [`Ui::try_request`], which must succeed. In a room the account has just
+    /// made it is asked again until the account's sync has brought the room
+    /// ([`Ui::not_here_yet`]).
     pub async fn request<C: Command>(
         &mut self,
         account: Option<&str>,
         params: C::Params,
     ) -> C::Result {
-        match self.try_request::<C>(account, params).await {
-            Ok(result) => result,
-            Err(error) => panic!("{} failed: {error}", C::NAME),
+        let params = serde_json::to_value(params).unwrap();
+        loop {
+            match self
+                .try_value::<C>(account, params.clone(), |_, _| Value::Null)
+                .await
+            {
+                Ok(result) => return result,
+                Err(error) if self.not_here_yet(account, &error) => {
+                    self.pump_for(Duration::from_millis(100)).await;
+                }
+                Err(error) => panic!("{} failed: {error}", C::NAME),
+            }
         }
+    }
+
+    /// Whether this says that the account has no such room, of one it made
+    /// here less than [`PATIENCE`] ago. The homeserver answers the creation
+    /// before the account's sync brings the room, and nothing can be done in
+    /// it until then. Of any other room the answer is a failure.
+    fn not_here_yet(&self, account: Option<&str>, error: &BackendError) -> bool {
+        error.code == ErrorCode::NotFound
+            && self.made.iter().any(|(by, room_id, when)| {
+                account == Some(by)
+                    && error.message == format!("no room {room_id}")
+                    && when.elapsed() < PATIENCE
+            })
     }
 
     /// Looks a homeserver up for a pending account, asking again while the
@@ -747,33 +793,46 @@ impl Ui {
         }
     }
 
-    /// Opens a stream and waits for its snapshot.
+    /// Opens a stream and waits for its snapshot. One of a room the account
+    /// has just made is opened again until the account's sync has brought the
+    /// room ([`Ui::not_here_yet`]).
     pub async fn subscribe<S: StreamDef>(
         &mut self,
         account: Option<&str>,
         params: S::Params,
     ) -> u32 {
-        let id = self.id();
-        self.subs.insert(id, (S::SHAPE, Replica::default()));
-        self.backend.handle(
-            &self.conn,
-            Up::Sub {
-                id,
-                account: account.map(str::to_owned),
-                sign_in: None,
-                stream: S::NAME.to_owned(),
-                params: serde_json::to_value(params).unwrap(),
-            },
-        );
-        self.until(S::NAME, |ui| {
-            let replica = &ui.subs[&id].1;
-            if let Some(error) = &replica.ended {
-                panic!("{} ended: {error}", S::NAME);
+        let params = serde_json::to_value(params).unwrap();
+        loop {
+            let id = self.id();
+            self.subs.insert(id, (S::SHAPE, Replica::default()));
+            self.backend.handle(
+                &self.conn,
+                Up::Sub {
+                    id,
+                    account: account.map(str::to_owned),
+                    sign_in: None,
+                    stream: S::NAME.to_owned(),
+                    params: params.clone(),
+                },
+            );
+            let ended = self
+                .until(S::NAME, |ui| {
+                    let replica = &ui.subs[&id].1;
+                    match &replica.ended {
+                        Some(error) => Some(Some(error.clone())),
+                        None => (replica.snapshots > 0).then_some(None),
+                    }
+                })
+                .await;
+            match ended {
+                None => return id,
+                Some(error) if self.not_here_yet(account, &error) => {
+                    self.subs.remove(&id);
+                    self.pump_for(Duration::from_millis(100)).await;
+                }
+                Some(error) => panic!("{} ended: {error}", S::NAME),
             }
-            (replica.snapshots > 0).then_some(())
-        })
-        .await;
-        id
+        }
     }
 
     /// Opens a stream again, as the web client does after a reconnect or a

@@ -45,6 +45,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::{
     Active, Inner,
     matching::{self, Matcher, Me, Traits},
+    mentions::{bundled_edit_came_encrypted, came_encrypted},
 };
 use crate::{
     error::{Context, Result},
@@ -380,6 +381,12 @@ pub(super) struct Peek {
     pub content: PeekContent,
     #[serde(default)]
     pub unsigned: PeekUnsigned,
+    /// Whether the event came encrypted, and whether the edit bundled with
+    /// it did: its JSON alone does not tell.
+    #[serde(skip)]
+    came_encrypted: bool,
+    #[serde(skip)]
+    edit_came_encrypted: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -441,7 +448,10 @@ struct PeekRelations {
 }
 
 pub(super) fn peek(event: &TimelineEvent) -> Option<Peek> {
-    event.raw().deserialize_as_unchecked::<Peek>().ok()
+    let mut peek = event.raw().deserialize_as_unchecked::<Peek>().ok()?;
+    peek.came_encrypted = came_encrypted(event);
+    peek.edit_came_encrypted = bundled_edit_came_encrypted(event);
+    Some(peek)
 }
 
 pub(super) fn ts_of(event: &TimelineEvent) -> Option<u64> {
@@ -531,6 +541,9 @@ pub(super) struct Edit {
     ts: u64,
     event_type: String,
     content: serde_json::Value,
+    /// Whether the edit came encrypted; `None` where its event is no longer
+    /// at hand to tell (`Edit::kept`).
+    came_encrypted: Option<bool>,
 }
 
 /// What one event adds to the counts.
@@ -617,6 +630,7 @@ impl<'a> Tally<'a> {
                     ts,
                     event_type: peek.kind.clone(),
                     content,
+                    came_encrypted: Some(peek.came_encrypted),
                 }),
                 _ => Tallied::Counts(Counts::default()),
             };
@@ -897,6 +911,8 @@ pub(super) struct Revision {
     kind: String,
     /// What the message reads in this revision: the edit's `m.new_content`.
     content: serde_json::Value,
+    /// Whether the edit came encrypted.
+    came_encrypted: bool,
 }
 
 impl Revision {
@@ -924,6 +940,7 @@ impl Revision {
                 ts: peek.origin_server_ts?,
                 kind: peek.kind.clone(),
                 content,
+                came_encrypted: peek.came_encrypted,
             },
         ))
     }
@@ -935,7 +952,9 @@ impl Revision {
         let replace = original.unsigned.relations.as_ref()?.replace.as_ref()?;
         let raw = serde_json::value::to_raw_value(replace).ok()?;
         let event = TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw));
-        Revision::of(&event, &peek(&event)?).map(|(_, revision)| revision)
+        let (_, mut revision) = Revision::of(&event, &peek(&event)?)?;
+        revision.came_encrypted = original.edit_came_encrypted;
+        Some(revision)
     }
 
     /// The order of the specification: the later by `origin_server_ts`, and
@@ -971,6 +990,7 @@ impl Edit {
                 "m.room.message".to_owned()
             },
             content,
+            came_encrypted: None,
         })
     }
 }
@@ -986,13 +1006,15 @@ pub(super) fn is_replacement(peek: &Peek) -> bool {
 
 /// Whether a revision may replace a message, as the specification has it:
 /// it comes from the message's sender, with the message's type; the message
-/// is no state event, not removed, and no replacement itself.
+/// is no state event, not removed, and no replacement itself; and an
+/// encrypted message is replaced only by an encrypted revision.
 fn replaces(original: &Peek, revision: &Revision) -> bool {
     revision.sender == original.sender
         && revision.kind == original.kind
         && original.state_key.is_none()
         && original.unsigned.redacted_because.is_none()
         && !is_replacement(original)
+        && (revision.came_encrypted || !original.came_encrypted)
 }
 
 /// The revision a message reads as: the latest of those that may replace
@@ -1037,15 +1059,26 @@ struct Chain {
     /// The message's own content.
     content: Option<serde_json::Value>,
     revisions: Vec<Revision>,
+    /// The held edits that are not encrypted, by which one kept without its
+    /// event is known for one (`Edit::kept`).
+    unencrypted: Vec<OwnedEventId>,
 }
 
 impl Chain {
     fn of(original: &TimelineEvent, related: &[TimelineEvent]) -> Option<Chain> {
         let original_peek = peek(original)?;
-        let mut revisions: Vec<Revision> = related
+        let related: Vec<Revision> = related
             .iter()
             .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
             .chain(Revision::bundled(&original_peek))
+            .collect();
+        let unencrypted = related
+            .iter()
+            .filter(|revision| !revision.came_encrypted)
+            .map(|revision| revision.id.clone())
+            .collect();
+        let mut revisions: Vec<Revision> = related
+            .into_iter()
             .filter(|revision| replaces(&original_peek, revision))
             .collect();
         revisions.sort_by(|a, b| a.order().cmp(&b.order()));
@@ -1054,6 +1087,7 @@ impl Chain {
             content: full_content(original),
             original: original_peek,
             revisions,
+            unencrypted,
         })
     }
 
@@ -1076,6 +1110,9 @@ impl Chain {
             ts: edit.ts,
             kind: edit.event_type.clone(),
             content: new_content.clone(),
+            came_encrypted: edit
+                .came_encrypted
+                .unwrap_or_else(|| !self.unencrypted.contains(&edit.id)),
         };
         if !replaces(&self.original, &this) {
             return Checked::Invalid;
@@ -1155,12 +1192,15 @@ pub(crate) fn edited(content: &serde_json::Value) -> Option<OwnedEventId> {
 /// Checks an edit that a sync brought, against the message it edits and its
 /// other edits as the room's event cache holds them; see `check_edit`. For a
 /// notification about the edit: an edit a later one replaced is no news.
+/// `came_encrypted`: whether the edit did, which the copy a push fetched does
+/// not tell.
 pub(crate) async fn check_new_edit(
     room: &Room,
     target: &EventId,
     edit_id: &str,
     sender: &str,
     edit: &TimelineEvent,
+    came_encrypted: bool,
 ) -> Checked {
     let (Some(peeked), Ok(id), Some(content)) = (
         peek(edit),
@@ -1187,6 +1227,7 @@ pub(crate) async fn check_new_edit(
         ts,
         event_type: peeked.kind,
         content,
+        came_encrypted: Some(came_encrypted || peeked.came_encrypted),
     };
     check_edit(found.as_ref(), &edit, false)
 }
@@ -1541,7 +1582,8 @@ pub(crate) async fn as_it_reads(
         // An edit of a message no longer held: the edit stands for it.
         let (sender, content) = counted.edit.as_ref()?;
         let new_content = match content.get("m.new_content") {
-            Some(new_content) => new_content.clone(),
+            Some(new_content) if new_content.is_object() => new_content.clone(),
+            Some(_) => return None,
             // A record's, which keeps no text: the edit's own event says it,
             // where the device holds it readable.
             None => {
@@ -1582,7 +1624,8 @@ pub(crate) async fn as_it_reads(
     Some((chain.original.sender, json))
 }
 
-/// An event of the homeserver's list as its message reads now (`id`: the
+/// An event of the homeserver's list (`page`, decrypted) as its message
+/// reads now (`id`: the
 /// message, which the event edits when `edit`): the message with its latest
 /// revision, under its own ID. As it came when the message is not held;
 /// `None` when the device holds it redacted: its text never shows.
@@ -1590,9 +1633,10 @@ pub(crate) async fn listed_reads(
     cache: &RoomEventCache,
     id: OwnedEventId,
     edit: bool,
-    event: serde_json::Value,
+    page: &TimelineEvent,
     ts: u64,
 ) -> Option<serde_json::Value> {
+    let event: serde_json::Value = page.raw().deserialize_as_unchecked().ok()?;
     let counted = Counted {
         id,
         root: None,
@@ -1614,15 +1658,9 @@ pub(crate) async fn listed_reads(
     }
     // The latest edit the homeserver knows of: the page's own event when it
     // is one, else the edit it bundles with the message.
-    let page = serde_json::value::to_raw_value(&event)
-        .ok()
-        .map(|raw| TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw)));
-    let page_revision = page.as_ref().and_then(|page| {
-        let peeked = peek(page)?;
-        match edit {
-            true => Revision::of(page, &peeked).map(|(_, revision)| revision),
-            false => Revision::bundled(&peeked),
-        }
+    let page_revision = peek(page).and_then(|peeked| match edit {
+        true => Revision::of(page, &peeked).map(|(_, revision)| revision),
+        false => Revision::bundled(&peeked),
     });
     let found = cache
         .find_event_with_relations(&counted.id, Some(vec![RelationType::Replacement]))
@@ -2441,7 +2479,72 @@ mod tests {
             ts,
             event_type: "m.room.message".to_owned(),
             content,
+            came_encrypted: Some(false),
         }
+    }
+
+    /// An encrypted message is edited only by encrypted edits, whether they
+    /// are held, bundled, new or kept without their event.
+    #[test]
+    fn an_encrypted_message_counts_as_its_encrypted_edits() {
+        use crate::account::mentions::tests::decrypted;
+
+        let friend = "@friend:example.org";
+        let json = |event: &TimelineEvent| serde_json::to_value(event.raw()).unwrap();
+        let said = text_event(
+            "$original:example.org",
+            friend,
+            1,
+            serde_json::json!({ "msgtype": "m.text", "body": "the motor" }),
+        );
+        let content = |body: &str| edit_content("$original:example.org", body, None);
+        let plain = text_event("$plain:example.org", friend, 3, content("the turbine"));
+        let sealed = decrypted(
+            &json(&text_event(
+                "$sealed:example.org",
+                friend,
+                2,
+                content("the engine"),
+            )),
+            false,
+        );
+        let reads = |original: &TimelineEvent, related: &[TimelineEvent]| {
+            let chain = Chain::of(original, related).unwrap();
+            chain
+                .latest()
+                .map(|revision| revision.content["body"].clone())
+        };
+        let original = decrypted(&json(&said), false);
+        let both = [sealed.clone(), plain.clone()];
+        assert_eq!(reads(&original, &both).unwrap(), "the engine");
+        assert_eq!(reads(&original, &both[1..]), None);
+        assert_eq!(reads(&said, &both).unwrap(), "the turbine");
+
+        let mut with_bundle = json(&said);
+        with_bundle["unsigned"] =
+            serde_json::json!({ "m.relations": { "m.replace": json(&plain) } });
+        assert_eq!(reads(&decrypted(&with_bundle, false), &[]), None);
+        assert_eq!(
+            reads(&decrypted(&with_bundle, true), &[]).unwrap(),
+            "the turbine"
+        );
+
+        let new = |came_encrypted| Edit {
+            came_encrypted,
+            ..edit("$plain:example.org", friend, 3, content("the turbine"))
+        };
+        let refused = |found: &(TimelineEvent, Vec<TimelineEvent>), came_encrypted| {
+            matches!(
+                check_edit(Some(found), &new(came_encrypted), false),
+                Checked::Invalid
+            )
+        };
+        let held = (original.clone(), both.to_vec());
+        assert!(refused(&held, Some(false)));
+        assert!(!refused(&held, Some(true)));
+        assert!(refused(&held, None), "its event is held");
+        assert!(!refused(&(original, vec![sealed]), None), "it is not");
+        assert!(!refused(&(said, both.to_vec()), Some(false)));
     }
 
     #[test]
