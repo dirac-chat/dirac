@@ -82,3 +82,76 @@ test('a view pulled beyond its rows and coming back is not taken for shorter row
   state.up = 1020;
   assert.equal(place.movedSince(then, row), 0);
 });
+
+test('a view moved twice is known to be told late, from before either move', () => {
+  const { window: realWindow, requestAnimationFrame: ask, cancelAnimationFrame: take } = globalThis;
+  let waiting: (() => void)[] = [];
+  Object.assign(globalThis, {
+    window: globalThis,
+    requestAnimationFrame: (act: () => void) => waiting.push(act),
+    cancelAnimationFrame: (id: number) => {
+      waiting[id - 1] = () => undefined;
+    },
+  });
+  const frame = () => {
+    const now = waiting;
+    waiting = [];
+    now.forEach((act) => act());
+  };
+  try {
+    [
+      { first: 300, frames: 0, second: 0 },
+      { first: 300, frames: 0, second: 40 },
+      { first: 300, frames: 0, second: 150 },
+      { first: 300, frames: 0, second: 250 },
+      { first: 300, frames: 2, second: 40 },
+      { first: 300, frames: 2, second: 250 },
+      { first: 600, frames: 2, second: 250 },
+      { first: 900, frames: 2, second: 300 },
+    ].forEach(({ first, frames, second }) => {
+      const what = `${first} px, ${frames} frames, ${second} px`;
+      waiting = [];
+      let height = 1600;
+      let at = 1000;
+      let told: number | undefined;
+      const scroll = Object.assign(new EventTarget(), {
+        clientHeight: 600,
+        scrollTo: ({ top }: { top: number }) => {
+          told = undefined;
+          at = Math.min(height - 600, top);
+        },
+      });
+      Object.defineProperty(scroll, 'scrollHeight', { get: () => height });
+      Object.defineProperty(scroll, 'scrollTop', { get: () => told ?? at });
+      const place = new TimelinePlace(false, true);
+      const element = scroll as unknown as HTMLElement;
+      place.attach(element, element);
+      const wheel = (deltaY: number) =>
+        scroll.dispatchEvent(Object.assign(new Event('wheel'), { deltaY }));
+      wheel(100);
+      height += first;
+      place.toEnd();
+      const between = at;
+      for (let n = 0; n < frames; n += 1) frame();
+      height += second;
+      place.toEnd();
+      assert.equal(at, height - 600);
+      assert.ok(!place.late, `${what}: told right`);
+      told = 1000;
+      assert.ok(place.late, `${what}: told from before the first`);
+      told = between;
+      // A little way off is told as it is.
+      if (second >= 200) assert.ok(place.late, `${what}: told from before the second`);
+      // A turn of the wheel up is none.
+      told = at - 120;
+      wheel(-120);
+      assert.ok(!place.late, `${what}: scrolled up`);
+    });
+  } finally {
+    Object.assign(globalThis, {
+      window: realWindow,
+      requestAnimationFrame: ask,
+      cancelAnimationFrame: take,
+    });
+  }
+});
