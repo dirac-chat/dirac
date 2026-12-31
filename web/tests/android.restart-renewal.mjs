@@ -60,7 +60,7 @@ const forget = () => {
 const anew = (timeout) => until('a new process', () => born().at(-1), timeout);
 
 const inFront = () =>
-  /ResumedActivity[:=] *ActivityRecord\{\S+ \S+ (\S+)/.exec(
+  /ResumedActivity[:=] *ActivityRecord\{\S+ \S+ ([^\s}]+)/.exec(
     shell('dumpsys activity activities')
   )?.[1] ?? '';
 
