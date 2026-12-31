@@ -458,6 +458,20 @@ const run = async (page) => {
       PATIENCE
     );
   };
+  // The rail has both spaces before the page knows what is in them.
+  for (const space of [alpha, beta]) {
+    await page.goto(`${base}/#/${enc(space)}/`);
+    await page.waitForFunction(
+      (addresses) => {
+        const links = Array.from(document.querySelectorAll('[data-room-id] a[href]'), (link) =>
+          decodeURIComponent(link.getAttribute('href') ?? '')
+        );
+        return addresses.every((address) => links.some((href) => href.includes(address)));
+      },
+      [dock, pier].map((roomId) => `/${space}/${roomId}`),
+      PATIENCE
+    );
+  }
   await opensIn(dock, beta);
   await opensIn(pier, alpha);
   // Going somewhere else wins over the space still being looked up. Dock's
