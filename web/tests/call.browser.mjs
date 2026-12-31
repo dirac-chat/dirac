@@ -614,6 +614,49 @@ const run = async (sessions) => {
   );
   results.controls = Object.keys(controls).length;
 
+  // The chat opens beside the call, below it or in its place, by the window's
+  // size, and the call goes on in the same frame: it is not joined again.
+  const wide = one.page.viewportSize();
+  const frame = one.page.locator('iframe[title="Call Embed"]');
+  const inFrame = one.page.frameLocator('iframe[title="Call Embed"]').locator('body');
+  await inFrame.evaluate(() => Reflect.set(window, 'sameCall', true));
+  const joinedAs = (await membership(caller))[0]?.event_id;
+  const chatPlaces = {};
+  for (const [name, width, height] of [
+    ['wide', 1376, 1032],
+    ['upright', 1032, 1376],
+    ['half', 683, 1032],
+    ['foldable', 674, 841],
+    ['phone', 390, 844],
+  ]) {
+    await one.page.setViewportSize({ width, height });
+    await one.page.getByRole('button', { name: 'Open Chat', exact: true }).first().click(PATIENCE);
+    const close = one.page.getByRole('button', { name: 'Close chat', exact: true });
+    await close.waitFor(PATIENCE);
+    const place = async () => {
+      if (!(await frame.isVisible())) return 'instead';
+      const call = await frame.boundingBox();
+      const chat = await one.page.getByTestId('room-composer').boundingBox();
+      return call.x + call.width <= chat.x ? 'beside' : 'below';
+    };
+    const expected = { wide: 'beside', phone: 'instead' }[name] ?? 'below';
+    await eventually(async () => (await place()) === expected, PATIENCE);
+    if (expected !== 'instead') {
+      await eventually(async () => (await callMedia(one.page)).playingVideos >= 2, PATIENCE);
+    }
+    if (process.env.CALL_TEST_SCREENSHOTS) {
+      await one.page.screenshot({ path: `${process.env.CALL_TEST_SCREENSHOTS}/chat-${name}.png` });
+    }
+    await close.click();
+    await frame.waitFor({ state: 'visible', ...PATIENCE });
+    chatPlaces[name] = expected;
+  }
+  await one.page.setViewportSize(wide);
+  assert.equal(await inFrame.evaluate(() => Reflect.get(window, 'sameCall')), true, 'the frame');
+  assert.equal((await membership(caller))[0]?.event_id, joinedAs, 'the membership');
+  await hearEachOther([one.page, two.page]);
+  results.chatPlaces = chatPlaces;
+
   // The call is drawn over the room's own background in either theme: the
   // frame paints none of its own (an opaque white canvas behind Element
   // Call's dark theme once the app's root declared the dark color scheme).

@@ -12,3 +12,10 @@ export const HeaderOverThread = style({});
 globalStyle(`:root[data-short] :has(${ThreadHeader}) > ${HeaderOverThread}:not(:focus-within)`, {
   display: 'none',
 });
+
+/**
+ * A call above its chat in a low room, as over the on-screen keyboard of a small tablet: the people
+ * and the messages have the place of both headers. Not while one is typed into, as above.
+ */
+export const LowRoom = style({});
+globalStyle(`${LowRoom} ${HeaderOverThread}:not(:focus-within)`, { display: 'none' });

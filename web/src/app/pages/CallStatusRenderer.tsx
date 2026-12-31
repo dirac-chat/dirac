@@ -8,6 +8,7 @@ import { CallStatus } from '../features/call-status';
 import { CallFoot } from '../features/call-status/styles.css';
 import { ReplacedWhileCalling } from '../features/replaced-identity';
 import { goesOn } from '../plugins/call/ongoingCall';
+import { useCallAboveChat } from '../hooks/useCallAboveChat';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { usePageCovered } from '../utils/pageCover';
@@ -21,12 +22,15 @@ export function CallStatusRenderer() {
 
   const screenSize = useScreenSizeContext();
   const covered = usePageCovered();
+  const above = useCallAboveChat();
 
   if (!callEmbed) return null;
 
   // On a phone the call's own room has all of this on the call itself, but not while a page or its
   // chat takes the call's place: then the bar alone tells that the call goes on, and ends it.
-  const callShows = callEmbed.roomId === selectedRoom && !covered && !chat;
+  // Beside or above its chat it still has it.
+  const besideChat = screenSize === ScreenSize.Desktop || above;
+  const callShows = callEmbed.roomId === selectedRoom && !covered && (!chat || besideChat);
   if (screenSize === ScreenSize.Mobile && callShows) return null;
 
   // The call's own screen says it above its buttons, also beside its chat.

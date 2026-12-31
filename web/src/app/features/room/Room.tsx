@@ -13,7 +13,7 @@ import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
-import { HeaderOverThread } from './ThreadRootHeader.css';
+import { HeaderOverThread, LowRoom } from './ThreadRootHeader.css';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useSetting } from '../../state/preferences';
@@ -35,6 +35,7 @@ import { LeftOversOfRoom } from '../create';
 import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
+import { useCallAboveChat } from '../../hooks/useCallAboveChat';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { JoinBeforeNavigate } from '../join-before-navigate';
 import { useSearchParamsViaServers } from '../../hooks/router/useSearchParamsViaServers';
@@ -73,6 +74,26 @@ const useMeasuredWidth = () => {
   return [ref, width] as const;
 };
 
+/** Lower than this a room with a call above its chat leaves out their headers. */
+const LOW_ROOM = 450;
+
+/** Whether what the ref is put on is lower than that inside. */
+const useLowRoom = (scale: number) => {
+  const [low, setLow] = useState(false);
+  const ref = useCallback(
+    (element: HTMLElement | null) => {
+      if (!element) return undefined;
+      const observer = new ResizeObserver(([{ contentRect }]) =>
+        setLow(contentRect.height < LOW_ROOM * scale)
+      );
+      observer.observe(element);
+      return () => observer.disconnect();
+    },
+    [scale]
+  );
+  return [ref, low] as const;
+};
+
 function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string }) {
   const { roomId } = room;
   const details = useRoomDetails(roomId);
@@ -83,7 +104,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   useLayoutEffect(() => closePersonCard, [roomId, closePersonCard]);
 
   // A call room is its call; another room shows its call while the account
-  // is in it here, with the chat beside it or, on a phone, instead of it.
+  // is in it here, with the chat beside or below it or, on a phone, instead of it.
   const callEmbed = useCallEmbed();
   const callView = isCallRoom(room) || callEmbed?.roomId === roomId;
   const [chatOpen, setChatOpen] = useAtom(callChatAtom);
@@ -93,6 +114,9 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // it there from room to room. Elsewhere it opens over the room.
   const screenSize = useScreenSizeContext();
   const desktop = screenSize === ScreenSize.Desktop;
+  // Where the window is too narrow for both side by side, the call stands
+  // above its chat; only a small window shows the chat in its place.
+  const above = useCallAboveChat() && !desktop && chat;
   // A search beside the room takes the member list's place while it is open;
   // a narrower window shows it over the room's right side. A phone keeps
   // its full-page search.
@@ -103,6 +127,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   const roomWidth = measuredWidth / roomScale;
   // The header has less than that where a call's chat stands beside it.
   const [headerRef, headerWidth] = useMeasuredWidth();
+  const [viewsRef, low] = useLowRoom(roomScale);
   const sideSearch = useSideSearch();
   const searchOpen =
     sideSearch.open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
@@ -140,6 +165,8 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // the results beside the timeline, which start below it. Beside a call's
   // chat the call keeps the header to itself and the chat has its own.
   const headerAbove = !chat;
+  const besideOrInstead = desktop ? 'beside' : 'instead';
+  const chatPlace = above ? 'below' : besideOrInstead;
   const header = (
     <PanelErrorBoundary label="Room header" variant="inline">
       <Box
@@ -174,8 +201,18 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
         style={{ minWidth: 0, position: 'relative' }}
       >
         {headerAbove && header}
-        <Box grow="Yes" style={{ minHeight: 0 }}>
-          {callView && (desktop || !chat) && (
+        <Box
+          ref={viewsRef}
+          grow="Yes"
+          direction={above ? 'Column' : 'Row'}
+          className={above && low ? LowRoom : undefined}
+          // Clear of the window's edge or the keyboard here for both, which halve the rest.
+          style={{
+            minHeight: 0,
+            paddingBottom: above ? 'var(--column-inset-bottom, 0px)' : undefined,
+          }}
+        >
+          {callView && (desktop || above || !chat) && (
             <RoomView
               key="call"
               room={room}
@@ -183,6 +220,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
               direct={direct}
               eventId={eventId}
               callAlone={!chat}
+              callAbove={above}
               header={headerAbove ? undefined : header}
               callPanel={
                 <>
@@ -210,7 +248,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
                 details={details}
                 direct={direct}
                 eventId={eventId}
-                callChat={chat}
+                callChat={chat ? chatPlace : undefined}
               />
             </UnderBeside>
           )}

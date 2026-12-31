@@ -179,6 +179,42 @@ await callSuite((check) => {
     await view.sees(view.message(PIER));
   });
 
+  // The keyboard makes the window of an Android tablet lower: 8 inches, upright and on its side.
+  for (const [width, height, keyboard] of [
+    [800, 1280, 420],
+    [960, 600, 280],
+  ]) {
+    check(
+      `the keyboard leaves a call above its chat at ${width} by ${height}`,
+      { ...inHarbor, screen: { viewport: { width, height }, screen: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        const mark = await call.mark();
+        await view.button('Open Chat').first().tap();
+        await view.sees(view.message(PIER));
+        await call.sees(true, 'the call above it');
+        await view.composer.tap();
+        const shown = height - keyboard;
+        await page.setViewportSize({ width, height: shown });
+        const placed = async () => {
+          const end = await view.button('End').first().boundingBox();
+          const box = await view.composer.boundingBox();
+          return !!end && end.y >= 0 && end.y + end.height <= box.y && box.y + box.height <= shown;
+        };
+        await eventually(placed, true, 'the buttons over the message box');
+        const { height: left } = await call.holder.boundingBox();
+        assert.ok(left >= 24, `${left} px of the call`);
+        await page.keyboard.type('Can you hear me?');
+        await eventually(() => view.composer.innerText(), 'Can you hear me?');
+        await page.setViewportSize({ width, height });
+        await call.sees(true, 'the keyboard is gone');
+        await view.sees(view.button('Close chat'), 'and the headers are back');
+        assert.equal(await call.mark(), mark, 'the same call');
+      }
+    );
+  }
+
   check('the bar keeps clear of the system’s own', inApp, async (view, call) => {
     // How far Android's bars reach, as the app says it: gestures, three buttons, three buttons beside
     // the page, and none of it below while the keyboard is open.

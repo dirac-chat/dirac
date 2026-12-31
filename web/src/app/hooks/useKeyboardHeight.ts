@@ -35,7 +35,7 @@ const measureViewport = (): number => window.visualViewport?.height ?? window.in
 export type ViewportMeasure = {
   width: number;
   height: number;
-  /** A field, or a frame that may hold one, has the focus: a keyboard can be up. */
+  /** See `isTyping`. */
   typing: boolean;
 };
 
@@ -56,12 +56,16 @@ export const closedHeight = (
   return Math.max(base, now.height);
 };
 
+/** Whether a field, or a frame that may hold one, has the focus: a keyboard can be up. */
+export const isTyping = (): boolean =>
+  !!document.activeElement?.matches(
+    'input:not([type="range"]), textarea, iframe, [contenteditable="true"], [contenteditable=""]'
+  );
+
 const measure = (): ViewportMeasure => ({
   width: window.innerWidth,
   height: measureViewport(),
-  typing: !!document.activeElement?.matches(
-    'input:not([type="range"]), textarea, iframe, [contenteditable="true"], [contenteditable=""]'
-  ),
+  typing: isTyping(),
 });
 
 export function useKeyboardHeight(): KeyboardHeight {

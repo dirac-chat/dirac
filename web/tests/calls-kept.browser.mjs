@@ -117,19 +117,51 @@ await callSuite((check) => {
 
   check('a window of any size keeps the call', inHarbor, async (view, call) => {
     const same = await settled(view, call, () => call.start());
+    const { page } = view;
+    /** Where the chat is by the call that is seen: it takes the call's place in a small window. */
+    const chatPlace = async () => {
+      if (!(await call.shown())) return 'instead';
+      const screen = await call.holder.boundingBox();
+      const box = await view.composer.boundingBox();
+      if (screen.x + screen.width <= box.x) return 'beside';
+      return screen.y + screen.height <= box.y ? 'below' : 'over one another';
+    };
     for (const chat of [false, true]) {
       if (chat) await view.button('Open Chat').first().click();
-      for (const [width, height] of [
-        [900, 700],
-        [390, 780],
-        [780, 390],
-        [390, 420],
-        [1280, 800],
+      for (const [width, height, place] of [
+        [1125, 800, 'beside'],
+        [1124, 800, 'below'],
+        [900, 700, 'below'],
+        [390, 780, 'instead'],
+        [780, 390, 'instead'],
+        [560, 600, 'below'],
+        [559, 600, 'instead'],
+        [674, 841, 'below'],
+        [560, 599, 'instead'],
+        [390, 420, 'instead'],
+        [683, 1032, 'below'],
+        [1280, 800, 'beside'],
       ]) {
-        await view.page.setViewportSize({ width, height });
-        await same(`${width} x ${height}${chat ? ' with the chat' : ''}`);
+        await page.setViewportSize({ width, height });
+        const what = `${width} x ${height}${chat ? ' with the chat' : ''}`;
+        if (chat) await eventually(chatPlace, place, `the chat at ${what}`);
+        await same(what);
       }
       await call.sees(true);
+    }
+    // Opened and closed in every kind of window.
+    for (const [width, height] of [
+      [683, 1032],
+      [390, 780],
+      [1280, 800],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await view.button('Close chat').click();
+      await call.sees(true, 'the call alone');
+      await same(`closed at ${width} x ${height}`);
+      await view.button('Open Chat').first().click();
+      await view.sees(view.message(PIER));
+      await same(`opened at ${width} x ${height}`);
     }
   });
 

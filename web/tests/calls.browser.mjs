@@ -412,6 +412,52 @@ await callSuite((check) => {
     assert.equal(await call.mark(), mark, 'the same call');
   });
 
+  // Upright, and half of an iPad.
+  for (const [width, height] of [
+    [900, 1000],
+    [683, 1032],
+  ]) {
+    check(
+      `a call above its chat in a window of ${width} by ${height}`,
+      { ...inHarbor, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        const mark = await call.mark();
+        await view.button('Open Chat').first().click();
+        await view.sees(view.message(PIER), 'the messages');
+        await call.sees(true, 'and the call above them');
+        const above = async () => {
+          const screen = await call.holder.boundingBox();
+          const end = await view.button('End').first().boundingBox();
+          const chat = await view.button('Close chat').boundingBox();
+          const box = await page.getByTestId('room-composer').boundingBox();
+          return (
+            screen.y + screen.height <= end.y &&
+            end.y + end.height <= chat.y &&
+            chat.y + chat.height <= box.y &&
+            box.y + box.height <= height
+          );
+        };
+        await eventually(above, true, 'the call, its buttons, the chat');
+        await view.sees(page.getByText('Chat', { exact: true }), 'the room is named once');
+        // What is written takes its height from both, and hides none of them.
+        await view.composer.click();
+        for (let line = 0; line < 30; line += 1) {
+          await page.keyboard.type(`line ${line}`);
+          await page.keyboard.press('Shift+Enter');
+        }
+        await eventually(above, true, 'a long message');
+        await call.sees(true, 'with the call still there');
+        await view.sees(view.button('End').first());
+        await view.button('Close chat').click();
+        await view.seesNot(view.message(PIER));
+        await call.sees(true);
+        assert.equal(await call.mark(), mark, 'the same call');
+      }
+    );
+  }
+
   check(
     'the header of a call beside its chat keeps the name and holds what it shows',
     { ...inHarbor, screen: { viewport: { width: 1920, height: 800 } } },
@@ -541,7 +587,8 @@ await callSuite((check) => {
       { ...inHarbor, world: findable, screen: { viewport: { width, height: 800 } } },
       async (view, call) => {
         const { page } = view;
-        const words = id === '$inside' ? 'Two are cut' : PIER;
+        // The message itself, not one near it: a chat below its call shows few.
+        const words = id === '$inside' ? 'Two are cut' : 'I can order the planks';
         // Asked as an encrypted room is opened for the first time.
         await view.button('Keep off').click();
         await call.start();
