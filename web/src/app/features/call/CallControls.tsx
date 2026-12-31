@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { Box, Icon, IconButton, Icons, Line, MenuItem, Text, color } from 'folds';
-import { useAtom } from 'jotai';
+import { useAtom, useSetAtom } from 'jotai';
 import { Announced } from '../../components/Announced';
 import { SequenceCard } from '../../components/sequence-card';
 import type { CallEmbed } from '../../plugins/call';
 import { useCallControlState } from '../../plugins/call/hooks';
-import { callChatAtom } from '../../state/callEmbed';
+import { callChatAtom, callRowAtom } from '../../state/callEmbed';
 import { CallMenu } from './CallMenu';
 import { CallOutputButton } from './CallOutputButton';
 import { CallIconButton, EndButton, PictureButtons, SoundButtons } from './callButtons';
@@ -95,6 +95,7 @@ const divider = (
 export function CallControls({ callEmbed }: { callEmbed: CallEmbed }) {
   /** Said when the sound could not go where the user wanted it. */
   const [notSwitched, setNotSwitched] = useState<string>();
+  const setRow = useSetAtom(callRowAtom);
   return (
     <Box
       className={css.Foot}
@@ -111,6 +112,7 @@ export function CallControls({ callEmbed }: { callEmbed: CallEmbed }) {
         )}
       </Announced>
       <SequenceCard
+        ref={setRow}
         className={css.Strip}
         variant="SurfaceVariant"
         radii="500"

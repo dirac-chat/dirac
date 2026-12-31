@@ -15,7 +15,7 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
-import { CALL_WINDOWS, END, MUTE, callCovers, reached } from './support/callCovers.mjs';
+import { CALL_WINDOWS, END, MUTE, callCovers, onScreen, reached } from './support/callCovers.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
@@ -220,6 +220,73 @@ await callSuite((check) => {
         if (place !== 'instead') await covers['the pinned messages'].open();
         await call.bar.getByRole('button', { name: 'End', exact: true }).click();
         await call.over();
+      }
+    );
+  }
+
+  // Nothing names these to the bar: the chat pushes the call's row away.
+  for (const [width, height, keyboard] of [
+    [683, 1032, 420],
+    [674, 841, 336],
+    [561, 744, 300],
+  ]) {
+    check(
+      `Mute and End are at hand over an emoji board at ${width} by ${height}`,
+      {
+        ...inHarbor,
+        ...onScreen(width, height),
+        phone: true,
+        screen: { viewport: { width, height } },
+      },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        const mark = await call.mark();
+        let on = true;
+        const atHand = async (what) => {
+          const count = async (name) => (await reached(page, name)).length;
+          const one = () =>
+            eventually(async () => [await count(MUTE), await count(END)], [1, 1], what);
+          await one();
+          // It stays, and does not come and go with the room it takes.
+          for (let look = 0; look < 6; look += 1) {
+            await page.waitForTimeout(150);
+            assert.deepEqual([await count(MUTE), await count(END)], [1, 1], `${what}, and stays`);
+          }
+          await (await reached(page, MUTE))[0].tap();
+          on = !on;
+          await call.devicesAre(on, false, true, `${what}: the microphone`);
+          await one();
+          assert.equal(await call.mark(), mark, `${what}: the same call`);
+        };
+        await view.button('Open Chat').first().tap();
+        await view.sees(view.message(PIER));
+        await atHand('the chat');
+        const before = await call.holder.boundingBox();
+        const composer = page.getByTestId('room-composer');
+        const search = composer.getByPlaceholder('Search');
+        const board = () => composer.getByLabel('Emoji', { exact: true }).first().tap();
+
+        await view.composer.tap();
+        for (let line = 0; line < 14; line += 1) {
+          await page.keyboard.type('more');
+          await page.keyboard.press('Shift+Enter');
+        }
+        await atHand('a long message');
+        await board();
+        await search.waitFor();
+        await atHand('the board under it');
+        await search.tap();
+        await page.setViewportSize({ width, height: height - keyboard });
+        await atHand('the board searched over the keyboard');
+        await page.setViewportSize({ width, height });
+        await search.evaluate((one) => one.blur());
+        if (await search.count()) await board();
+        await view.composer.tap();
+        await page.keyboard.press('ControlOrMeta+A');
+        await page.keyboard.press('Delete');
+        await atHand('the chat again');
+        await eventually(() => call.holder.boundingBox(), before, 'everything where it was');
       }
     );
   }

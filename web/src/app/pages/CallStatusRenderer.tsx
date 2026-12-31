@@ -1,8 +1,8 @@
 import React, { useCallback } from 'react';
 import classNames from 'classnames';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useCallAttempt, useCallEmbed, useCallError } from '../hooks/useCallEmbed';
-import { callChatAtom } from '../state/callEmbed';
+import { callChatAtom, callFootAtom } from '../state/callEmbed';
 import { useMobileNavOpenValue } from '../state/mobileNav';
 import { HeldNotice } from '../features/call/HeldNotice';
 import { RefusedDevicesNotice } from '../features/call/RefusedDevicesNotice';
@@ -11,29 +11,40 @@ import { CallFoot, OverList } from '../features/call-status/styles.css';
 import { ReplacedWhileCalling } from '../features/replaced-identity';
 import { goesOn } from '../plugins/call/ongoingCall';
 import { useCallAboveChat } from '../hooks/useCallAboveChat';
+import { useCallRowInSight } from '../hooks/useCallRowInSight';
 import { useRoomCovered } from '../features/room/side-search/sideSearch';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { usePageCovered } from '../utils/pageCover';
 
-/** Tells the list of rooms how much of it the bar covers (`MobileLayout.css.ts`). */
-const useFootOverList = (over: boolean) =>
-  useCallback(
+/**
+ * Tells how high the bar is: `over` the list of rooms, which ends above it (`MobileLayout.css.ts`),
+ * or in place of a row that is `hidden` in its room (`Room.tsx`).
+ */
+const useFootHeight = (over: boolean, hidden: boolean) => {
+  const setFoot = useSetAtom(callFootAtom);
+  return useCallback(
     (foot: HTMLElement | null) => {
       const layout = foot?.parentElement;
-      if (!over || !foot || !layout) return undefined;
-      const measure = () =>
-        layout.style.setProperty('--call-foot', `${foot.getBoundingClientRect().height}px`);
+      if ((!over && !hidden) || !foot || !layout) return undefined;
+      const measure = () => {
+        const { height } = foot.getBoundingClientRect();
+        if (over) layout.style.setProperty('--call-foot', `${height}px`);
+        else setFoot(height);
+      };
       measure();
       const observer = new ResizeObserver(measure);
-      observer.observe(foot);
+      // With what keeps it clear of the system's own bar.
+      observer.observe(foot, { box: 'border-box' });
       return () => {
         observer.disconnect();
         layout.style.removeProperty('--call-foot');
+        setFoot(0);
       };
     },
-    [over]
+    [over, hidden, setFoot]
   );
+};
 
 export function CallStatusRenderer() {
   const callEmbed = useCallEmbed();
@@ -48,9 +59,11 @@ export function CallStatusRenderer() {
   const roomCovered = useRoomCovered();
   const listOpen = useMobileNavOpenValue() && screenSize === ScreenSize.Mobile;
 
-  // The call's own row of buttons is seen in its room, beside or above its chat, but not while the
-  // settings, the room's pins or mentions, or a small window's chat take its place: then the bar
-  // alone tells that the call goes on, and ends it.
+  // The bar is there while the call's own row of buttons is not in sight, whatever hides it: it alone
+  // tells then that the call goes on, and ends it. That is measured in the call's room; what is known
+  // to take the row's place there (the settings, the pins or mentions, a small window's chat, the list
+  // of rooms) counts at once.
+  const small = screenSize === ScreenSize.Mobile;
   const besideChat = screenSize === ScreenSize.Desktop || above;
   const inRoom =
     !!callEmbed &&
@@ -58,13 +71,15 @@ export function CallStatusRenderer() {
     !covered &&
     !roomCovered &&
     (!chat || besideChat);
-  // The list of rooms slides over a small window's room, which stays as it is under it: the bar
-  // lies over the list then.
+  const watched = inRoom && !listOpen;
+  const rowSeen = useCallRowInSight(watched);
+  const inSight = watched && rowSeen;
+  // The list slides over a small window's room, which stays as it is under it: the bar lies over
+  // the list then.
   const overList = inRoom && listOpen;
-  const inSight = inRoom && !listOpen;
-  const footRef = useFootOverList(overList);
+  const footRef = useFootHeight(overList, small && watched && !rowSeen);
 
-  if (!callEmbed || (screenSize === ScreenSize.Mobile && inSight)) return null;
+  if (!callEmbed || (small && inSight)) return null;
 
   return (
     <div ref={footRef} className={classNames(CallFoot, overList && OverList)}>

@@ -4,23 +4,12 @@
 // `call-layers` has what lies over what.
 import assert from 'node:assert/strict';
 import { ADA, ADA_CHAT, DECK, HARBOR, callSuite, eventually } from './support/callView.mjs';
+import { onScreen } from './support/callCovers.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
 const inHarbor = { at: `/home/${HARBOR}/`, phone: true };
 const inDeck = { at: `/home/${DECK}/`, phone: true };
-
-/** The size of the screen, which stays as the window gets another one: Playwright changes both. */
-const onScreen = (width, height) => ({
-  first: ({ context }) =>
-    context.addInitScript(
-      (sides) =>
-        Object.entries(sides).forEach(([side, px]) =>
-          Object.defineProperty(Screen.prototype, side, { configurable: true, get: () => px })
-        ),
-      { width, height }
-    ),
-});
 
 /**
  * The Android app around the page, as far as a call is concerned: it hears of the call

@@ -97,3 +97,15 @@ export const reached = async (page, name) => {
 };
 export const MUTE = /^(Mute|Unmute) Microphone$/;
 export const END = /^End$/;
+
+/** The size of the screen, which stays as the window gets another one: Playwright changes both. */
+export const onScreen = (width, height) => ({
+  first: ({ context }) =>
+    context.addInitScript(
+      (sides) =>
+        Object.entries(sides).forEach(([side, px]) =>
+          Object.defineProperty(Screen.prototype, side, { configurable: true, get: () => px })
+        ),
+      { width, height }
+    ),
+});

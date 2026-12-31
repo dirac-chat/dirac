@@ -26,7 +26,7 @@ import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { NoticePlaceContext } from '../../hooks/useNotice';
 import { noticePlace } from '../../state/notices';
 import { useCallEmbed } from '../../hooks/useCallEmbed';
-import { callChatAtom } from '../../state/callEmbed';
+import { callChatAtom, callFootAtom } from '../../state/callEmbed';
 import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../state/rooms';
 import { RoomToParents, StateEvent } from '../../../types/matrix/room';
 import { CallView } from '../call/CallView';
@@ -77,19 +77,23 @@ const useMeasuredWidth = () => {
 /** Lower than this a room with a call above its chat leaves out their headers. */
 const LOW_ROOM = 450;
 
-/** Whether what the ref is put on is lower than that inside. */
+/**
+ * Whether what the ref is put on is lower than that inside. A bar that comes because the call's
+ * buttons are out of sight does not count: they would be back without the headers, and it would go.
+ */
 const useLowRoom = (scale: number) => {
   const [low, setLow] = useState(false);
+  const foot = useAtomValue(callFootAtom);
   const ref = useCallback(
     (element: HTMLElement | null) => {
       if (!element) return undefined;
       const observer = new ResizeObserver(([{ contentRect }]) =>
-        setLow(contentRect.height < LOW_ROOM * scale)
+        setLow(contentRect.height + foot < LOW_ROOM * scale)
       );
       observer.observe(element);
       return () => observer.disconnect();
     },
-    [scale]
+    [scale, foot]
   );
   return [ref, low] as const;
 };

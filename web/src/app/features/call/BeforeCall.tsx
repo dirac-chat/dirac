@@ -1,5 +1,5 @@
 import React, { ReactNode, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   Badge,
   Box,
@@ -22,7 +22,7 @@ import { useRoomCall } from '../../hooks/useCall';
 import { useCallEmbed, useCallStart, useCallState } from '../../hooks/useCallEmbed';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { memberName, useMember } from '../../hooks/useMembers';
-import { callRefusedAtom } from '../../state/callEmbed';
+import { callRefusedAtom, callRowAtom } from '../../state/callEmbed';
 import { CallPreferences, turned } from '../../state/callPreferences';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
 import { addressLine, callBlocked, roomLine } from './callBlocked';
@@ -179,6 +179,7 @@ export function BeforeCall({ roomId, direct, canCall }: BeforeCallProps) {
   const members = useRoomCall(roomId)?.members ?? [];
   const facts = useCallFacts(roomId, canCall);
   const settings = useDesktopSettings();
+  const setRow = useSetAtom(callRowAtom);
   const start = useCallStart(direct);
   const [preferences, setPreferences] = useAtom(useCallPreferencesAtom());
   const { microphone, sound, video } = preferences;
@@ -201,6 +202,7 @@ export function BeforeCall({ roomId, direct, canCall }: BeforeCallProps) {
     <Narrow>
       <CallMembers roomId={roomId} members={members} />
       <SequenceCard
+        ref={setRow}
         className={css.Strip}
         variant="SurfaceVariant"
         radii="500"
