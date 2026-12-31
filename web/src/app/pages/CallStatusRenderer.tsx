@@ -59,10 +59,10 @@ export function CallStatusRenderer() {
   const roomCovered = useRoomCovered();
   const listOpen = useMobileNavOpenValue() && screenSize === ScreenSize.Mobile;
 
-  // The bar is there while the call's own row of buttons is not in sight, whatever hides it: it alone
-  // tells then that the call goes on, and ends it. That is measured in the call's room; what is known
-  // to take the row's place there (the settings, the pins or mentions, a small window's chat, the list
-  // of rooms) counts at once.
+  // The bar is there while the call's own row of buttons is not in sight, whatever pushes it out: it
+  // alone tells then that the call goes on, and ends it. That is measured in the call's room; what
+  // takes the row's place as a page (the settings, the pins or mentions, a small window's chat, the
+  // list of rooms) counts at once.
   const small = screenSize === ScreenSize.Mobile;
   const besideChat = screenSize === ScreenSize.Desktop || above;
   const inRoom =

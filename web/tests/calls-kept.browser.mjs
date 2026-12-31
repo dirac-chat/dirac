@@ -291,6 +291,118 @@ await callSuite((check) => {
     );
   }
 
+  /** Hears of every place the call has in between, too: one that is back a moment later counts. */
+  const watchPlace = async ({ page }, call) => {
+    await eventually(() => call.bar.count(), 0, 'no bar at first');
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      // Of this watch alone: one before it goes on looking.
+      const places = [];
+      window.callPlaces = places;
+      const holder = document.querySelector('[data-call-embed-container]');
+      const place = () => {
+        const { left, top, width, height } = holder.getBoundingClientRect();
+        return [left, top, width, height].map(Math.round).join();
+      };
+      const first = place();
+      const look = () => {
+        if (place() !== first) places.push(place());
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    return async (what) => {
+      await page.waitForTimeout(1_000);
+      assert.deepEqual(await page.evaluate(() => window.callPlaces.slice(0, 5)), [], what);
+      assert.equal(await call.bar.count(), 0, `${what}: no bar`);
+    };
+  };
+
+  for (const [width, height, chat] of [
+    [390, 844, false],
+    [683, 1032, false],
+    [683, 1032, true],
+  ]) {
+    check(
+      `a sheet or a dialog moves nothing of the call at ${width} by ${height}${
+        chat ? ' with its chat' : ''
+      }`,
+      { ...inHarbor, phone: true, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        if (chat) {
+          await view.button('Open Chat').first().tap();
+          await view.sees(view.message(PIER));
+        }
+        const still = await watchPlace(view, call);
+        const dialog = page.getByRole('dialog');
+        const menu = async () => {
+          await view.button('More options').first().tap();
+          await dialog.first().waitFor();
+        };
+        const shut = async (what) => {
+          await page.keyboard.press('Escape');
+          await eventually(() => dialog.count(), 0, `${what} is closed`);
+          await still(`after ${what}`);
+        };
+        await menu();
+        await still('the menu');
+        await shut('the menu');
+        await menu();
+        await dialog.getByRole('button', { name: 'Invite', exact: true }).tap();
+        await page.getByRole('dialog', { name: 'Invite people' }).waitFor();
+        await still('a dialog');
+        await shut('a dialog');
+      }
+    );
+  }
+
+  // Lower than these the call's row is under what floats over the message box.
+  for (const [width, height] of [
+    [561, 744],
+    [674, 700],
+  ]) {
+    check(
+      `what floats over the call's buttons moves nothing at ${width} by ${height}`,
+      { ...inHarbor, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        await view.button('Open Chat').first().click();
+        await view.sees(view.message(PIER));
+        const under = async () => (await reached(page, MUTE)).length === 0;
+
+        const opened = await watchPlace(view, call);
+        await page
+          .getByTestId('room-composer')
+          .getByLabel('Emoji', { exact: true })
+          .first()
+          .click();
+        await page.getByPlaceholder('Search').last().waitFor();
+        await eventually(under, true, 'the emoji board lies over the buttons');
+        await opened('the emoji board');
+        await page.keyboard.press('Escape');
+        await eventually(under, false, 'and is gone');
+        await opened('after the emoji board');
+
+        await view.composer.click();
+        for (let line = 0; line < 8; line += 1) {
+          await page.keyboard.type('more');
+          await page.keyboard.press('Shift+Enter');
+        }
+        const written = await watchPlace(view, call);
+        await page.keyboard.type('@');
+        await page.locator('[data-autocomplete-menu]').waitFor({ state: 'attached' });
+        await eventually(under, true, 'the suggestions lie over the buttons');
+        await written('the suggestions');
+        await page.keyboard.press('Backspace');
+        await eventually(under, false, 'and are gone');
+        await written('after the suggestions');
+      }
+    );
+  }
+
   check('light and dark change the look of the call alone', inHarbor, async (view, call) => {
     await view.page.emulateMedia({ colorScheme: 'light' });
     const same = await settled(view, call, () => call.start());
