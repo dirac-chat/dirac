@@ -67,6 +67,7 @@ import { failureText } from '../../utils/failureText';
 import { wasCancelled } from '../../utils/quietRetry';
 import { getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
+import { BeforeDrawn } from './timeline/BeforeDrawn';
 import { OlderFailed } from './timeline/TimelineDividers';
 import { UnreadFloat, LatestFloat } from './timeline/TimelineFloats';
 import { TimelineFrame, TimelineIntro } from './timeline/TimelineFrame';
@@ -373,6 +374,7 @@ export function RoomTimeline({
     placedLinkRef,
     highlightId,
     routeJump,
+    noteUntold,
   } = viewPlace;
   const pages = useTimelinePages({
     command,
@@ -745,6 +747,7 @@ export function RoomTimeline({
         live={live}
         over={
           <>
+            <BeforeDrawn act={() => noteUntold()} />
             {unreadTarget && focus.t === 'live' && (
               <UnreadFloat onJump={handleJumpToUnread} onMarkAsRead={handleMarkAsRead} />
             )}
