@@ -8,7 +8,7 @@ import { memberNameWithId, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { nameApart } from '../nameApart';
 import { KeptPreview, keptPreviewOf } from './eventPreviewText';
-import { rawEventQuery } from './rawEventQuery';
+import { eventItemQuery } from './eventItemQuery';
 
 /** The events of the timeline previews are shown in, by event ID. */
 export const ShownEventsContext = createContext<ReadonlyMap<string, EventItem> | undefined>(
@@ -37,16 +37,18 @@ const usePinnedEvents = (roomId: string): [ReadonlyMap<string, EventItem>, boole
 };
 
 /**
- * An event of a room as the homeserver has it, when no timeline here has
- * it: `undefined` while it loads, `null` on a miss.
+ * An event of a room when no timeline here has it: `undefined` while it
+ * loads, `null` on a miss.
  */
-const useRawEvent = (roomId: string, eventId: string, wanted: boolean): unknown => {
+const useLooseEvent = (
+  roomId: string,
+  eventId: string,
+  wanted: boolean
+): EventItem | null | undefined => {
   const account = useAccount();
   const command = useCommand();
   const { data } = useQuery({
-    ...rawEventQuery(account, roomId, eventId, (room, event) =>
-      command('event.raw', { roomId: room, eventId: event })
-    ),
+    ...eventItemQuery(account, roomId, eventId, command),
     enabled: wanted,
   });
   return data;
@@ -75,7 +77,7 @@ export function EventPreview({
   onClick,
 }: EventPreviewProps) {
   const shown = useContext(ShownEventsContext)?.get(eventId);
-  const event = useRawEvent(roomId, eventId, !shown && pinnedArrived && !pinned);
+  const event = useLooseEvent(roomId, eventId, !shown && pinnedArrived && !pinned);
   const [kept, setKept] = useState<KeptPreview>();
   const next = keptPreviewOf(kept, eventId, shown, pinned, event);
   if (next !== kept) setKept(next);

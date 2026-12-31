@@ -146,7 +146,10 @@ export const useRoomPackChoices = () => {
             return { id, roomId, stateKey, room, on: isOn(id), problem: problems[id] };
           })
       : [];
-    const nameOf = ({ content }: RoomPackChoice) => String(content?.pack?.display_name ?? '');
+    const nameOf = ({ content }: RoomPackChoice) => {
+      const name: unknown = content?.pack?.display_name;
+      return typeof name === 'string' ? name : '';
+    };
     return [
       ...found.sort(
         (a, b) =>

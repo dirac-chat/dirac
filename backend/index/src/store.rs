@@ -42,7 +42,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 8;
+const SCHEMA: i64 = 9;
 /// Set once the rooms not picked were read again for what syncs skipped
 /// (`Index::read_live_gaps_again`).
 const LIVE_GAPS_READ: &str = "live_gaps_read";
@@ -110,7 +110,9 @@ CREATE TABLE messages (
     edited_by TEXT,
     edited_ts INTEGER,
     -- The original body, JSON, once edited.
-    original TEXT
+    original TEXT,
+    -- Whether it came encrypted; NULL where that is not known.
+    came_encrypted INTEGER
 );
 CREATE INDEX messages_room_ts ON messages (room_id, ts);
 -- What a word search reads of each hit before it knows the hit is wanted.
@@ -154,7 +156,9 @@ CREATE TABLE edits (
     target TEXT NOT NULL,
     sender TEXT NOT NULL,
     ts INTEGER NOT NULL,
-    body TEXT NOT NULL
+    body TEXT NOT NULL,
+    -- Whether it came encrypted; NULL where that is not known.
+    came_encrypted INTEGER
 ) WITHOUT ROWID;
 CREATE INDEX edits_target ON edits (target);
 CREATE TABLE redacted (
@@ -372,24 +376,19 @@ impl Index {
             return Ok(());
         }
         refuse_newer(&self.conn)?;
-        // The forget not confirmed yet, and the invalidations applied, are
-        // new: the rest stays as it is.
-        if version == 7 {
+        // Since 7, the forget not confirmed yet, and the invalidations
+        // applied, are new; since 8, whether an event came encrypted, which
+        // is not known of what the index has already: the rest stays as it
+        // is.
+        if version == 7 || version == 8 {
             let tx = self.conn.transaction()?;
-            tx.execute_batch(
-                "ALTER TABLE closed ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0;",
-            )?;
-            tx.execute_batch(INVALIDATED_SQL)?;
-            // A choice already made is not the first one: text received
-            // before the next change of it counts only under it.
-            let settled: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'enabled')",
-                [],
-                |r| r.get(0),
-            )?;
-            if settled && number_in(&tx, CHOICE)? == 0 {
-                set_meta_in(&tx, CHOICE, "1")?;
+            if version == 7 {
+                add_invalidations(&tx)?;
             }
+            tx.execute_batch(
+                "ALTER TABLE messages ADD COLUMN came_encrypted INTEGER; \
+                 ALTER TABLE edits ADD COLUMN came_encrypted INTEGER;",
+            )?;
             tx.pragma_update(None, "user_version", SCHEMA)?;
             return tx.commit();
         }
@@ -2313,18 +2312,40 @@ fn count_out(tx: &Transaction<'_>, room_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The edit that counts for a message: the latest by its sender.
+/// What an index of schema 7 lacks: the forget not confirmed yet, and the
+/// invalidations applied.
+fn add_invalidations(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("ALTER TABLE closed ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0;")?;
+    tx.execute_batch(INVALIDATED_SQL)?;
+    // A choice already made is not the first one: text received before the
+    // next change of it counts only under it.
+    let settled: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'enabled')",
+        [],
+        |r| r.get(0),
+    )?;
+    if settled && number_in(tx, CHOICE)? == 0 {
+        set_meta_in(tx, CHOICE, "1")?;
+    }
+    Ok(())
+}
+
+/// The edit that counts for a message: the latest by its sender, but none
+/// known not to have come encrypted where the message is known to have
+/// (`encrypted`).
 fn latest_edit(
     tx: &Transaction<'_>,
     room_id: &str,
     target: &str,
     sender: &str,
+    encrypted: Option<bool>,
 ) -> Result<Option<Edit>> {
     tx.prepare_cached(
-        "SELECT event_id, room_id, ts, body FROM edits WHERE target = ?1 AND sender = ?2 \
-         AND room_id = ?3 ORDER BY ts DESC, event_id DESC LIMIT 1",
+        "SELECT event_id, room_id, ts, body, came_encrypted FROM edits WHERE target = ?1 \
+         AND sender = ?2 AND room_id = ?3 AND NOT (?4 IS 1 AND came_encrypted IS 0) \
+         ORDER BY ts DESC, event_id DESC LIMIT 1",
     )?
-    .query_row([target, sender, room_id], |r| {
+    .query_row(params![target, sender, room_id, encrypted], |r| {
         let body: String = r.get(3)?;
         Ok(Edit {
             event_id: r.get(0)?,
@@ -2333,6 +2354,7 @@ fn latest_edit(
             sender: sender.to_owned(),
             ts: r.get::<_, i64>(2)? as u64,
             body: serde_json::from_str(&body).unwrap_or_default(),
+            came_encrypted: r.get(4)?,
         })
     })
     .optional()
@@ -2349,7 +2371,13 @@ fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
     if known {
         return Ok(());
     }
-    let edit = latest_edit(tx, &message.room_id, &message.event_id, &message.sender)?;
+    let edit = latest_edit(
+        tx,
+        &message.room_id,
+        &message.event_id,
+        &message.sender,
+        message.came_encrypted,
+    )?;
     let (body, original, edited_by, edited_ts) = match &edit {
         Some(edit) => (
             &edit.body,
@@ -2363,9 +2391,9 @@ fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO messages (event_id, room_id, sender, ts, event_type, kind, msgtype, \
          thread_root, reply_to, content, text, mentions_me, mentions_room, has_url, \
-         edited_by, edited_ts, original, id) \
+         edited_by, edited_ts, original, id, came_encrypted) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18)",
+         ?18, ?19)",
     )?
     .execute(params![
         message.event_id,
@@ -2386,6 +2414,7 @@ fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
         edited_ts,
         original,
         id,
+        message.came_encrypted,
     ])?;
     write_body(tx, id, body, false)?;
     count_in(tx, &message.room_id, message.ts)
@@ -2427,13 +2456,14 @@ struct Target {
     edited_ts: Option<u64>,
     /// The body before any edit, JSON; `None` while unedited.
     original: Option<String>,
+    came_encrypted: Option<bool>,
 }
 
 /// The message `event_id` of `room_id`: a relation counts only within its
 /// room.
 fn target(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<Option<Target>> {
     tx.prepare_cached(
-        "SELECT id, sender, edited_by, edited_ts, original FROM messages \
+        "SELECT id, sender, edited_by, edited_ts, original, came_encrypted FROM messages \
          WHERE event_id = ?1 AND room_id = ?2",
     )?
     .query_row([event_id, room_id], |r| {
@@ -2443,6 +2473,7 @@ fn target(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<Option<
             edited_by: r.get(2)?,
             edited_ts: r.get::<_, Option<i64>>(3)?.map(|t| t as u64),
             original: r.get(4)?,
+            came_encrypted: r.get(5)?,
         })
     })
     .optional()
@@ -2491,8 +2522,8 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
     }
     let inserted = tx
         .prepare_cached(
-            "INSERT INTO edits (event_id, room_id, target, sender, ts, body) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+            "INSERT INTO edits (event_id, room_id, target, sender, ts, body, came_encrypted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
         )?
         .execute(params![
             edit.event_id,
@@ -2501,6 +2532,7 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
             edit.sender,
             edit.ts as i64,
             to_json(&edit.body),
+            edit.came_encrypted,
         ])?;
     if inserted == 0 {
         return Ok(());
@@ -2509,7 +2541,9 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
         // Applied when the message arrives.
         return Ok(());
     };
-    if target.sender != edit.sender {
+    if target.sender != edit.sender
+        || (target.came_encrypted == Some(true) && edit.came_encrypted == Some(false))
+    {
         return Ok(());
     }
     let newer = match (&target.edited_by, target.edited_ts) {
@@ -2896,7 +2930,7 @@ fn remove_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Resul
         && let Some(message) = target(tx, room_id, &target_id)?
         && message.edited_by.as_deref() == Some(event_id)
     {
-        match latest_edit(tx, room_id, &target_id, &sender)? {
+        match latest_edit(tx, room_id, &target_id, &sender, message.came_encrypted)? {
             Some(previous) => show_body(
                 tx,
                 message.id,

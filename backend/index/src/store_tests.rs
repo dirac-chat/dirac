@@ -20,6 +20,7 @@ fn body(text: &str) -> Body {
 
 fn message(id: &str, room: &str, sender: &str, ts: u64, text: &str) -> Message {
     Message {
+        came_encrypted: None,
         event_id: id.to_owned(),
         room_id: room.to_owned(),
         sender: sender.to_owned(),
@@ -34,6 +35,7 @@ fn message(id: &str, room: &str, sender: &str, ts: u64, text: &str) -> Message {
 
 fn edit(id: &str, target: &str, sender: &str, ts: u64, text: &str) -> Edit {
     Edit {
+        came_encrypted: None,
         event_id: id.to_owned(),
         room_id: ROOM.to_owned(),
         target: target.to_owned(),
@@ -1517,6 +1519,14 @@ fn an_index_from_a_newer_version_is_left_alone() {
         .unwrap();
     assert_eq!(count, 1);
     drop(conn);
+    // The version that wrote it opens it again, and finds what it had.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("PRAGMA user_version = {}", super::SCHEMA))
+        .unwrap();
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(find(&index, filter("kept words")), ids(&["$1"]));
+    drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -2601,6 +2611,227 @@ fn a_custom_emoji_is_named_from_the_rooms_searched_only() {
     assert!(aliases.is_empty(), "{aliases:?}");
 }
 
+/// A message and an edit of it, each encrypted or not, or not known.
+fn came(message: Option<bool>, edit: Option<bool>, n: u64) -> (Change, Change) {
+    let (said, edited) = (format!("$m{n}"), format!("$e{n}"));
+    (
+        Change::Message(Message {
+            came_encrypted: message,
+            ..self::message(&said, ROOM, BOB, n, &format!("zqxfirst{n:04}"))
+        }),
+        Change::Edit(Edit {
+            came_encrypted: edit,
+            ..self::edit(&edited, &said, BOB, 100 + n, &format!("zqxedited{n:04}"))
+        }),
+    )
+}
+
+/// An encrypted message is found by its encrypted edits, in whatever order
+/// they come; where one of the two is not known to have come encrypted or
+/// not, an edit counts as before.
+#[test]
+fn an_encrypted_message_is_found_by_its_encrypted_edits() {
+    let (yes, no) = (Some(true), Some(false));
+    let cases = [
+        (yes, yes, true),
+        (yes, no, false),
+        (yes, None, true),
+        (no, yes, true),
+        (no, no, true),
+        (no, None, true),
+        (None, yes, true),
+        (None, no, true),
+        (None, None, true),
+    ];
+    for edit_first in [false, true] {
+        let mut index = Index::in_memory().unwrap();
+        for (n, (message, edit, counts)) in (1u64..).zip(cases) {
+            let (message, edit) = came(message, edit, n);
+            let changes = if edit_first {
+                [edit, message]
+            } else {
+                [message, edit]
+            };
+            // Days apart, as far as the index can tell.
+            for change in changes {
+                apply(&mut index, vec![change]);
+            }
+            let found = |words: String| find(&index, filter(&words)) == ids(&[&format!("$m{n}")]);
+            assert_eq!(
+                found(format!("zqxedited{n:04}")),
+                counts,
+                "{n}, {edit_first}"
+            );
+            assert_eq!(
+                found(format!("zqxfirst{n:04}")),
+                !counts,
+                "{n}, {edit_first}"
+            );
+        }
+        // The edit before one that is deleted is the last that counts.
+        let sealed = |id: &str, ts: u64, came: bool, text: &str| {
+            Change::Edit(Edit {
+                came_encrypted: Some(came),
+                ..edit(id, "$m2", BOB, ts, text)
+            })
+        };
+        apply(
+            &mut index,
+            vec![
+                sealed("$older", 200, true, "zqxolder"),
+                sealed("$plain", 201, false, "zqxplain"),
+                sealed("$newer", 202, true, "zqxnewer"),
+            ],
+        );
+        assert_eq!(find(&index, filter("zqxnewer")), ids(&["$m2"]));
+        apply(
+            &mut index,
+            vec![Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$newer".to_owned(),
+            }],
+        );
+        assert_eq!(find(&index, filter("zqxolder")), ids(&["$m2"]));
+        assert_eq!(find(&index, filter("zqxplain")), Vec::<String>::new());
+    }
+}
+
+/// As the version before this one left an index.
+const AS_SCHEMA_8: &str = "ALTER TABLE messages DROP COLUMN came_encrypted; \
+     ALTER TABLE edits DROP COLUMN came_encrypted; PRAGMA user_version = 8;";
+
+/// The step from schema 8 keeps every row, and what was indexed before it is
+/// edited as before; what comes after goes by whether it came encrypted.
+#[test]
+fn an_index_of_schema_8_keeps_its_rows_and_their_edits() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-eight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    const ROWS: u64 = 500;
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        assert!(index.claim("@owner:test DEVICE").unwrap());
+        for n in 1..=ROWS {
+            let (message, edit) = came(None, None, n);
+            // One edited, one whose edit has yet to come, one whose edit
+            // came before it.
+            let changes = match n % 3 {
+                0 => vec![
+                    message,
+                    edit,
+                    Change::Reaction(reaction("$r", "$m3", ALICE, 9, "👍")),
+                ],
+                1 => vec![message],
+                _ => vec![edit],
+            };
+            apply(&mut index, changes);
+        }
+        index.conn.execute_batch(AS_SCHEMA_8).unwrap();
+    }
+    let count = |index: &Index, table: &str| -> i64 {
+        index
+            .conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    let version: i64 = index
+        .conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+    assert!(index.claim("@owner:test DEVICE").unwrap());
+    assert_eq!(
+        ["messages", "edits", "reactions"].map(|table| count(&index, table)),
+        [333, 333, 1]
+    );
+    let unknown = |table: &str| {
+        index
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE came_encrypted IS NOT NULL"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 0
+    };
+    assert!(unknown("messages") && unknown("edits"));
+    for n in 1..=ROWS {
+        let (said, edited) = (format!("zqxfirst{n:04}"), format!("zqxedited{n:04}"));
+        let all = ids(&[&format!("$m{n}")]);
+        let none = Vec::<String>::new();
+        let expected = match n % 3 {
+            0 => (none, all),
+            1 => (all, none),
+            _ => (none.clone(), none),
+        };
+        assert_eq!(
+            (find(&index, filter(&said)), find(&index, filter(&edited))),
+            expected,
+            "{n}"
+        );
+    }
+    // The other halves come now: known, beside rows that are not.
+    for n in [1, 2] {
+        let (message, edit) = came(Some(true), Some(false), n);
+        apply(&mut index, vec![if n == 1 { edit } else { message }]);
+        assert_eq!(
+            find(&index, filter(&format!("zqxedited{n:04}"))),
+            ids(&[&format!("$m{n}")])
+        );
+    }
+    let (message, edit) = came(Some(true), Some(false), ROWS + 1);
+    apply(&mut index, vec![message, edit]);
+    assert_eq!(
+        find(&index, filter(&format!("zqxfirst{:04}", ROWS + 1))),
+        ids(&[&format!("$m{}", ROWS + 1)])
+    );
+    // Opened again, nothing is left to do.
+    drop(index);
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(count(&index, "messages"), 335);
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A search on another connection answers while the step from schema 8 is
+/// under way, and after it.
+#[test]
+fn an_index_of_schema_8_is_searched_while_it_changes() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-during-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, BOB, 1, "zqxkept"))],
+        );
+        index.conn.execute_batch(AS_SCHEMA_8).unwrap();
+    }
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let matches = || -> i64 {
+        reader
+            .query_row(
+                "SELECT COUNT(*) FROM fts WHERE fts MATCH 'zqxkept'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(matches(), 1);
+    // The step does not wait for the search that is reading, nor end it.
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(matches(), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(matches(), 1);
+    assert_eq!(find(&index, filter("zqxkept")), ids(&["$1"]));
+    drop((index, reader));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn an_index_of_the_last_schema_keeps_what_it_holds() {
     let dir = std::env::temp_dir().join(format!("dirac-index-seven-{}", std::process::id()));
@@ -2621,7 +2852,9 @@ fn an_index_of_the_last_schema_keeps_what_it_holds() {
                 "DELETE FROM meta WHERE key = 'choice_epoch'; \
                  DROP TABLE invalidated; CREATE TABLE closed2 (room_id TEXT PRIMARY KEY) WITHOUT ROWID; \
                  INSERT INTO closed2 SELECT room_id FROM closed; DROP TABLE closed; \
-                 ALTER TABLE closed2 RENAME TO closed; PRAGMA user_version = 7;",
+                 ALTER TABLE closed2 RENAME TO closed; \
+                 ALTER TABLE messages DROP COLUMN came_encrypted; \
+                 ALTER TABLE edits DROP COLUMN came_encrypted; PRAGMA user_version = 7;",
             )
             .unwrap();
     }

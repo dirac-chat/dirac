@@ -21,7 +21,8 @@ function HistoryRow() {
   const { can } = useRoomHere();
   const change = useChangeState();
   const content = useStateContent(StateEvent.RoomHistoryVisibility);
-  const now = content && String(content.history_visibility ?? 'shared');
+  const stored = content?.history_visibility;
+  const now = content && (typeof stored === 'string' ? stored : 'shared');
   const { value, choose, busy, problem } = useChosenValue(now, (next) =>
     change(StateEvent.RoomHistoryVisibility, (stored) => ({
       ...stored,

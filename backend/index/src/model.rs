@@ -53,6 +53,9 @@ pub struct Message {
     pub thread_root: Option<String>,
     pub reply_to: Option<String>,
     pub body: Body,
+    /// Whether the event came encrypted; `None` where that is not known.
+    #[serde(default)]
+    pub came_encrypted: Option<bool>,
 }
 
 /// A reaction to a message.
@@ -80,6 +83,10 @@ pub struct Edit {
     pub ts: u64,
     /// The new content (`m.new_content`), read like a message's.
     pub body: Body,
+    /// Whether the edit came encrypted; `None` where that is not known. One
+    /// known not to have is none of a message known to have.
+    #[serde(default)]
+    pub came_encrypted: Option<bool>,
 }
 
 /// An event this device cannot read yet, kept to read again when its key
