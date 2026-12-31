@@ -59,6 +59,13 @@ test('a small foldable held upright keeps the call above over its keyboard', () 
   );
 });
 
+test('a window is as high as it is, though the screen is told of later', () => {
+  const at = (width: number, height: number) => ({ width, height, typing: true });
+  // A foldable that is opened, and a window that was low.
+  assert.equal(wholeHeight(840, at(360, 840), at(674, 841), { width: 360, height: 840 }), 841);
+  assert.equal(wholeHeight(480, at(820, 480), at(820, 1180), { width: 820, height: 480 }), 1180);
+});
+
 test('a tablet keeps the call above over its keyboard, also when it is turned', () => {
   assert.equal(
     afterTyping(

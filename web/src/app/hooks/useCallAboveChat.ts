@@ -36,7 +36,11 @@ export const wholeHeight = (
   // Upright, a window over its keyboard can be wider than it is high: its width alone tells.
   // Its width can be rounded up over the screen's.
   const most = now.width > Math.min(...sides) + 1 ? Math.min(...sides) : Math.max(...sides);
-  return Math.min(closedHeight(whole, last, now, Math.max(0, whole - last.height)), most);
+  // A window higher than that has it: the screen (of a foldable that is opened) is told of later.
+  return Math.min(
+    closedHeight(whole, last, now, Math.max(0, whole - last.height)),
+    Math.max(most, now.height)
+  );
 };
 
 let last: ViewportMeasure | undefined;
