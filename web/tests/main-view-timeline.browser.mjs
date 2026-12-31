@@ -631,7 +631,7 @@ await mainViewSuite((check) => {
       { where: 'beside a linked message', held: true },
       { where: 'where the user has scrolled to', held: false },
     ])
-      for (const { as, shorter, within = false, drawn = false } of [
+      for (const { as, shorter, within = false, drawn = false, grows = true } of [
         { as: 'as it grows', shorter: 0 },
         { as: 'as it grows and a keyboard opens', shorter: 200 },
         // In a frame the browser tells of a scroll first, then of new sizes: of one the page
@@ -643,6 +643,14 @@ await mainViewSuite((check) => {
           shorter: 0,
           within: true,
           drawn: true,
+        },
+        // No size changes: only what the app draws can put the view back.
+        {
+          as: 'as the app draws in that frame',
+          shorter: 0,
+          within: true,
+          drawn: true,
+          grows: false,
         },
       ])
         check(
@@ -659,7 +667,7 @@ await mainViewSuite((check) => {
             }
             // As an edit is opened: all of it in the same moment.
             const { text, soon } = await view.timeline.evaluate(
-              async (timeline, { less, waits, draws, room }) => {
+              async (timeline, { less, waits, draws, grow, room }) => {
                 if (draws) await new Promise((done) => requestAnimationFrame(done));
                 const frame = waits && new Promise((done) => requestAnimationFrame(done));
                 // The app draws what it hears in the next frame, after what waits for that already.
@@ -680,12 +688,12 @@ await mainViewSuite((check) => {
                 if (!(row instanceof HTMLElement) || !(timeline instanceof HTMLElement)) {
                   throw new Error('No row is cut off');
                 }
-                row.style.paddingBottom = '90px';
+                if (grow) row.style.paddingBottom = '90px';
                 if (less) timeline.style.maxHeight = `${timeline.clientHeight - less}px`;
                 row.scrollIntoView({ block: 'end' });
                 return { text: row.innerText.match(/Trail note \d+/)?.[0], soon };
               },
-              { less: shorter, waits: within, draws: drawn, room: TRAIL }
+              { less: shorter, waits: within, draws: drawn, grow: grows, room: TRAIL }
             );
             if (soon) console.log('The app drew before the page scrolled');
             await view.page.evaluate(
@@ -696,7 +704,7 @@ await mainViewSuite((check) => {
             const box = await view.message(text).boundingBox();
             const frame = await view.timeline.boundingBox();
             const below = frame.y + frame.height - (box.y + box.height);
-            assert.ok(below >= 85, `${text} has the ${below} px below it in view`);
+            assert.ok(below >= (grows ? 85 : -1), `${text} has the ${below} px below it in view`);
           }
         );
 
