@@ -64,13 +64,20 @@ export const iosApp = async ({
     ...(derivedData ? { 'appium:derivedDataPath': derivedData } : {}),
     ...(headless ? { 'appium:isHeadless': true } : {}),
   };
-  // The first one on a machine also builds and installs what drives the simulator.
-  // Where that took too long, it is there for the second.
-  const start = () => webdriver(url).session(capabilities, 290_000);
-  const session = await start().catch((error) => {
-    if (!/timeout/i.test(error.message)) throw error;
-    return start();
-  });
+  // The first one on a machine also builds and installs what drives the simulator. Where that took
+  // too long, it goes on there and keeps the simulator for a while, and is done for a later one.
+  const start = async (more) => {
+    try {
+      return await webdriver(url).session(capabilities, 290_000);
+    } catch (error) {
+      if (more === 0 || !/timeout|to be released/i.test(error.message)) throw error;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20_000);
+      });
+      return start(more - 1);
+    }
+  };
+  const session = await start(8);
   const native = (name, args = {}) =>
     session.command('POST', '/execute/sync', { script: `mobile: ${name}`, args: [args] });
   const toContext = (name) => session.command('POST', '/context', { name });

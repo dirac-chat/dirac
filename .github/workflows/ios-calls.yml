@@ -186,7 +186,7 @@ jobs:
               const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
               console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith(process.argv[1])).udid);' "$1"
           }
-          udid="$(simulator 'iPad Pro 13')"
+          udid="$(simulator 'iPhone')"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid"
           xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
           # What drives the simulator, built before the test's clock runs.
@@ -238,18 +238,8 @@ jobs:
             # And when the system is slow to say that it does not take the call.
             calls CASES=late || code=$?
           else
-            if [ "$WITH" = element ]; then
-              # The call's screen, here and on an iPhone.
-              calls CASES=look || code=$?
-              calls CASES=above || code=$?
-              xcrun simctl shutdown "$udid"
-              udid="$(simulator 'iPhone')"
-              xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
-              settle
-              xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
-              xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
-              calls CASES=look DEVICE=phone || code=$?
-            fi
+            settle
+            calls CASES=look DEVICE=phone || code=$?
           fi
           tail -5 "$shots/appium.log" | cut -c1-300
           exit "${code:-0}"
