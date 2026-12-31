@@ -395,7 +395,8 @@ export class TimelinePlace {
     if (!this.fromBottom) {
       const from = scroll.scrollTop;
       const by = scroll.scrollHeight - scroll.clientHeight - from;
-      if (keepsScroll && Math.abs(by) < 1) return;
+      // Already there: a move just made is still watched, its position can yet come late.
+      if ((keepsScroll || this.moved) && Math.abs(by) < 1) return;
       this.forgetMove();
       if (keepsScroll) scrollWithRows(scroll, by);
       else scrollToBottom(scroll, 'instant');
