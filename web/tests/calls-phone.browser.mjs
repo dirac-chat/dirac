@@ -10,6 +10,18 @@ const RAIN = 'Rain is due tonight';
 const inHarbor = { at: `/home/${HARBOR}/`, phone: true };
 const inDeck = { at: `/home/${DECK}/`, phone: true };
 
+/** The size of the screen, which stays as the window gets another one: Playwright changes both. */
+const onScreen = (width, height) => ({
+  first: ({ context }) =>
+    context.addInitScript(
+      (sides) =>
+        Object.entries(sides).forEach(([side, px]) =>
+          Object.defineProperty(Screen.prototype, side, { configurable: true, get: () => px })
+        ),
+      { width, height }
+    ),
+});
+
 /**
  * The Android app around the page, as far as a call is concerned: it hears of the call
  * (`window.phoneShell.told`), and says whether a phone call holds it (`phoneShell.phoneCall(true)`), also
@@ -179,6 +191,33 @@ await callSuite((check) => {
     await view.sees(view.message(PIER));
   });
 
+  check(
+    'a phone turned with its keyboard open keeps the chat alone',
+    { ...inHarbor, ...onScreen(412, 915) },
+    async (view, call) => {
+      const { page } = view;
+      await page.setViewportSize({ width: 412, height: 915 });
+      await call.start();
+      const mark = await call.mark();
+      await view.button('Open Chat').tap();
+      await view.sees(view.message(PIER));
+      await view.composer.tap();
+      // The keyboard upright, a moment without it, the keyboard on its side, and closed.
+      for (const [width, height] of [
+        [412, 579],
+        [915, 388],
+        [915, 200],
+        [915, 412],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.waitForTimeout(120);
+        await call.sees(false, `no call over the chat at ${width} by ${height}`);
+      }
+      await view.sees(view.message(PIER));
+      assert.equal(await call.mark(), mark);
+    }
+  );
+
   // The keyboard makes the window of an Android tablet lower: 8 inches, upright and on its side.
   for (const [width, height, keyboard] of [
     [800, 1280, 420],
@@ -186,7 +225,7 @@ await callSuite((check) => {
   ]) {
     check(
       `the keyboard leaves a call above its chat at ${width} by ${height}`,
-      { ...inHarbor, screen: { viewport: { width, height }, screen: { width, height } } },
+      { ...inHarbor, ...onScreen(width, height), screen: { viewport: { width, height } } },
       async (view, call) => {
         const { page } = view;
         await call.start();

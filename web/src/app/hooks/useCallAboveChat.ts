@@ -21,8 +21,23 @@ const measure = (): ViewportMeasure => ({
   typing: isTyping(),
 });
 
+/**
+ * The window's height with the on-screen keyboard closed, after a resize from
+ * `last` to `now`, and never more than the screen has that way: a phone turned
+ * with its keyboard open gets that of the other side added (`closedHeight`).
+ */
+export const wholeHeight = (
+  whole: number,
+  last: ViewportMeasure,
+  now: ViewportMeasure,
+  screen: { width: number; height: number }
+): number => {
+  const sides = [screen.width, screen.height];
+  const most = now.width > now.height ? Math.min(...sides) : Math.max(...sides);
+  return Math.min(closedHeight(whole, last, now, Math.max(0, whole - last.height)), most);
+};
+
 let last: ViewportMeasure | undefined;
-/** The window's height with the on-screen keyboard closed. */
 let whole = 0;
 let fits = false;
 const listeners = new Set<() => void>();
@@ -30,10 +45,7 @@ const listeners = new Set<() => void>();
 const read = () => {
   const now = measure();
   // Without an on-screen keyboard a window is as low as it is made.
-  whole =
-    last && mobileOrTablet()
-      ? closedHeight(whole, last, now, Math.max(0, whole - last.height))
-      : now.height;
+  whole = last && mobileOrTablet() ? wholeHeight(whole, last, now, window.screen) : now.height;
   last = now;
   const scale = getRoomScale();
   const next = fitsCallAboveChat(document.body.clientWidth / scale, whole / scale);
