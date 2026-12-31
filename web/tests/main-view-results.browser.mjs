@@ -465,6 +465,28 @@ await mainViewSuite((check) => {
     )
   );
 
+  check(
+    'a message that is open in its room already opens in the thread it starts',
+    {
+      at: `/home/${HARBOR}/$planks?search=1&mode=encrypted&term=pier`,
+      world: [
+        ...inIndex(HARBOR),
+        ['setFindings', [found('planks', 'The pier')]],
+        starts(HARBOR, '$planks'),
+      ],
+    },
+    async (view) => {
+      await view.button('Keep off').click();
+      await view.message('Two berths need planks').waitFor();
+      await opens(view, 'planks').waitFor();
+      await view.page.waitForTimeout(300);
+      assert.ok(!address(view).includes('thread='), 'its own address asks for no thread');
+      await opens(view, 'planks').click();
+      await view.page.getByTestId('thread-header').waitFor();
+      assert.match(address(view), /thread=\$planks/);
+    }
+  );
+
   /** The Trail's messages, more than it loads by itself as it opens. */
   const longTrail = [
     'history',
