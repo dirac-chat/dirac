@@ -894,6 +894,33 @@ await callSuite((check) => {
       await view.world('setReplaced', HARBOR, [DOV]);
       await pressed;
       assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+
+      // The keyboard closes, and what stands there comes to another place.
+      const moved = page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const share = () =>
+              Array.from(document.querySelectorAll('button')).find(
+                (one) => one.textContent === 'Share Anyway'
+              );
+            const { top } = share().getBoundingClientRect();
+            const look = () => {
+              const now = share()?.getBoundingClientRect().top;
+              if (now === undefined || Math.abs(now - top) < 5) requestAnimationFrame(look);
+              // Once it is drawn there.
+              else
+                requestAnimationFrame(() => {
+                  share().click();
+                  resolve(now - top);
+                });
+            };
+            look();
+          })
+      );
+      await page.setViewportSize({ width: 960, height: 600 });
+      assert.ok(Math.abs(await moved) >= 5);
+      await page.waitForTimeout(700);
+      assert.deepEqual(await view.asked('user.giveUpVerification'), [], 'nor as it moves');
       await view.button('Share Anyway').last().tap();
       await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
     }

@@ -8,6 +8,7 @@ import { eventually, mainViewSuite } from './support/mainView.mjs';
 const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
 const [ADA, CLEO, DOV] = ['ada', 'cleo', 'dov'].map((name) => `@${name}:example.org`);
+const ME = '@robin:example.org';
 const PIER = 'See you at the pier';
 const TEXT = 'Yes, it hangs behind the door';
 const at = `/home/${HARBOR}`;
@@ -62,6 +63,45 @@ const fits = async (view, place) => {
   });
 };
 
+/** As a person does, who saw it come: a press right then was not meant for it. */
+const sendAnyway = async (place) => {
+  const button = place.getByRole('button', { name: 'Send Anyway', exact: true });
+  await button.waitFor();
+  await button.page().waitForTimeout(600);
+  await button.click();
+};
+/**
+ * Presses, in the first frame that has it, the Send Anyway that comes where `place` begins.
+ */
+const pressAsItComes = async (view, place, act) => {
+  const { x, y, width, height } = await place.boundingBox();
+  const pressed = view.page.evaluate(
+    ({ left, top }) =>
+      new Promise((resolve) => {
+        const look = () => {
+          const button = document.elementFromPoint(left, top)?.closest('button');
+          const there = Array.from(document.querySelectorAll('button')).some(
+            (one) => one.textContent === 'Send Anyway'
+          );
+          if (!there) {
+            requestAnimationFrame(look);
+            return;
+          }
+          button?.click();
+          resolve(button?.textContent);
+        };
+        look();
+      }),
+    { left: x + Math.min(40, width / 2), top: y + height / 2 }
+  );
+  await act();
+  assert.equal(await pressed, 'Send Anyway', 'it comes there');
+  await view.page.waitForTimeout(500);
+  assert.deepEqual(await view.asked('user.giveUpVerification'), [], 'nothing is given out');
+  await sendAnyway(view.page);
+  await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+};
+
 await mainViewSuite((check) => {
   for (const phone of [false, true]) {
     for (const theme of pictures ? ['light', 'dark'] : ['light']) {
@@ -91,7 +131,7 @@ await mainViewSuite((check) => {
             await view.page.keyboard.press('Escape');
           }
 
-          await held(view).getByRole('button', { name: 'Send Anyway', exact: true }).click();
+          await sendAnyway(held(view));
           await held(view).waitFor({ state: 'detached' });
           await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
           assert.deepEqual(await view.asked('timeline.retry'), []);
@@ -159,7 +199,7 @@ await mainViewSuite((check) => {
     await eventually(async () => (await held(view).innerText()).includes('Cleo Marsh'), false);
     await view.world('setReplaced', HARBOR, [ADA, DOV]);
     await names(held(view), 'Ada Quill', 'Dov Ashby');
-    await held(view).getByRole('button', { name: 'Send Anyway', exact: true }).click();
+    await sendAnyway(held(view));
     await view.askedFor('user.giveUpVerification', { userIds: [ADA, DOV] });
   });
 
@@ -214,7 +254,7 @@ await mainViewSuite((check) => {
         await notice.getByRole('button', { name: 'Verify Again', exact: true }).click();
         await asksAgain(view);
 
-        await notice.getByRole('button', { name: 'Send Anyway', exact: true }).click();
+        await sendAnyway(notice);
         await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
         await notice.getByText('were sent to 2 of').waitFor();
         await view.askedFor('room.shareHistory', { roomId: LEDGER, userId: DOV });
@@ -222,6 +262,115 @@ await mainViewSuite((check) => {
       }
     );
   }
+
+  for (const phone of [false, true]) {
+    const where = phone ? 'phone' : 'desktop';
+    check(
+      `a press meant for another button of the card sends no keys: ${where}`,
+      { at, phone },
+      async (view) => {
+        await view.message(PIER).waitFor();
+        await view.world('push', HARBOR, { id: '$dov', sender: DOV, text: 'New phone' });
+        await view.timeline
+          .locator('[data-item-id="$dov"]')
+          .getByRole('button', { name: /^Profile of/ })
+          .click();
+        const card = view.page.getByTestId('user-profile');
+        const write = card.getByRole('button', { name: 'Message', exact: true });
+        await write.waitFor();
+        await view.page.waitForTimeout(700);
+        const share = { t: 'identityReplaced' };
+        await pressAsItComes(view, write, () =>
+          view.world('setHeldHistory', HARBOR, [{ userId: DOV, share }])
+        );
+      }
+    );
+  }
+
+  check('a press on its way to Cancel sends no held message', { at, phone: true }, async (view) => {
+    await replace(view, DOV);
+    const since = await view.page.evaluate(() => Date.now() - 60_000);
+    const sendState = { t: 'pending', since };
+    await view.world('push', HARBOR, {
+      id: 'late',
+      eventId: null,
+      sender: ME,
+      text: TEXT,
+      sendState,
+    });
+    const cancel = view.timeline.getByRole('button', { name: 'Cancel', exact: true });
+    await cancel.waitFor();
+    await view.page.waitForTimeout(700);
+    const reason = { t: 'identityReplaced', userIds: [DOV] };
+    await pressAsItComes(view, cancel, () =>
+      view.world('patch', HARBOR, 'late', { sendState: { t: 'failed', reason, error: '' } })
+    );
+  });
+
+  check('a press sends no held message as its button moves', { at }, async (view) => {
+    await replace(view, DOV);
+    await send(view, TEXT);
+    const button = held(view).getByRole('button', { name: 'Send Anyway', exact: true });
+    await button.waitFor();
+    await view.page.waitForTimeout(600);
+    // The page is told of the press before it draws anything.
+    await button.evaluate((one) => {
+      one.closest('[data-send-state]').style.marginLeft = '40px';
+      one.click();
+    });
+    await view.page.waitForTimeout(600);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+    // Nor right after a move that the page has drawn.
+    await button.evaluate(
+      (one) =>
+        new Promise((resolve) => {
+          one.closest('[data-send-state]').style.marginLeft = '';
+          setTimeout(() => {
+            one.click();
+            resolve();
+          }, 120);
+        })
+    );
+    await view.page.waitForTimeout(600);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+    // Once it has stood there for a while, the first press counts.
+    await button.evaluate((one) => {
+      one.closest('[data-send-state]').style.marginLeft = '40px';
+    });
+    await view.page.waitForTimeout(600);
+    await button.click();
+    await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+  });
+
+  check('a press gives up nobody who has just come', { at, phone: true }, async (view) => {
+    await replace(view, DOV);
+    await send(view, TEXT);
+    const button = held(view).getByRole('button', { name: 'Send Anyway', exact: true });
+    await button.waitFor();
+    await view.page.waitForTimeout(600);
+    const moved = button.evaluate(
+      (one) =>
+        new Promise((resolve) => {
+          const { left, top } = one.getBoundingClientRect();
+          const look = () => {
+            if (!one.closest('[data-send-state]').textContent.includes('Cleo')) {
+              requestAnimationFrame(look);
+              return;
+            }
+            const now = one.getBoundingClientRect();
+            one.click();
+            resolve([now.left - left, now.top - top]);
+          };
+          look();
+        })
+    );
+    await view.world('setReplaced', HARBOR, [CLEO]);
+    assert.deepEqual(await moved, [0, 0], 'the button stays where it was');
+    await view.page.waitForTimeout(600);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+    await button.click();
+    await view.askedFor('user.giveUpVerification', { userIds: [CLEO] });
+  });
 
   // The page was loaded anew since the invitation: it has only what the backend says.
   check('keys that could not go say so on the card', { at }, async (view) => {
@@ -267,9 +416,9 @@ await mainViewSuite((check) => {
     await replace(view, DOV);
     await send(view, TEXT);
     await view.world('refuseOnce', 'user.giveUpVerification', 'The store is busy', 'internal');
-    await held(view).getByRole('button', { name: 'Send Anyway', exact: true }).click();
+    await sendAnyway(held(view));
     await names(held(view), 'The store is busy');
-    await held(view).getByRole('button', { name: 'Send Anyway', exact: true }).click();
+    await sendAnyway(held(view));
     await held(view).waitFor({ state: 'detached' });
   });
 });

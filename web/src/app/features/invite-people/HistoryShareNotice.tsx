@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { Box, Button, color, Spinner, Text } from 'folds';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { Act } from '../../components/act';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { BreakWord } from '../../styles/Text.css';
 import { useHistoryShare } from '../../state/hooks/historyShare';
 import { historyShareDone, historyShareText } from '../../state/historyShare';
@@ -37,12 +38,16 @@ function Held({
         </Text>
       )}
       <Box gap="200" wrap="Wrap">
-        <Act
-          busy={busy || going}
-          onClick={() => run(() => command('user.giveUpVerification', { userIds: [userId] }))}
-        >
-          Send Anyway
-        </Act>
+        {/* It comes by itself into a card or a dialog, where other buttons were. */}
+        <MeantPresses comes offered={userId}>
+          <Act
+            acts
+            busy={busy || going}
+            onClick={() => run(() => command('user.giveUpVerification', { userIds: [userId] }))}
+          >
+            Send Anyway
+          </Act>
+        </MeantPresses>
         {!verifyBeside && (
           <Act disabled={busy || going} onClick={() => run(() => verifyAgain(userId))}>
             Verify Again
