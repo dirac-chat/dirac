@@ -595,6 +595,8 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // What Android started in the old process at its very end is started again.
   assert.match(RESTART, /if \(late == null\) oldIsGone\(ended\) else startDropped\(opening\)/);
   assert.match(RESTART, /val start = Intent\(next\)\.addCategory\(HANDED\)[\s\S]*?if \(cleared\) start\.flags = start\.flags and Intent\.FLAG_ACTIVITY_CLEAR_TASK\.inv\(\)\s*else start\.addFlags\(Intent\.FLAG_ACTIVITY_CLEAR_TASK\)/);
+  // One window does not slide past the other where Android would do that.
+  assert.match(RESTART, /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) \{\s*start\.addFlags\(Intent\.FLAG_ACTIVITY_NO_ANIMATION\)\s*\}[\s\S]*?startActivity\(start\)/);
   assert.match(RESTART, /if \(!created && intent\.hasCategory\(HANDED\) && \(!opens \|\| opened\)\) return false/);
   assert.match(created, /if \(!Restart\.accepts\(intent, false\)\) return[\s\S]*DiracNotifications\.offerTap\(intent\)/);
   // An opening the old process was still given is handed on before it ends.

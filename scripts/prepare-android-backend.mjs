@@ -852,6 +852,11 @@ class Restart : ComponentActivity() {
     // intent: it goes with its task.
     if (cleared) start.flags = start.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK.inv()
     else start.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    // From 13 on the new window would slide in as this one slides out, and
+    // Android's own background, in the system's theme, show between them.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      start.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+    }
     // It stays on screen until the new start's window covers it; then, no
     // longer seen, it finishes and its process ends.
     starts += 1
