@@ -49,6 +49,23 @@ const boxOf = async (locator) => {
   assert.ok(box, 'it has a place');
   return box;
 };
+/** Marks the parts of the room on the page. */
+const mark = (view) =>
+  view.page.evaluate(() => {
+    const parts = [
+      '[data-testid="timeline"]',
+      '[data-testid="timeline"] [data-message-id]',
+      '[data-testid="room-composer"]',
+      '[data-room-composer] [contenteditable]',
+    ];
+    /** @type {any} */ (window).marked = parts.map((part) => document.querySelector(part));
+  });
+/** Whether they all are the ones on the page still. */
+const areMarked = (view) =>
+  view.page.evaluate(() =>
+    /** @type {any} */ (window).marked.map((part) => !!part && part.isConnected)
+  );
+const ALL = [true, true, true, true];
 const near = (a, b, what, by = 1) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a}, not ${b}`);
 
 await mainViewSuite((check) => {
@@ -175,6 +192,52 @@ await mainViewSuite((check) => {
     assert.equal(await written(view), 'Early words');
     assert.ok(await inBox(view), 'the box keeps the focus');
     assert.deepEqual(await boxOf(view.composer), waits, 'and its place');
+  });
+
+  check('what is told of the room again leaves everything in place', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await view.page.keyboard.type('Half a sentence');
+    await mark(view);
+    const before = await boxOf(view.timeline);
+    const loads = (await view.asked('timeline.paginate')).length;
+    await view.world('change', HARBOR, { topic: 'Planks and nails' });
+    await view.world('setPowers', HARBOR, { users_default: 0, events_default: 0 });
+    await view.world('resendMembers', HARBOR);
+    await view.world('interrupt', HARBOR);
+    await view.world('resume', HARBOR);
+    await view.world('interruptLists');
+    await view.world('resendLists');
+    await view.page.setViewportSize({ width: 1000, height: 700 });
+    await view.page.setViewportSize({ width: 390, height: 700 });
+    await view.page.setViewportSize({ width: 1280, height: 800 });
+    await view.page.waitForTimeout(500);
+    assert.deepEqual(await areMarked(view), ALL, 'the same parts');
+    assert.equal(await written(view), 'Half a sentence');
+    assert.ok(await inBox(view), 'the box keeps the focus');
+    assert.deepEqual(await boxOf(view.timeline), before, 'and all of it its place');
+    assert.equal((await view.asked('timeline.paginate')).length, loads, 'nothing loads anew');
+  });
+
+  check('a thread takes the same message box, a room keeps its words', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, oak);
+    await view.composer.click();
+    await view.page.keyboard.type('Half a sentence');
+    await mark(view);
+    await view.page.locator('[data-thread-id="$order"]').click();
+    await header(view).waitFor();
+    assert.equal((await areMarked(view)).at(-1), true, 'the thread has the same box');
+    assert.equal(await written(view), '', 'with words of its own');
+    await view.button('Back to the room').click();
+    await header(view).waitFor({ state: 'detached' });
+    assert.equal((await areMarked(view)).at(-1), true, 'and so has the room');
+    await eventually(() => written(view), 'Half a sentence');
+    await view.openRoom('Trail Notes');
+    await eventually(() => written(view), '');
+    await view.row('Harbor Plans').click();
+    await view.message(PIER).waitFor();
+    await eventually(() => written(view), 'Half a sentence', 'the words wait in their room');
   });
 
   for (const { where, start, says, name } of [

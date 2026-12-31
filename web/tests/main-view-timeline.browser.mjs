@@ -612,6 +612,30 @@ await mainViewSuite((check) => {
     );
 
     check(
+      `what is sent after scrolling down from a linked message is seen${on}`,
+      { screen },
+      async (view) => {
+        await openAwayFromNewest(view);
+        await eventually(async () => {
+          await scrollDown(view);
+          return isLive(view);
+        }, true);
+        await view.sees(view.message('Late note 60'), 'the newest message');
+        const named = () => view.page.evaluate(() => decodeURIComponent(window.location.href));
+        assert.match(await named(), /\$late-40/, 'the address keeps the linked message');
+        await view.page.evaluate(() =>
+          document.querySelector('[data-testid="timeline"]')?.scrollBy(0, -500)
+        );
+        await eventually(() => view.inSight(view.message('Late note 60')), false);
+        await view.composer.click();
+        await view.page.keyboard.type('Seen it');
+        await view.page.keyboard.press('Enter');
+        await view.sees(view.message('Seen it'), 'what was sent');
+        await eventually(async () => /\$late-40/.test(await named()), false, 'the address let go');
+      }
+    );
+
+    check(
       `messages that come as the view gets shorter below a linked one are followed${on}`,
       { screen },
       async (view) => {
