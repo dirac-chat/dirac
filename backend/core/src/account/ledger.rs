@@ -1484,10 +1484,15 @@ pub(crate) struct Book {
     /// check before it publishes.
     #[cfg(test)]
     pub forget_before_publishing: std::sync::atomic::AtomicBool,
-    /// Tests: runs once the next count has made every check before it
-    /// publishes, right before it takes the lock it publishes under.
+    /// Tests: runs once the next count, or the next record restored, has made
+    /// every check before it publishes, right before it takes the lock it
+    /// publishes under.
     #[cfg(test)]
     pub before_publishing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Tests: runs as a list has the room's state, before it looks at the
+    /// marks made here (`Book::shown`).
+    #[cfg(test)]
+    pub before_marks: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Tests: how many counts found a sync applied in part, and published
     /// nothing.
     #[cfg(test)]
@@ -1579,6 +1584,8 @@ impl Default for Book {
             #[cfg(test)]
             before_publishing: Mutex::default(),
             #[cfg(test)]
+            before_marks: Mutex::default(),
+            #[cfg(test)]
             skipped_unsettled: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -1591,11 +1598,21 @@ impl Book {
     /// for nothing; the count that follows refines it.
     pub async fn shown(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         let mut counting = self.shown_or_guessed(room, rules).await;
+        #[cfg(test)]
+        if let Some(before) = self.before_marks.lock().unwrap().take() {
+            before();
+        }
         // A room not counted yet goes by the marks made here as well: one the
         // user cleared before a close, say, that the homeserver has still.
+        // With what is published now: a mark may have come and gone since it
+        // was read above, and under its lock none does (`Book::show_mark`).
+        let published = self.published.lock().unwrap();
         if let Some(marked) = self.marks.of(room.room_id()) {
             counting.marked_unread = Some(marked);
+        } else if let Some(now) = published.get(room.room_id()) {
+            counting.marked_unread = now.marked_unread;
         }
+        drop(published);
         counting
     }
 
@@ -2410,15 +2427,6 @@ impl Book {
             own_newest: restored.own_newest.clone(),
             ..Memory::default()
         };
-        // A read of the run before that the homeserver has not taken is not
-        // in the record: the room shows as it left it from the start. So
-        // with a mark it cleared.
-        for read in self.own.of(room_id).on_their_way() {
-            restored.counting.take_read(read);
-        }
-        if let Some(marked) = self.marks.of(room_id) {
-            restored.counting.marked_unread = Some(marked);
-        }
         if self.published(room_id).is_some() {
             return None;
         }
@@ -2437,6 +2445,7 @@ impl Book {
         // So the room is counted from the stores as well. Where they hold the
         // last sync of the run before in part, its receipts are there before
         // its events: that counts too little, and never what is read.
+        let mut reads_in = 0;
         if (self.own.of(room_id).sending() || self.marks.sending(room_id))
             && applied.state.settled()
             && let Some(counted) = self
@@ -2448,6 +2457,11 @@ impl Book {
                 marked_unread: restored.counting.marked_unread,
                 ..counted
             };
+            reads_in = memory.own_applied;
+        }
+        #[cfg(test)]
+        if let Some(before) = self.before_publishing.lock().unwrap().take() {
+            before();
         }
         {
             let mut published = self.published.lock().unwrap();
@@ -2457,6 +2471,21 @@ impl Book {
                 || self.forgotten.lock().unwrap().contains(room_id)
             {
                 return None;
+            }
+            // A read of the run before that the homeserver has not taken is
+            // not in the record: the room shows as it left it from the start.
+            // So with a mark it cleared. Those of this moment: the user may
+            // have read or marked the room while the record was read, and
+            // the homeserver may have taken that already.
+            let reads = self.own.of(room_id).reads;
+            for read in reads.iter().filter(|read| read.id > reads_in) {
+                restored.counting.take_read(read);
+            }
+            if let Some(marked) = self.marks.of(room_id) {
+                restored.counting.marked_unread = Some(marked);
+            } else if self.marks.marked_here(room_id) {
+                // Taken, and the room's info has it: newer than the record.
+                restored.counting.marked_unread = None;
             }
             self.restored.lock().unwrap().insert(room_id.to_owned());
             published.insert(room_id.to_owned(), restored.counting);

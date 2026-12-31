@@ -5042,6 +5042,82 @@ async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
     assert!(shown(&lab).await);
 }
 
+/// The mark changes just as the room's record is restored, or as a list takes
+/// the room's state: the clearing kept from the run before is given up, by a
+/// new mark the homeserver takes at once or by its refusal. The room shows
+/// marked, not as it was before.
+#[tokio::test]
+async fn a_mark_that_changes_as_the_room_is_shown_is_not_taken_back() {
+    for again in [true, false] {
+        for restored in [true, false] {
+            let name = format!("mark-{again}-{restored}");
+            let mut lab = Lab::on_disk(&name, owned_room_id!("!mark:example.org")).await;
+            let one = lab.message("$one");
+            lab.sync(vec![one], (0, 0)).await;
+            lab.marked(&[true]).await;
+            lab.count().await;
+            assert!(lab.keep().await);
+            lab.restart_unrestored().await;
+
+            let clearing = lab.book.cleared_before(&lab.room());
+            let (book, room) = (lab.book.clone(), lab.room());
+            let change: Box<dyn FnOnce() + Send> = Box::new(move || {
+                if again {
+                    book.mark_here(&room, true).unwrap().taken();
+                }
+                drop(clearing);
+            });
+            if restored {
+                *lab.book.before_publishing.lock().unwrap() = Some(change);
+                lab.book.restore(&lab.client, &lab.rules).await;
+            } else {
+                lab.book.restore(&lab.client, &lab.rules).await;
+                *lab.book.before_marks.lock().unwrap() = Some(change);
+            }
+            assert!(lab.book.is_restored(&lab.room_id));
+            let shown = lab.book.shown(&lab.room(), &lab.rules).await;
+            let unread = super::as_unread(&lab.rules, &lab.room(), &shown);
+            assert!(unread.marked_unread, "again {again}, restored {restored}");
+        }
+    }
+}
+
+/// The user reads the room just as its record is restored, also with the
+/// homeserver taking the read at once: it shows read, and not as the record
+/// has it.
+#[tokio::test]
+async fn a_read_as_the_record_is_restored_is_not_taken_back() {
+    for taken in [true, false] {
+        let name = format!("read-{taken}");
+        let mut lab = Lab::on_disk(&name, owned_room_id!("!read:example.org")).await;
+        let one = lab.message("$one");
+        lab.sync(vec![one], (1, 0)).await;
+        lab.count().await;
+        assert!(lab.keep().await);
+        lab.restart_unrestored().await;
+
+        let (sent, on_its_way) = std::sync::mpsc::channel();
+        let (book, room_id) = (lab.book.clone(), lab.room_id.clone());
+        *lab.book.before_publishing.lock().unwrap() = Some(Box::new(move || {
+            let effect = super::own::Effect {
+                read: [event("$one")].into(),
+                to_start: true,
+                newest: true,
+            };
+            let read = book.read_before(&room_id, Scope::Main, &event("$one"), effect);
+            match taken {
+                true => read.taken(),
+                false => sent.send(read).unwrap(),
+            }
+        }));
+        lab.book.restore(&lab.client, &lab.rules).await;
+        assert!(lab.book.is_restored(&lab.room_id));
+        let shown = lab.book.published(&lab.room_id).unwrap();
+        assert_eq!(shown.counts, counts(0, 0), "taken {taken}");
+        drop(on_its_way);
+    }
+}
+
 /// The user marks a room unread again while the clearing of the mark before is
 /// still on its way: the new mark shows, in whichever order the homeserver
 /// takes it, its sync comes and that clearing is given up.

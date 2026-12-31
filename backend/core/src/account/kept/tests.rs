@@ -538,15 +538,16 @@ async fn a_mark_set_while_a_kept_clearing_waits_shows() {
         assert!(!lab.listed_marked().await);
         lab.server.is_back();
         lab.active.set_account_data(set()).await.unwrap();
-        let stays_marked = async |lab: &Lab| {
+        let stays_marked = async |lab: &Lab, when: &str| {
             let mut shown = lab.active.book.changes();
             let until = Instant::now() + Duration::from_secs(1);
             while Instant::now() < until {
-                assert!(lab.listed_marked().await, "the mark is gone ({known})");
+                let marked = lab.listed_marked().await;
+                assert!(marked, "the mark is gone {when} ({known})");
                 let _ = timeout(shown.recv(), Duration::from_millis(20)).await;
             }
         };
-        stays_marked(&lab).await;
+        stays_marked(&lab, "before its sync").await;
 
         let data = json!([{ "type": "m.marked_unread", "content": { "unread": true } }]);
         *lab.server.news.lock().unwrap() = Some(json!({
@@ -555,7 +556,7 @@ async fn a_mark_set_while_a_kept_clearing_waits_shows() {
         }));
         lab.server.out_of_reach.store(false, Ordering::SeqCst);
         lab.nothing_left().await;
-        stays_marked(&lab).await;
+        stays_marked(&lab, "after its sync").await;
         let written = lab.server.taken("/m.marked_unread");
         assert!(
             written.iter().all(|(_, body)| body["unread"] == true),

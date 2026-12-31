@@ -411,6 +411,11 @@ impl OwnMarks {
         rooms.get(room_id)?.last().map(|mark| mark.unread)
     }
 
+    /// Whether the user marked the room unread here in this run.
+    pub fn marked_here(&self, room_id: &RoomId) -> bool {
+        self.unread.lock().unwrap().contains_key(room_id)
+    }
+
     /// Whether one is on its way to the homeserver.
     pub fn sending(&self, room_id: &RoomId) -> bool {
         let rooms = self.rooms.lock().unwrap();
