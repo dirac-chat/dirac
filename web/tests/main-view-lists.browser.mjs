@@ -610,41 +610,70 @@ await mainViewSuite((check) => {
     await focusIsOn('Join');
   });
 
+  /**
+   * Leaves a room from its row's menu with keys, in a menu or a sheet; its row
+   * goes before the homeserver answers.
+   */
+  const leaveByKeys = async (view, name, roomId, asked = 1) => {
+    const { page } = view;
+    await view.row(name).focus();
+    await view.menuByKey();
+    await page.getByRole('button', { name: 'Leave Room' }).focus();
+    await page.keyboard.press('Enter');
+    const answer = page.getByRole('button', { name: 'Leave', exact: true });
+    await answer.focus();
+    await apart(page);
+    await view.world('hold', 'room.leave');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await view.asked('room.leave')).length, asked);
+    await view.world('forget', roomId);
+    // Not by its role: behind a sheet the list has none.
+    const row = page.locator(`[data-room-list] [data-room-id="${roomId}"]`);
+    await row.waitFor({ state: 'detached' });
+    await view.world('release', 'room.leave');
+    await answer.waitFor({ state: 'detached' });
+  };
+  const focusIsOn = (page, words) =>
+    eventually(
+      () => page.evaluate(() => document.activeElement?.textContent?.trim().slice(0, 40)),
+      words
+    );
+
   check('a room gone before its dialog hands the focus to the next', {}, async (view) => {
-    const { page, over } = view;
-    const { keyboard } = page;
-    const leave = async (name, roomId, asked = 1) => {
-      await view.row(name).focus();
-      await view.menuByKey();
-      await over.getByRole('button', { name: 'Leave Room' }).focus();
-      await keyboard.press('Enter');
-      const answer = over.getByRole('button', { name: 'Leave', exact: true });
-      await answer.focus();
-      await apart(page);
-      // The sync says so before the homeserver answers.
-      await view.world('hold', 'room.leave');
-      await keyboard.press('Enter');
-      await eventually(async () => (await view.asked('room.leave')).length, asked);
-      await view.world('forget', roomId);
-      await view.row(name).waitFor({ state: 'detached' });
-      await view.world('release', 'room.leave');
-      await answer.waitFor({ state: 'detached' });
-    };
-    const focusIsOn = (words) =>
-      eventually(
-        () => page.evaluate(() => document.activeElement?.textContent?.trim().slice(0, 40)),
-        words
-      );
+    const { page } = view;
     // Another row had the focus before.
     await view.row('Harbor Plans').focus();
-    await leave('Trail Notes', '!trail:example.org');
-    await focusIsOn('Notices');
+    await leaveByKeys(view, 'Trail Notes', '!trail:example.org');
+    await focusIsOn(page, 'Notices');
     // The open one: the page that takes its place has it.
-    await keyboard.press('Enter');
+    await page.keyboard.press('Enter');
     await view.title.filter({ hasText: 'Notices' }).waitFor();
-    await leave('Notices', '!notices:example.org', 2);
-    await focusIsOn('!notices:example.org');
+    await leaveByKeys(view, 'Notices', '!notices:example.org', 2);
+    await focusIsOn(page, '!notices:example.org');
   });
+
+  check(
+    'in a narrow window too a room that is gone hands the focus to the next',
+    { screen: { viewport: { width: 390, height: 780 } } },
+    async (view) => {
+      const { page } = view;
+      const rows = () =>
+        page.evaluate(() =>
+          Array.from(document.querySelectorAll('[data-room-list] [data-room-id]')).map((row) => [
+            row.dataset.roomId,
+            row.querySelector('a').innerText.split('\n')[0],
+          ])
+        );
+      await view.row('Harbor Plans').focus();
+      await leaveByKeys(view, 'Trail Notes', '!trail:example.org');
+      await focusIsOn(page, 'Notices');
+      // The last of the list: the one above it.
+      const [above, last] = (await rows()).slice(-2);
+      await view.row('Harbor Plans').focus();
+      await leaveByKeys(view, last[1], last[0], 2);
+      await focusIsOn(page, above[1]);
+    }
+  );
 
   check('what a menu cannot do it says', {}, async (view) => {
     const { page, over } = view;

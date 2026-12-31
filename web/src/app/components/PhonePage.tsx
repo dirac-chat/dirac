@@ -12,6 +12,7 @@ import {
   letWritingGoOn,
   focusedBefore,
   openedFrom,
+  othersGiveBack,
   returnPlace,
 } from '../utils/dialogFocus';
 import * as css from './PhonePage.css';
@@ -111,7 +112,9 @@ export function PhonePage({
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             stopWaitingRef.current();
-            returnPlace(frameRef.current, beforeRef.current ?? null)?.focus();
+            const before = beforeRef.current ?? null;
+            if (!othersGiveBack(frameRef.current, before))
+              returnPlace(frameRef.current, before)?.focus();
           }}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => event.stopPropagation()}
