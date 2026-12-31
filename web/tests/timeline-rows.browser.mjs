@@ -34,6 +34,12 @@ const DAY = 24 * 60 * MINUTE;
 const event = (id, sender, body, fields = {}) => ({ id, sender, body, ...fields });
 const state = (id, eventType, content, prevContent = {}, stateKey = '') =>
   event(id, ADA, { t: 'state', eventType, stateKey, content, prevContent });
+/** WebKit takes the app's paths for a Mac, on whatever system it runs. */
+const onMac = ({ context }) =>
+  context.addInitScript(() => {
+    if (/AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent))
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+  });
 /** What a row says, on one line, without the time. */
 const says = async (view, id) =>
   (await rowOf(view, id).innerText())
@@ -835,6 +841,127 @@ await mainViewSuite((check) => {
       await view.message(PIER).waitFor();
     }
   });
+
+  // WebKit on a Mac can tell for some frames where the view was before the page moved it.
+  for (const told of ['late for certain', 'as the browser tells it'])
+    check(
+      `a room read to its end goes on as messages come one after another, the place ${told}`,
+      { at, before: onMac },
+      async (view) => {
+        // Chromium names itself after WebKit, too.
+        const { userAgent } = await view.page.evaluate(() => ({ userAgent: navigator.userAgent }));
+        if (!/AppleWebKit/.test(userAgent) || /Chrom/.test(userAgent)) return;
+        await view.message(PIER).waitFor();
+        await view.world(
+          'push',
+          HARBOR,
+          ...Array.from({ length: 50 }, (_, n) => ({
+            id: `$early${n}`,
+            sender: ADA,
+            text: `Early ${n}`,
+          }))
+        );
+        await view.sees(view.message('Early 49'));
+        await view.timeline.hover();
+        for (let round = 0; round < 6; round += 1) {
+          await view.page.mouse.wheel(0, -900);
+          await view.button('Jump to Latest').waitFor();
+          await view.page.waitForTimeout(300);
+          await view.page.evaluate((late) => {
+            const w = /** @type {any} */ (window);
+            const scroll = document.querySelector('[data-testid="timeline"]');
+            const own = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+            if (!scroll || !own?.get || !own.set) throw new Error('no timeline');
+            const at = () => own.get?.call(scroll);
+            w.late = 0;
+            let held;
+            let move = 0;
+            // Right after a far move by the page its position is known. From the next
+            // frame on it is the one from before, until the browser has caught up.
+            const moves = (how) => {
+              const from = held ?? at();
+              held = undefined;
+              how();
+              const to = at();
+              if (Math.abs(to - from) < 200) return;
+              move += 1;
+              const mine = move;
+              let frames = 0;
+              const next = () => {
+                if (mine !== move) return;
+                frames += 1;
+                if (!late) {
+                  if (at() < to - 100) w.late += 1;
+                } else {
+                  held = frames < 6 ? from : undefined;
+                  if (frames === 1) w.late += 1;
+                  scroll.dispatchEvent(new Event('scroll'));
+                }
+                if (frames < 6) requestAnimationFrame(next);
+              };
+              requestAnimationFrame(next);
+            };
+            Object.defineProperty(scroll, 'scrollTop', {
+              configurable: true,
+              get: () => held ?? at(),
+              set: (to) => moves(() => own.set?.call(scroll, to)),
+            });
+            scroll.scrollTo = (...how) =>
+              moves(() => Element.prototype.scrollTo.apply(scroll, how));
+            scroll.scrollBy = (...how) =>
+              moves(() => Element.prototype.scrollBy.apply(scroll, how));
+          }, told === 'late for certain');
+          const burst = Array.from({ length: 5 }, (_, n) => ({
+            id: `$burst${round}-${n}`,
+            sender: n % 2 ? ADA : BRAM,
+            text: Array.from({ length: 14 }, (__, line) => `Burst ${round} ${n} ${line}`).join(
+              '\n'
+            ),
+          }));
+          // They come from when the end is reached, each a frame or two after the one before.
+          const come = view.page.evaluate(async ([room, events]) => {
+            const frame = () =>
+              new Promise((done) => {
+                requestAnimationFrame(done);
+              });
+            const jump = () =>
+              [...document.querySelectorAll('button')].some((button) =>
+                button.textContent?.includes('Jump to Latest')
+              );
+            while (jump()) await frame();
+            for (const one of events) {
+              /** @type {any} */ (window).world.push(room, one);
+              await frame();
+              await frame();
+            }
+          }, /** @type {const} */ ([HARBOR, burst]));
+          await view.page.mouse.wheel(0, 4000);
+          // Every other time the wheel turns on at the end.
+          if (told !== 'late for certain' && round % 2)
+            for (let turn = 0; turn < 20; turn += 1) await view.page.mouse.wheel(0, 60);
+          await come;
+          await view.page.waitForTimeout(500);
+          const { late, end } = await view.timeline.evaluate((scroll) => {
+            Reflect.deleteProperty(scroll, 'scrollTop');
+            Reflect.deleteProperty(scroll, 'scrollTo');
+            Reflect.deleteProperty(scroll, 'scrollBy');
+            return {
+              late: /** @type {any} */ (window).late,
+              end: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+            };
+          });
+          if (told === 'late for certain') assert.ok(late > 0, 'nothing was told late');
+          assert.ok(end < 2, `round ${round}: ${end} px from the end, ${late} told late`);
+          await view.world('push', HARBOR, {
+            id: `$then${round}`,
+            sender: ADA,
+            text: `Then ${round}`,
+          });
+          await view.sees(view.message(`Then ${round}`));
+          assert.equal(await view.button('Jump to Latest').count(), 0);
+        }
+      }
+    );
 
   check('a press on Jump to Latest leaves the message box its focus', {}, async (view) => {
     await view.openRoom('Trail Notes');
