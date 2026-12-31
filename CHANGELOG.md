@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- You no longer lose your place if the layout changes just as Dirac scrolls to an older message, or if the window resizes just as scrolling stops.
+- In Safari and the Mac app, new messages now stay in view even when several arrive just as you scroll to the bottom of a room.
+
 ## [v2.0.0-alpha.40] - 2026-12-30
 
 ### Fixes
