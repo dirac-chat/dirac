@@ -636,6 +636,24 @@ await ownSuite((check) => {
     }
   );
 
+  check(
+    'the people give way to the notice of a hold over the keyboard, and come back after it',
+    { ...upright, screen: { viewport: TABLET, screen: TABLET } },
+    async (own, view) => {
+      const people = () => own.names().then((all) => all.length);
+      await own.join(EVERYBODY);
+      await view.button('Open Chat').first().click();
+      await cover(view, 280);
+      await view.page.waitForTimeout(500);
+      assert.equal(await people(), EVERYBODY.length);
+      await own.shell.does('phoneCall', true);
+      await view.page.getByTestId('held-call').waitFor();
+      await eventually(people, 0, 'they give way');
+      await own.shell.does('phoneCall', false);
+      await eventually(people, EVERYBODY.length, 'they are back');
+    }
+  );
+
   for (const { width, height, place } of CALL_WINDOWS) {
     check(
       `there is one Mute and one End whatever covers the call at ${width} by ${height}`,

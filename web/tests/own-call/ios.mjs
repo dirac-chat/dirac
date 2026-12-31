@@ -313,7 +313,18 @@ const signIn = async (account, userId) => {
   );
   await it.type('input[name="usernameInput"]', account.user);
   await it.type('input[name="passwordInput"]', account.password);
-  await it.click('button[type="submit"]');
+  // The page can still slide over the keyboard under the first tap.
+  for (let time = 0; time < 3; time += 1) {
+    await it.click('button[type="submit"]');
+    const taken = await eventually(
+      () =>
+        it.js(`return !document.querySelector('input[name="passwordInput"]')?.closest('form')
+          ?.querySelector('button[type="submit"]:enabled');`),
+      { timeout: 5_000 * SLOW, interval: 200 }
+    ).catch(() => false);
+    if (taken) break;
+    step(`Sign In was not taken at tap ${time + 1}`);
+  }
 };
 const FOLDER = [
   'simctl',
@@ -814,23 +825,34 @@ try {
     await pause(2_000);
     await tap((await look()).composer);
     seen.typing = await settles(({ keyboard }) => keyboard > 200);
-    await it.js(
-      `document.execCommand('insertText', false, arguments[0]);`,
-      'See you there. '.repeat(40)
-    );
-    seen.long = await settles(({ people }) => people > 0);
+    const writes = (text) =>
+      it.js(`document.execCommand('insertText', false, arguments[0]);`, text);
+    const holds = () =>
+      execFileSync('xcrun', ['simctl', 'spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.hold']);
+    // A line is written: the people are there until the hold.
+    await writes('See you there. ');
+    seen.short = await settles(({ people }) => people > 0);
     await shot('above-chat');
     seen.before = await tileColors();
-    execFileSync('xcrun', ['simctl', 'spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.hold']);
+    holds();
     seen.held = await settles(({ notice, people }) => !!notice && people === 0);
     await shot('above-held');
     seen.silent = await stillDecoded([first], app, Date.now());
     if (seen.held.resume) await tap(seen.held.resume);
     const resumed = Date.now();
-    seen.resumed = await settles(({ notice, people }) => !notice && people > 0);
-    seen.back = await everyoneDecodes(pair, resumed);
+    seen.back = await settles(({ notice, people }) => !notice && people > 0);
+    seen.decoded = await everyoneDecodes(pair, resumed);
     seen.after = await tileColors();
     await shot('above-resumed');
+    // And with as much written as the message box shows.
+    await tap(seen.back.composer);
+    await settles(({ keyboard }) => keyboard > 200);
+    await writes('See you there. '.repeat(40));
+    holds();
+    seen.heldLong = await settles(({ notice, people }) => !!notice && people === 0);
+    await shot('above-held-long');
+    if (seen.heldLong.resume) await tap(seen.heldLong.resume);
+    seen.resumed = await settles(({ notice, people }) => !notice && people > 0);
     await tap(seen.resumed.mute);
     presses.push({ device: 'microphone', at: await it.js('return window.__pressed;') });
     seen.muted = await stillDecoded([first], app, Date.now() + REST);
@@ -851,14 +873,17 @@ try {
       'above',
       met.worst < LIMIT &&
         seen.typing.now &&
-        [seen.long, seen.held, seen.resumed, seen.last].every((one) => one.now && row(one)) &&
+        [seen.short, seen.held, seen.back, seen.heldLong, seen.resumed, seen.last].every(
+          (one) => one.now && row(one)
+        ) &&
         pictures(seen.before) &&
-        !!seen.held.notice?.whole &&
-        !!seen.held.resume?.whole &&
-        seen.held.notice.end <= seen.held.mute.top &&
+        [seen.held, seen.heldLong].every(
+          ({ notice, resume, mute }) =>
+            !!notice?.whole && !!resume?.whole && !!mute && notice.end <= mute.top
+        ) &&
         !seen.silent.sound &&
         !seen.silent.picture &&
-        seen.back.worst < LIMIT &&
+        seen.decoded.worst < LIMIT &&
         pictures(seen.after) &&
         !seen.muted.sound &&
         seen.unmute &&
