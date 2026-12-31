@@ -11,7 +11,7 @@ import { Box, Line, Spinner } from 'folds';
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { RoomView } from './RoomView';
+import { CallChatPlace, RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
 import { HeaderOverThread } from './ThreadRootHeader.css';
 import { MembersDrawer } from './MembersDrawer';
@@ -93,6 +93,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // it there from room to room. Elsewhere it opens over the room.
   const screenSize = useScreenSizeContext();
   const desktop = screenSize === ScreenSize.Desktop;
+  const chatPlace: CallChatPlace = desktop ? 'beside' : 'instead';
   // A search beside the room takes the member list's place while it is open;
   // a narrower window shows it over the room's right side. A phone keeps
   // its full-page search.
@@ -210,7 +211,7 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
                 details={details}
                 direct={direct}
                 eventId={eventId}
-                callChat={chat}
+                callChat={chat ? chatPlace : undefined}
               />
             </UnderBeside>
           )}
