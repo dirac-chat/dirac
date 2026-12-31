@@ -76,10 +76,10 @@ const sendAnyway = async (place) => {
 const pressAsItComes = async (view, place, act) => {
   const { x, y, width, height } = await place.boundingBox();
   const pressed = view.page.evaluate(
-    (spot) =>
+    ({ left, top }) =>
       new Promise((resolve) => {
         const look = () => {
-          const button = document.elementFromPoint(...spot)?.closest('button');
+          const button = document.elementFromPoint(left, top)?.closest('button');
           const there = Array.from(document.querySelectorAll('button')).some(
             (one) => one.textContent === 'Send Anyway'
           );
@@ -92,7 +92,7 @@ const pressAsItComes = async (view, place, act) => {
         };
         look();
       }),
-    [x + Math.min(40, width / 2), y + height / 2]
+    { left: x + Math.min(40, width / 2), top: y + height / 2 }
   );
   await act();
   assert.equal(await pressed, 'Send Anyway', 'it comes there');
@@ -305,6 +305,71 @@ await mainViewSuite((check) => {
     await pressAsItComes(view, cancel, () =>
       view.world('patch', HARBOR, 'late', { sendState: { t: 'failed', reason, error: '' } })
     );
+  });
+
+  check('a press sends no held message as its button moves', { at }, async (view) => {
+    await replace(view, DOV);
+    await send(view, TEXT);
+    const button = held(view).getByRole('button', { name: 'Send Anyway', exact: true });
+    await button.waitFor();
+    await view.page.waitForTimeout(600);
+    // The page is told of the press before it draws anything.
+    await button.evaluate((one) => {
+      one.closest('[data-send-state]').style.marginLeft = '40px';
+      one.click();
+    });
+    await view.page.waitForTimeout(600);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+    // Nor right after a move that the page has drawn.
+    await button.evaluate(
+      (one) =>
+        new Promise((resolve) => {
+          one.closest('[data-send-state]').style.marginLeft = '';
+          setTimeout(() => {
+            one.click();
+            resolve();
+          }, 120);
+        })
+    );
+    await view.page.waitForTimeout(600);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+    // Once it has stood there for a while, the first press counts.
+    await button.evaluate((one) => {
+      one.closest('[data-send-state]').style.marginLeft = '40px';
+    });
+    await view.page.waitForTimeout(600);
+    await button.click();
+    await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+  });
+
+  check('a press gives up nobody who has just come', { at, phone: true }, async (view) => {
+    await replace(view, DOV);
+    await send(view, TEXT);
+    const button = held(view).getByRole('button', { name: 'Send Anyway', exact: true });
+    await button.waitFor();
+    await view.page.waitForTimeout(600);
+    const moved = button.evaluate(
+      (one) =>
+        new Promise((resolve) => {
+          const { left, top } = one.getBoundingClientRect();
+          const look = () => {
+            if (!one.closest('[data-send-state]').textContent.includes('Cleo')) {
+              requestAnimationFrame(look);
+              return;
+            }
+            const now = one.getBoundingClientRect();
+            one.click();
+            resolve([now.left - left, now.top - top]);
+          };
+          look();
+        })
+    );
+    await view.world('setReplaced', HARBOR, [CLEO]);
+    assert.deepEqual(await moved, [0, 0], 'the button stays where it was');
+    await view.page.waitForTimeout(600);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+    await button.click();
+    await view.askedFor('user.giveUpVerification', { userIds: [CLEO] });
   });
 
   // The page was loaded anew since the invitation: it has only what the backend says.

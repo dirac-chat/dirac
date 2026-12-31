@@ -132,7 +132,7 @@ function Failed({ roomId, item, state, onRetry, onCancel }: FailedProps) {
       <span className={css.Acts}>
         {held ? (
           // On a phone it comes where Cancel or Retry was.
-          <MeantPresses comes offered="held">
+          <MeantPresses comes offered={held.userIds}>
             <Act acts onClick={held.sendAnyway} busy={held.busy}>
               Send Anyway
             </Act>
