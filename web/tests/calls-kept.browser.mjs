@@ -15,6 +15,7 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { CALL_WINDOWS, END, MUTE, callCovers, reached } from './support/callCovers.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
@@ -164,6 +165,64 @@ await callSuite((check) => {
       await same(`opened at ${width} x ${height}`);
     }
   });
+
+  for (const { width, height, place } of CALL_WINDOWS) {
+    check(
+      `Mute and End are at hand whatever covers the call at ${width} by ${height}`,
+      { ...inHarbor, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const phone = width <= 750;
+        await call.start();
+        const mark = await call.mark();
+        const covers = callCovers(view, call, phone);
+        let on = true;
+        /** One set of buttons, and in a window wider than a phone the call's own beside the bar's. */
+        const atHand = async (rowSeen, what) => {
+          const sets = rowSeen && !phone ? 2 : 1;
+          const count = async (name) => (await reached(view.page, name)).length;
+          await eventually(async () => [await count(MUTE), await count(END)], [sets, sets], what);
+          for (let one = 0; one < sets; one += 1) {
+            await (await reached(view.page, MUTE))[one].click();
+            on = !on;
+            await call.devicesAre(on, false, true, `${what}: the microphone`);
+          }
+          assert.equal(await call.mark(), mark, `${what}: the same call`);
+        };
+        const where = async (chat) => ({
+          call: await call.holder.boundingBox(),
+          box: chat ? await view.composer.boundingBox() : null,
+        });
+        for (const chat of [false, true]) {
+          if (chat) {
+            await view.button('Open Chat').first().click();
+            await view.sees(view.message(PIER));
+          }
+          const rowSeen = !chat || place !== 'instead';
+          await atHand(rowSeen, `chat ${chat}`);
+          const before = await where(chat);
+          for (const [name, { overChat, overRoom, open, there, shut }] of Object.entries(covers)) {
+            if (!rowSeen && !overChat) continue;
+            const what = `${name}${chat ? ' over the chat' : ''}`;
+            await open();
+            await there();
+            // It can stand beside the call, too.
+            await atHand(await call.shown(), what);
+            if (overRoom) {
+              const { width: wide, height: high } = await call.holder.boundingBox();
+              assert.deepEqual([wide, high], [before.call.width, before.call.height], what);
+            }
+            await shut();
+            await atHand(rowSeen, `after ${what}`);
+            await eventually(() => where(chat), before, `after ${what}, everything where it was`);
+          }
+        }
+        // From under one of them the call can be ended.
+        if (place !== 'instead') await covers['the pinned messages'].open();
+        await call.bar.getByRole('button', { name: 'End', exact: true }).click();
+        await call.over();
+      }
+    );
+  }
 
   check('light and dark change the look of the call alone', inHarbor, async (view, call) => {
     await view.page.emulateMedia({ colorScheme: 'light' });
