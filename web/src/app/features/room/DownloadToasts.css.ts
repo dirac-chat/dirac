@@ -51,6 +51,10 @@ export const DownloadToastRow = style({
 export const DownloadToastText = style({
   flexGrow: 1,
   minWidth: 0,
+  overflowWrap: 'anywhere',
+  // Hundreds of names never push Dismiss out of the window.
+  maxHeight: '30vh',
+  overflowY: 'auto',
 });
 
 const indeterminateSlide = keyframes({

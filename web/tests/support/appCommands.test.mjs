@@ -41,6 +41,9 @@ const NOT_FOR_TABS = {
   capture_begin: 'a browser grants camera, microphone and screen itself',
   capture_end: 'as capture_begin',
   capture_loaded: 'as capture_begin',
+  // What WebKitGTK leaves out of the window's paste event (pastedFilesFrom).
+  pasted_files: "a tab's browser gives the page what is pasted",
+  pasted_part: 'as pasted_files',
   // Files the app saves for the window; a tab's browser downloads them from its server.
   [`${PLUGIN}|begin_download`]: 'a tab downloads through its server (useMediaDownload)',
   [`${PLUGIN}|download`]: 'as begin_download',

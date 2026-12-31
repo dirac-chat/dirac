@@ -23,6 +23,8 @@ mod media_permission;
 mod menu;
 #[cfg(desktop)]
 mod message_box;
+#[cfg(target_os = "linux")]
+mod pasted_files;
 #[cfg(desktop)]
 mod question_window;
 #[cfg(desktop)]
@@ -166,6 +168,10 @@ fn main() {
             media_permission::capture_loaded,
             media_permission::capture_end,
             desktop::capture_answer,
+            #[cfg(target_os = "linux")]
+            pasted_files::pasted_files,
+            #[cfg(target_os = "linux")]
+            pasted_files::pasted_part,
             #[cfg(all(feature = "capture-probe", target_os = "macos"))]
             capture_probe::probe_note,
             #[cfg(all(feature = "capture-probe", target_os = "macos"))]

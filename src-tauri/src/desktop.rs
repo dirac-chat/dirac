@@ -838,7 +838,10 @@ pub fn setup(app: &mut App, away: bool) -> tauri::Result<()> {
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         enable_media(&main);
         #[cfg(target_os = "linux")]
-        reload_when_page_ends(&main);
+        {
+            reload_when_page_ends(&main);
+            crate::pasted_files::watch(&main);
+        }
     }
 
     #[cfg(target_os = "linux")]
