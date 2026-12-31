@@ -23,6 +23,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In Safari and the Mac app, Dirac now usually keeps new messages in view when several arrive just as you scroll to the bottom of a room.
 - In narrow desktop windows, leaving a room with the keyboard now moves focus to the next room in the list. If you leave the last room, focus moves up one row.
 
+### Calls
+
+- In medium-sized windows, such as on a tablet held upright, the call and its controls now stay visible above the chat.
+
 ## [v2.0.0-alpha.39] - 2026-12-30
 
 ### Fixes

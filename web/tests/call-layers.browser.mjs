@@ -236,13 +236,13 @@ const checkOver = async (page, view) => {
   await seen('after a ring');
 };
 
-/** The chat of the call: beside it on a desktop, instead of it elsewhere. */
-const checkChat = async (page, { name, tap, beside }) => {
+/** The chat of the call: beside it on a desktop, below it on a tablet, instead of it elsewhere. */
+const checkChat = async (page, { name, tap, beside, below }) => {
   await page.getByRole('button', { name: 'Chat', exact: true }).click();
   const message = page.getByText('Welcome to Voice Deck', { exact: true });
   await pressable(page, message, `${name}, the chat`);
   await pressable(page, page.locator('[data-slate-editor]'), `${name}, the chat's composer`);
-  if (beside) await callSeen(page, { why: `${name}, beside the chat`, tap });
+  if (beside || below) await callSeen(page, { why: `${name}, beside or above the chat`, tap });
   else await callHidden(page, `${name}, with the chat open`);
   await page.getByRole('button', { name: 'Close chat', exact: true }).click();
   await callSeen(page, { why: `${name}, after the chat`, tap });
@@ -253,7 +253,7 @@ const checkChat = async (page, { name, tap, beside }) => {
  * it elsewhere, and in the place of the chat where that is open. The call
  * goes on all along.
  */
-const checkPins = async (page, { name, tap, beside }) => {
+const checkPins = async (page, { name, tap, beside, below }) => {
   const why = (what) => `${name}, ${what}`;
   const started = await loadedAt(page);
   const list = page.getByRole('complementary', { name: 'Pinned Messages' });
@@ -287,7 +287,8 @@ const checkPins = async (page, { name, tap, beside }) => {
   await openList();
   await pinned.click();
   await pressable(page, message, why('the message in the chat'));
-  await callBeside('with the message open');
+  if (below) await callSeen(page, { why: why('above the message'), tap });
+  else await callBeside('with the message open');
   assert.equal(await list.isVisible(), false, why('the list made room'));
   await page.goBack();
   await pressable(page, pinned, why('the list after Back'));
@@ -406,10 +407,11 @@ const VIEWS = [
     touch: true,
     tap: true,
     android: true,
+    below: true,
     userAgent: ANDROID.replace('Pixel 9', 'Pixel Tablet').replace(' Mobile', ''),
   },
   { name: 'narrow desktop window', width: 390 },
-  { name: 'tablet window', width: 820 },
+  { name: 'tablet window', width: 820, below: true },
   { name: 'desktop', width: 1280, beside: true },
 ];
 

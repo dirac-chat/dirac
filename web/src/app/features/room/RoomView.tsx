@@ -1,4 +1,5 @@
 import React, {
+  CSSProperties,
   ReactNode,
   useCallback,
   useEffect,
@@ -41,6 +42,7 @@ import { editableActiveElement, overlayOpen, sheetOpen } from '../../utils/dom';
 import { pageCovered } from '../../utils/pageCover';
 import { mobileOrTablet, onTouchWebKit } from '../../utils/user-agent';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
+import { shownHeight } from '../../styles/shownHeight';
 import { useSetting, useTimeZone } from '../../state/preferences';
 import { useToday } from '../../hooks/useToday';
 import { PerfProfiler } from '../../perf/PerfProbe';
@@ -56,7 +58,6 @@ import { showRoom } from '../../state/leftRoom';
 import { RoomVisit } from './timelineRows';
 import { CallEndedNotice } from '../call/CallEndedNotice';
 import { CallChatHeader } from './CallChatHeader';
-import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -95,6 +96,28 @@ const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
 
 const LIVE: Focus = { t: 'live' };
 
+/** The chat of a call by where it stands: see `callChat`. */
+const CHAT = {
+  beside: { width: toRem(456), flex: '0 0 auto' },
+  // Half of the height, and more for what is written in it.
+  below: {
+    width: '100%',
+    flex: '0 0 auto',
+    minHeight: '50%',
+    maxHeight: '100%',
+    paddingBottom: 0,
+  },
+  instead: { width: '100%', flex: '0 0 auto' },
+} satisfies Record<string, CSSProperties>;
+/** A call above its chat has the height that leaves. */
+const ABOVE_CHAT: CSSProperties = {
+  width: '100%',
+  flex: '1 1 0',
+  minHeight: 0,
+  overflow: 'hidden',
+  paddingBottom: 0,
+};
+
 export function RoomView({
   room,
   details,
@@ -103,17 +126,23 @@ export function RoomView({
   callChat,
   callPanel,
   callAlone,
+  callAbove,
   header,
 }: {
   room: RoomSummary;
   details?: RoomDetails;
   direct: boolean;
   eventId?: string;
-  /** Shown as the chat beside the room's call, which has the room's header. */
-  callChat?: boolean;
+  /**
+   * Shown as the chat of the room's call, which has the room's header: beside
+   * the call, below it, or in its place.
+   */
+  callChat?: keyof typeof CHAT;
   callPanel?: ReactNode;
   /** The call is the room's only view: no chat is shown beside or instead of it. */
   callAlone?: boolean;
+  /** The call stands above its chat. */
+  callAbove?: boolean;
   /**
    * The room's header, where the view carries it: beside a call's chat. The
    * room otherwise has it above, across the view and the column beside it.
@@ -138,7 +167,6 @@ export function RoomView({
     }, [])
   );
 
-  const desktop = useScreenSizeContext() === ScreenSize.Desktop;
   const hideActivity = !useSetting('activity')[0];
   const [showHidden] = useSetting('showHiddenEvents');
   // The timeline's date lines say "Today" and "Yesterday": drawn again at midnight.
@@ -449,11 +477,8 @@ export function RoomView({
   }, [callReads, markAsRead, roomId]);
 
   return (
-    <Page
-      ref={roomViewRef}
-      style={callChat ? { width: desktop ? toRem(456) : '100%', flex: '0 0 auto' } : undefined}
-    >
-      {callChat ? <CallChatHeader room={desktop ? undefined : room} /> : header}
+    <Page ref={roomViewRef} style={callAbove ? ABOVE_CHAT : callChat && CHAT[callChat]}>
+      {callChat ? <CallChatHeader room={callChat === 'instead' ? room : undefined} /> : header}
       {callPanel ?? (
         <>
           {!callChat && <CallEndedNotice key={roomId} roomId={roomId} />}
@@ -464,7 +489,13 @@ export function RoomView({
               onBack={handleCloseThread}
             />
           )}
-          <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
+          <Box
+            ref={timelineAreaRef}
+            grow="Yes"
+            direction="Column"
+            // So much of the messages stays while the call above gives way.
+            style={{ minHeight: 0, flexBasis: callChat === 'below' ? toRem(75) : undefined }}
+          >
             <RoomTimelineHandoff stays={!!liveHandoff}>
               {(hold, ready) =>
                 details ? (
@@ -547,6 +578,7 @@ export function RoomView({
                     onSent={handleSent}
                     onOutboxCardsChanged={handleOutboxCardsChanged}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}
+                    maxHeight={callChat === 'below' ? shownHeight(30) : undefined}
                     ref={roomInputRef}
                   />
                 </PanelErrorBoundary>

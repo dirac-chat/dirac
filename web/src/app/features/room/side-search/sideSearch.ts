@@ -2,7 +2,7 @@
 // as the full-page search keeps its own in its address, so that Back,
 // Forward, a reload and a link all keep it, and a result opened from it
 // keeps the column open beside the room it opens.
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useSyncExternalStore } from 'react';
 import { toRem } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -151,13 +151,24 @@ export const addressParams = (href = window.location.href): URLSearchParams => {
 
 // Mentions or pins shown as a page over the room, not beside it.
 let covers = 0;
+const hearOfCovers = new Set<() => void>();
+const addCover = (by: 1 | -1) => {
+  covers += by;
+  hearOfCovers.forEach((tell) => tell());
+};
 /** Says that the room is covered by its mentions or pins, until the result is called. */
 export const coverRoom = (): (() => void) => {
-  covers += 1;
+  addCover(1);
+  return () => addCover(-1);
+};
+const onCover = (tell: () => void) => {
+  hearOfCovers.add(tell);
   return () => {
-    covers -= 1;
+    hearOfCovers.delete(tell);
   };
 };
+/** Whether the open room, its header and its call are covered by its mentions or pins. */
+export const useRoomCovered = (): boolean => useSyncExternalStore(onCover, () => covers > 0);
 
 /**
  * The query of a room's new address when that room is the one already open:
