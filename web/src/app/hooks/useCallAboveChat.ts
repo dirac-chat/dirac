@@ -33,7 +33,8 @@ export const wholeHeight = (
   screen: { width: number; height: number }
 ): number => {
   const sides = [screen.width, screen.height];
-  const most = now.width > now.height ? Math.min(...sides) : Math.max(...sides);
+  // Upright, a window over its keyboard can be wider than it is high: its width alone tells.
+  const most = now.width > Math.min(...sides) ? Math.min(...sides) : Math.max(...sides);
   return Math.min(closedHeight(whole, last, now, Math.max(0, whole - last.height)), most);
 };
 

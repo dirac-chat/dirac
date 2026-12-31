@@ -46,6 +46,19 @@ test('a phone turned with its keyboard open is still a phone', () => {
   );
 });
 
+test('a small foldable held upright keeps the call above over its keyboard', () => {
+  assert.equal(
+    afterTyping(
+      [561, 744],
+      [
+        [561, 744],
+        [561, 444],
+      ]
+    ),
+    true
+  );
+});
+
 test('a tablet keeps the call above over its keyboard, also when it is turned', () => {
   assert.equal(
     afterTyping(
