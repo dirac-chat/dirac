@@ -1,4 +1,12 @@
-import React, { MouseEvent, ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
+import React, {
+  MouseEvent,
+  ReactNode,
+  RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { isSecondPress, madeAt, typedSince } from '../utils/presses';
 
 /** Nobody answers to what has just come into sight faster than this. */
@@ -81,19 +89,67 @@ export const useMeantPress = (what: string | readonly string[], opens = false) =
   );
 };
 
-/** `useMeantPress` around the parts of a list or, with `opens`, the button of a dialog. */
+/** So many pixels further, a button can be where a finger was on its way to another. */
+const MOVED_PX = 4;
+
+/**
+ * How often what acts in the `frame` came to its place on the screen: as it came, and whenever it
+ * moved since, whatever moved it. Zero before that.
+ */
+const useArrivals = (frame: RefObject<HTMLElement | null>, watched: boolean): number => {
+  const [arrivals, setArrivals] = useState(0);
+  // Before it is drawn.
+  useLayoutEffect(() => {
+    if (!watched) return undefined;
+    let before: number[] | undefined;
+    let next = 0;
+    // Nothing tells of a move by itself.
+    const look = () => {
+      const acts = frame.current?.querySelectorAll('[data-act]') ?? [];
+      const now = Array.from(acts, (act) => act.getBoundingClientRect()).flatMap((at) => [
+        at.left,
+        at.top,
+      ]);
+      const last = before;
+      // By where it last arrived: a slow move is one, too.
+      if (last?.length !== now.length || now.some((at, i) => Math.abs(at - last[i]) > MOVED_PX)) {
+        before = now;
+        setArrivals((times) => times + 1);
+      }
+      next = window.requestAnimationFrame(look);
+    };
+    look();
+    return () => window.cancelAnimationFrame(next);
+  }, [frame, watched]);
+  return watched ? arrivals : 0;
+};
+
+/**
+ * `useMeantPress` around the parts of a list or, with `opens`, the button of a dialog. What `comes`
+ * by itself into what stands there is new also where the frame comes with it, and whenever it moves:
+ * something else was in its place.
+ */
 export function MeantPresses({
   offered = '',
   opens = false,
+  comes = false,
   children,
 }: {
   offered?: string | readonly string[];
   opens?: boolean;
+  comes?: boolean;
   children: ReactNode;
 }) {
-  const onlyMeant = useMeantPress(offered, opens);
+  const frame = useRef<HTMLDivElement>(null);
+  const arrivals = useArrivals(frame, comes && offered.length > 0);
+  const onlyMeant = useMeantPress(comes ? `${offered} ${arrivals}` : offered, opens);
   return (
-    <div style={{ display: 'contents' }} onClickCapture={onlyMeant} {...(opens ? ACT : undefined)}>
+    <div
+      ref={frame}
+      style={{ display: 'contents' }}
+      onClickCapture={onlyMeant}
+      {...(opens ? ACT : undefined)}
+    >
       {children}
     </div>
   );

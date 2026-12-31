@@ -14,6 +14,7 @@ import { useAtom } from 'jotai';
 import { useAccount, useSignIn } from '../../../../backend/hooks';
 import type { EventItem, UserRef } from '../../../../backend/protocol.gen';
 import { Announced } from '../../../components/Announced';
+import { ACT, MeantPresses } from '../../../hooks/useMeantPress';
 import { senderNameOf, useMember } from '../../../hooks/useMembers';
 import { useTimeZone } from '../../../state/preferences';
 import { droppedHereAtom, droppedText } from '../../../utils/droppedSends';
@@ -31,14 +32,21 @@ import {
 import { InTimeline, isUploading, useSendActs } from './useSendActs';
 import * as css from './styles.css';
 
-type ActProps = { onClick: () => void; busy?: boolean; children: string };
-function Act({ onClick, busy, children }: ActProps) {
+type ActProps = {
+  onClick: () => void;
+  busy?: boolean;
+  /** It does something for good at once: see `useMeantPress`. */
+  acts?: boolean;
+  children: string;
+};
+function Act({ onClick, busy, acts, children }: ActProps) {
   return (
     <button
       type="button"
       className={css.MessageFailedToSendAction}
       aria-disabled={busy || undefined}
       onClick={() => !busy && onClick()}
+      {...(acts ? ACT : undefined)}
     >
       <Text as="span" size="T200">
         {children}
@@ -123,9 +131,12 @@ function Failed({ roomId, item, state, onRetry, onCancel }: FailedProps) {
       <Warned>{held ? held.text : failedText(state.reason, remove, edit)}</Warned>
       <span className={css.Acts}>
         {held ? (
-          <Act onClick={held.sendAnyway} busy={held.busy}>
-            Send Anyway
-          </Act>
+          // On a phone it comes where Cancel or Retry was.
+          <MeantPresses comes offered="held">
+            <Act acts onClick={held.sendAnyway} busy={held.busy}>
+              Send Anyway
+            </Act>
+          </MeantPresses>
         ) : (
           <Act onClick={onRetry}>Retry</Act>
         )}
