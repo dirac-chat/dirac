@@ -24,3 +24,5 @@ export const wordsIn = (row: Element) => {
 export const BOTTOM_SLACK = 48;
 /** How long after the user's own scroll input a scroll counts as theirs. */
 export const SCROLL_INPUT_MS = 800;
+/** A room whose view was moved up by less than this is followed until it goes on. */
+export const TURN_BEGINS = 2;

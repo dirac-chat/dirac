@@ -2,7 +2,7 @@ import { RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'reac
 import { TimelineItem } from '../../../../backend/protocol.gen';
 import { TimelineRow } from '../timelineRows';
 import { TimelineLiveHandoff } from './handoff';
-import { BOTTOM_SLACK, SCROLL_INPUT_MS } from './shared';
+import { BOTTOM_SLACK, SCROLL_INPUT_MS, TURN_BEGINS } from './shared';
 import { TimelineWindow } from './useRowWindow';
 import { TimelinePages } from './useTimelinePages';
 import { TimelineView } from './useViewPlace';
@@ -31,6 +31,7 @@ export const useTimelineScroll = (props: Props) => {
   const { anchorRef, contentRef, eventAnchorRef, highlight, notePinned, pinToBottom, pinnedRef } =
     viewPlace;
   const { place, positionedRef, recordAnchor, restorePosition, scheduleMarkRead } = viewPlace;
+  const { awaitTurn } = viewPlace;
   const { scrollInputAtRef, scrollRef, setFollowingState, shorterRef, wheeledDownRef } = viewPlace;
   const { atEnd, checkLoadOlder } = pages;
 
@@ -221,7 +222,22 @@ export const useTimelineScroll = (props: Props) => {
         followingRef.current &&
         rangeRef.current.end === allRowsRef.current.length &&
         (scrolled ? keptPlace && resized : resized || (keptPlace && grew));
-      if (pushedOff || takenUp) {
+      // A turn of the wheel up can begin with a pixel. Whether it goes on shows later.
+      // On a busy computer it can be told so late that its time is over, and rows have
+      // joined below meanwhile: the room is still followed then.
+      const begins =
+        followingRef.current &&
+        (scrolled || !atBottom) &&
+        !place.fromBottom &&
+        !wheeledDownRef.current &&
+        !!pinned &&
+        !resized &&
+        scroll.scrollHeight >= pinned.height &&
+        scroll.scrollTop < pinned.top &&
+        scroll.scrollTop > pinned.top - TURN_BEGINS;
+      if (begins) {
+        awaitTurn();
+      } else if (pushedOff || takenUp) {
         pinToBottom(scroll);
       } else if (!atBottom && !followingRef.current && atFormerEnd(scroll)) {
         setFollowingState(true);
@@ -231,7 +247,7 @@ export const useTimelineScroll = (props: Props) => {
         // The height noted before is from when the view last followed.
         pinnedRef.current = undefined;
       }
-      if (atBottom) notePinned(scroll);
+      if (atBottom && !begins) notePinned(scroll);
     }
     recordAnchor();
     checkLoadOlder();
@@ -254,6 +270,7 @@ export const useTimelineScroll = (props: Props) => {
     eventAnchorRef,
     scrollInputAtRef,
     anchorRef,
+    awaitTurn,
     followingRef,
     pinnedRef,
     shorterRef,

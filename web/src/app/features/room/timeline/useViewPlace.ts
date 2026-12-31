@@ -4,7 +4,14 @@ import { timelineJump, watchTimelineScrollInput } from '../timelineJump';
 import { RowPlace, TimelinePlace } from '../timelinePlace';
 import { TimelineItem } from '../../../../backend/protocol.gen';
 import { TimelineRow, rowForEvent } from '../timelineRows';
-import { TimelineParams, LATEST_ROWS, wordsIn, BOTTOM_SLACK, SCROLL_INPUT_MS } from './shared';
+import {
+  TimelineParams,
+  LATEST_ROWS,
+  wordsIn,
+  BOTTOM_SLACK,
+  SCROLL_INPUT_MS,
+  TURN_BEGINS,
+} from './shared';
 import { TimelineWindow } from './useRowWindow';
 
 type Props = {
@@ -256,6 +263,31 @@ export const useViewPlace = (props: Props) => {
     recordAnchor();
   }, [followingRef, place, recordAnchor]);
 
+  const restoreRef = useRef<() => void>(undefined);
+  const turnTimerRef = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(turnTimerRef.current), []);
+  /**
+   * The user moved the view up by next to nothing, and the room is still
+   * followed: unless they go on, it is back at its end once their turn is over.
+   */
+  const awaitTurn = useCallback(() => {
+    const wait = () => {
+      window.clearTimeout(turnTimerRef.current);
+      const past = performance.now() - scrollInputAtRef.current;
+      if (past <= SCROLL_INPUT_MS) {
+        turnTimerRef.current = window.setTimeout(wait, SCROLL_INPUT_MS - past + 1);
+        return;
+      }
+      const top = scrollRef.current?.scrollTop;
+      // Further up, the browser is still to tell of it.
+      if (!followingRef.current || top === undefined) return;
+      if (pinnedRef.current && top <= pinnedRef.current.top - TURN_BEGINS) return;
+      pinnedRef.current = undefined;
+      restoreRef.current?.();
+    };
+    wait();
+  }, [followingRef]);
+
   const newerToComeRef = useRef(false);
   const restorePosition = useCallback(
     (resized = false) => {
@@ -267,20 +299,24 @@ export const useViewPlace = (props: Props) => {
         // that begins to move it is not to be held up.
         // Nor is a turn of the wheel up, which the browser can have begun before
         // it tells the page.
-        const wheeledDown =
-          wheeledDownRef.current && performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
+        const scrolls = performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
+        const wheeledDown = wheeledDownRef.current && scrolls;
         // Moved up since it was last at the end, by the user or to show a message:
         // the scroll the browser is still to tell of says whether it goes on. Rows
         // that got shorter leave it at their end. Neither a wheel turned down nor a
         // position WebKit tells late (`place.late`) is a move up.
         const pinned = pinnedRef.current;
+        // A turn of the wheel can begin with a single pixel, and would end there if the
+        // view was put back. Else so little is a matter of rounding.
+        const least = scrolls ? 0 : 1;
         const movedUp =
           !wheeledDown &&
           !place.fromBottom &&
           !place.late &&
           !!pinned &&
           scroll.clientHeight === pinned.view &&
-          scroll.scrollTop < Math.min(pinned.top, scroll.scrollHeight - scroll.clientHeight) - 1;
+          scroll.scrollTop <
+            Math.min(pinned.top, scroll.scrollHeight - scroll.clientHeight) - least;
         if (movedUp) return;
         if (!(place.fromBottom && place.moving)) pinToBottom(scroll, !wheeledDown && !place.unsure);
         return;
@@ -347,6 +383,9 @@ export const useViewPlace = (props: Props) => {
     },
     [live, pinToBottom, place, setFollowingState, followingRef]
   );
+  useLayoutEffect(() => {
+    restoreRef.current = restorePosition;
+  }, [restorePosition]);
 
   return {
     scrollRef,
@@ -378,6 +417,7 @@ export const useViewPlace = (props: Props) => {
     pinToBottom,
     recordAnchor,
     noteUntold,
+    awaitTurn,
     restorePosition,
     newerToComeRef,
     scrollInputAtRef,

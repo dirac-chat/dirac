@@ -992,6 +992,119 @@ await mainViewSuite((check) => {
       }
     );
 
+  // Browsers scroll by a turn of the wheel bit by bit, and stop once the page moves the view.
+  for (const { as, text } of [
+    { as: 'as the app draws', text: 'Said otherwise' },
+    { as: 'as a message grows', text: 'Said otherwise\nin two lines' },
+  ])
+    check(`a turn of the wheel up goes on after its first pixel, ${as}`, { at }, async (view) => {
+      await view.message(PIER).waitFor();
+      await view.world(
+        'push',
+        HARBOR,
+        ...Array.from({ length: 50 }, (_, n) => ({
+          id: `$many${n}`,
+          sender: ADA,
+          text: `Many ${n}`,
+        }))
+      );
+      await view.sees(view.message('Many 49'));
+      // The one before is over.
+      await view.page.waitForTimeout(1_000);
+      const { from, to } = await view.timeline.evaluate(
+        async (scroll, { room, body }) => {
+          const frame = () =>
+            new Promise((done) => {
+              requestAnimationFrame(done);
+            });
+          await frame();
+          scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -900, bubbles: true }));
+          scroll.scrollTop -= 1;
+          const first = scroll.scrollTop;
+          const content = { msgtype: 'm.text', body };
+          /** @type {any} */ (window).world.patch(room, '$many48', {
+            body: { t: 'message', content },
+          });
+          while (!scroll.textContent?.includes('Said otherwise')) await frame();
+          for (let n = 0; n < 5; n += 1) await frame();
+          return { from: first, to: scroll.scrollTop };
+        },
+        { room: HARBOR, body: text }
+      );
+      assert.equal(to, from, 'the app leaves the view where the wheel has it');
+      await view.timeline.evaluate((scroll) => {
+        scroll.scrollTop -= 400;
+      });
+      await view.button('Jump to Latest').waitFor();
+    });
+
+  for (const { up, scale } of [
+    { up: 1, scale: 1 },
+    { up: 1.5, scale: 2 },
+  ])
+    for (const { as, wait, hold = 0 } of [
+      { as: 'with a message at once', wait: 0 },
+      { as: 'with a message later', wait: 1_000 },
+      { as: 'with a message long before the browser tells', wait: 0, hold: 1_200 },
+    ])
+      check(
+        `after a turn of the wheel by ${up} px the room is still followed, ${as}`,
+        { at, screen: { deviceScaleFactor: scale } },
+        async (view) => {
+          await view.message(PIER).waitFor();
+          await view.world(
+            'push',
+            HARBOR,
+            ...Array.from({ length: 50 }, (_, n) => ({
+              id: `$many${n}`,
+              sender: ADA,
+              text: `Many ${n}`,
+            }))
+          );
+          await view.sees(view.message('Many 49'));
+          await view.page.waitForTimeout(1_000);
+          await view.timeline.evaluate(
+            async (scroll, { room, by, later, held }) => {
+              await new Promise((done) => {
+                requestAnimationFrame(done);
+              });
+              if (held) {
+                const stop = (event) => event.stopImmediatePropagation();
+                window.addEventListener('scroll', stop, true);
+                setTimeout(() => {
+                  window.removeEventListener('scroll', stop, true);
+                  scroll.dispatchEvent(new Event('scroll'));
+                }, held);
+              }
+              const end = scroll.scrollTop;
+              scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -by, bubbles: true }));
+              scroll.scrollTop = end - by;
+              // Not every browser has places between two pixels.
+              if (end - scroll.scrollTop >= 2) scroll.scrollTop = end - 1;
+              if (later)
+                await new Promise((done) => {
+                  setTimeout(done, later);
+                });
+              const text = Array.from({ length: 14 }, (_, line) => `After it ${line}`).join('\n');
+              const { world } = /** @type {any} */ (window);
+              world.push(room, { id: '$after', sender: '@ada:example.org', text });
+            },
+            { room: HARBOR, by: up, later: wait, held: hold }
+          );
+          if (hold) await view.page.waitForTimeout(hold + 300);
+          await rowOf(view, 'after').waitFor({ state: 'attached' });
+          await eventually(
+            () =>
+              view.timeline.evaluate(
+                (scroll) => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2
+              ),
+            true,
+            'the end is in view'
+          );
+          assert.equal(await view.button('Jump to Latest').count(), 0);
+        }
+      );
+
   check('a press on Jump to Latest leaves the message box its focus', {}, async (view) => {
     await view.openRoom('Trail Notes');
     await view.sees(view.message('Trail note 260'));
