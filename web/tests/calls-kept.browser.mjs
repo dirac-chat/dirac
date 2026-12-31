@@ -15,6 +15,7 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { CALL_WINDOWS, END, MUTE, callCovers, onScreen, reached } from './support/callCovers.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
@@ -117,21 +118,290 @@ await callSuite((check) => {
 
   check('a window of any size keeps the call', inHarbor, async (view, call) => {
     const same = await settled(view, call, () => call.start());
+    const { page } = view;
+    /** Where the chat is by the call that is seen: it takes the call's place in a small window. */
+    const chatPlace = async () => {
+      if (!(await call.shown())) return 'instead';
+      const screen = await call.holder.boundingBox();
+      const box = await view.composer.boundingBox();
+      if (screen.x + screen.width <= box.x) return 'beside';
+      return screen.y + screen.height <= box.y ? 'below' : 'over one another';
+    };
     for (const chat of [false, true]) {
       if (chat) await view.button('Open Chat').first().click();
-      for (const [width, height] of [
-        [900, 700],
-        [390, 780],
-        [780, 390],
-        [390, 420],
-        [1280, 800],
+      for (const [width, height, place] of [
+        [1125, 800, 'beside'],
+        [1124, 800, 'below'],
+        [900, 700, 'below'],
+        [390, 780, 'instead'],
+        [780, 390, 'instead'],
+        [560, 600, 'below'],
+        [559, 600, 'instead'],
+        [674, 841, 'below'],
+        [560, 599, 'instead'],
+        [390, 420, 'instead'],
+        [683, 1032, 'below'],
+        [1280, 800, 'beside'],
       ]) {
-        await view.page.setViewportSize({ width, height });
-        await same(`${width} x ${height}${chat ? ' with the chat' : ''}`);
+        await page.setViewportSize({ width, height });
+        const what = `${width} x ${height}${chat ? ' with the chat' : ''}`;
+        if (chat) await eventually(chatPlace, place, `the chat at ${what}`);
+        await same(what);
       }
       await call.sees(true);
     }
+    // Opened and closed in every kind of window.
+    for (const [width, height] of [
+      [683, 1032],
+      [390, 780],
+      [1280, 800],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await view.button('Close chat').click();
+      await call.sees(true, 'the call alone');
+      await same(`closed at ${width} x ${height}`);
+      await view.button('Open Chat').first().click();
+      await view.sees(view.message(PIER));
+      await same(`opened at ${width} x ${height}`);
+    }
   });
+
+  for (const { width, height, place } of CALL_WINDOWS) {
+    check(
+      `Mute and End are at hand whatever covers the call at ${width} by ${height}`,
+      { ...inHarbor, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const phone = width <= 750;
+        await call.start();
+        const mark = await call.mark();
+        const covers = callCovers(view, call, phone);
+        let on = true;
+        /** One set of buttons, and in a window wider than a phone the call's own beside the bar's. */
+        const atHand = async (rowSeen, what) => {
+          const sets = rowSeen && !phone ? 2 : 1;
+          const count = async (name) => (await reached(view.page, name)).length;
+          await eventually(async () => [await count(MUTE), await count(END)], [sets, sets], what);
+          for (let one = 0; one < sets; one += 1) {
+            await (await reached(view.page, MUTE))[one].click();
+            on = !on;
+            await call.devicesAre(on, false, true, `${what}: the microphone`);
+          }
+          assert.equal(await call.mark(), mark, `${what}: the same call`);
+        };
+        const where = async (chat) => ({
+          call: await call.holder.boundingBox(),
+          box: chat ? await view.composer.boundingBox() : null,
+        });
+        for (const chat of [false, true]) {
+          if (chat) {
+            await view.button('Open Chat').first().click();
+            await view.sees(view.message(PIER));
+          }
+          const rowSeen = !chat || place !== 'instead';
+          await atHand(rowSeen, `chat ${chat}`);
+          const before = await where(chat);
+          for (const [name, { overChat, overRoom, open, there, shut }] of Object.entries(covers)) {
+            if (!rowSeen && !overChat) continue;
+            const what = `${name}${chat ? ' over the chat' : ''}`;
+            await open();
+            await there();
+            // It can stand beside the call, too.
+            await atHand(await call.shown(), what);
+            if (overRoom) {
+              const { width: wide, height: high } = await call.holder.boundingBox();
+              assert.deepEqual([wide, high], [before.call.width, before.call.height], what);
+            }
+            await shut();
+            await atHand(rowSeen, `after ${what}`);
+            await eventually(() => where(chat), before, `after ${what}, everything where it was`);
+          }
+        }
+        // From under one of them the call can be ended.
+        if (place !== 'instead') await covers['the pinned messages'].open();
+        await call.bar.getByRole('button', { name: 'End', exact: true }).click();
+        await call.over();
+      }
+    );
+  }
+
+  // Nothing names these to the bar: the chat pushes the call's row away.
+  for (const [width, height, keyboard] of [
+    [683, 1032, 420],
+    [674, 841, 336],
+    [561, 744, 300],
+  ]) {
+    check(
+      `Mute and End are at hand over an emoji board at ${width} by ${height}`,
+      {
+        ...inHarbor,
+        ...onScreen(width, height),
+        phone: true,
+        screen: { viewport: { width, height } },
+      },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        const mark = await call.mark();
+        let on = true;
+        const atHand = async (what) => {
+          const count = async (name) => (await reached(page, name)).length;
+          const one = () =>
+            eventually(async () => [await count(MUTE), await count(END)], [1, 1], what);
+          await one();
+          // It stays, and does not come and go with the room it takes.
+          for (let look = 0; look < 6; look += 1) {
+            await page.waitForTimeout(150);
+            assert.deepEqual([await count(MUTE), await count(END)], [1, 1], `${what}, and stays`);
+          }
+          await (await reached(page, MUTE))[0].tap();
+          on = !on;
+          await call.devicesAre(on, false, true, `${what}: the microphone`);
+          await one();
+          assert.equal(await call.mark(), mark, `${what}: the same call`);
+        };
+        await view.button('Open Chat').first().tap();
+        await view.sees(view.message(PIER));
+        await atHand('the chat');
+        const before = await call.holder.boundingBox();
+        const composer = page.getByTestId('room-composer');
+        const search = composer.getByPlaceholder('Search');
+        const board = () => composer.getByLabel('Emoji', { exact: true }).first().tap();
+
+        await view.composer.tap();
+        for (let line = 0; line < 14; line += 1) {
+          await page.keyboard.type('more');
+          await page.keyboard.press('Shift+Enter');
+        }
+        await atHand('a long message');
+        await board();
+        await search.waitFor();
+        await atHand('the board under it');
+        await search.tap();
+        await page.setViewportSize({ width, height: height - keyboard });
+        await atHand('the board searched over the keyboard');
+        await page.setViewportSize({ width, height });
+        await search.evaluate((one) => one.blur());
+        if (await search.count()) await board();
+        await view.composer.tap();
+        await page.keyboard.press('ControlOrMeta+A');
+        await page.keyboard.press('Delete');
+        await atHand('the chat again');
+        await eventually(() => call.holder.boundingBox(), before, 'everything where it was');
+      }
+    );
+  }
+
+  /** Hears of every place the call has in between, too: one that is back a moment later counts. */
+  const watchPlace = async ({ page }, call) => {
+    await eventually(() => call.bar.count(), 0, 'no bar at first');
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      // Of this watch alone: one before it goes on looking.
+      const places = [];
+      window.callPlaces = places;
+      const holder = document.querySelector('[data-call-embed-container]');
+      const place = () => {
+        const { left, top, width, height } = holder.getBoundingClientRect();
+        return [left, top, width, height].map(Math.round).join();
+      };
+      const first = place();
+      const look = () => {
+        if (place() !== first) places.push(place());
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    return async (what) => {
+      await page.waitForTimeout(1_000);
+      assert.deepEqual(await page.evaluate(() => window.callPlaces?.slice(0, 5)), [], what);
+      assert.equal(await call.bar.count(), 0, `${what}: no bar`);
+    };
+  };
+
+  for (const [width, height, chat] of [
+    [390, 844, false],
+    [683, 1032, false],
+    [683, 1032, true],
+  ]) {
+    check(
+      `a sheet or a dialog moves nothing of the call at ${width} by ${height}${
+        chat ? ' with its chat' : ''
+      }`,
+      { ...inHarbor, phone: true, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        if (chat) {
+          await view.button('Open Chat').first().tap();
+          await view.sees(view.message(PIER));
+        }
+        const still = await watchPlace(view, call);
+        const dialog = page.getByRole('dialog');
+        const menu = async () => {
+          await view.button('More options').first().tap();
+          await dialog.first().waitFor();
+        };
+        const shut = async (what) => {
+          await page.keyboard.press('Escape');
+          await eventually(() => dialog.count(), 0, `${what} is closed`);
+          await still(`after ${what}`);
+        };
+        await menu();
+        await still('the menu');
+        await shut('the menu');
+        await menu();
+        await dialog.getByRole('button', { name: 'Invite', exact: true }).tap();
+        await page.getByRole('dialog', { name: 'Invite people' }).waitFor();
+        await still('a dialog');
+        await shut('a dialog');
+      }
+    );
+  }
+
+  // Lower than these the call's row is under what floats over the message box.
+  for (const [width, height] of [
+    [561, 744],
+    [674, 700],
+  ]) {
+    check(
+      `what floats over the call's buttons moves nothing at ${width} by ${height}`,
+      { ...inHarbor, screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        await view.button('Open Chat').first().click();
+        await view.sees(view.message(PIER));
+        const under = async () => (await reached(page, MUTE)).length === 0;
+
+        const opened = await watchPlace(view, call);
+        await page
+          .getByTestId('room-composer')
+          .getByLabel('Emoji', { exact: true })
+          .first()
+          .click();
+        await page.getByPlaceholder('Search').last().waitFor();
+        await eventually(under, true, 'the emoji board lies over the buttons');
+        await opened('the emoji board');
+        await page.keyboard.press('Escape');
+        await eventually(under, false, 'and is gone');
+        await opened('after the emoji board');
+
+        await view.composer.click();
+        for (let line = 0; line < 8; line += 1) {
+          await page.keyboard.type('more');
+          await page.keyboard.press('Shift+Enter');
+        }
+        const written = await watchPlace(view, call);
+        await page.keyboard.type('@');
+        await page.locator('[data-autocomplete-menu]').waitFor({ state: 'attached' });
+        await eventually(under, true, 'the suggestions lie over the buttons');
+        await written('the suggestions');
+        await page.keyboard.press('Backspace');
+        await eventually(under, false, 'and are gone');
+        await written('after the suggestions');
+      }
+    );
+  }
 
   check('light and dark change the look of the call alone', inHarbor, async (view, call) => {
     await view.page.emulateMedia({ colorScheme: 'light' });

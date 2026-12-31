@@ -17,6 +17,9 @@ export const CallFoot = style({
   color: color.Background.OnContainer,
 });
 
+/** The same over the open list of rooms, for a call whose room is under the list. */
+export const OverList = style({ position: 'fixed', right: 0, bottom: 0, left: 0, zIndex: 2 });
+
 export const CallStatus = style([
   {
     padding: `${toRem(6)} ${config.space.S200}`,

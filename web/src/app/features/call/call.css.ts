@@ -36,6 +36,45 @@ export const Middle = style({
   paddingRight: 0,
 });
 
+/** The same with the way in always in sight: only the people over it are scrolled. */
+export const Apart = style({
+  width: '100%',
+  height: '100%',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  // Only letters so large that the way in alone is higher than the window.
+  overflowY: 'auto',
+  scrollbarWidth: 'none',
+});
+const apart = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: config.space.S100,
+  width: '100%',
+  maxWidth: toRem(382 + 32),
+});
+export const ApartPeople = style([
+  apart,
+  {
+    marginTop: 'auto',
+    minHeight: 0,
+    padding: `${config.space.S400} ${config.space.S400} 0`,
+    overflowY: 'auto',
+    scrollbarWidth: 'none',
+    selectors: { '&:empty': { display: 'none' } },
+  },
+]);
+export const WayIn = style([
+  apart,
+  {
+    flexShrink: 0,
+    marginBottom: 'auto',
+    padding: `${config.space.S100} ${config.space.S400} ${config.space.S200}`,
+    selectors: { '&:first-child, :empty + &': { marginTop: 'auto' } },
+  },
+]);
+
 export const Member = style({ padding: config.space.S300 });
 
 /** Around the reason under the buttons. */

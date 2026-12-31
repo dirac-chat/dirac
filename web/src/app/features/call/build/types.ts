@@ -9,6 +9,12 @@ export type CallViewProps = {
 };
 
 /**
+ * The view of a call, and how high it has to be, in px, for all of it that is never left out.
+ * `people` is what they need besides, at the usual size of letters: 0 while there are none.
+ */
+export type Least = { view: HTMLElement; height: number; people: number };
+
+/**
  * What differs between a build with Element Call and one with Dirac's own
  * calls. Everybody imports `build/element`, in whose place `vite.config.js`
  * puts `build/own` as `DIRAC_CALLS` says, so that a build has only its own.
@@ -24,4 +30,6 @@ export type Calls = {
   Sounds?: ComponentType<{ call: RunningCall }>;
   /** On a wider window the bar at the foot shows beside the call's own screen too. */
   barBesideCall: boolean;
+  /** What the view that is shown needs of the height above a chat, where a build says so. */
+  useLeast: () => Least | undefined;
 };

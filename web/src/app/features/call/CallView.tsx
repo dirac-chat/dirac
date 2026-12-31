@@ -7,7 +7,7 @@ import { useCallEmbed, useCallState } from '../../hooks/useCallEmbed';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import type { CallEmbed } from '../../plugins/call';
-import { callPlaceAtom } from '../../state/callEmbed';
+import { callPlaceAtom, callRowAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { ReplacedWhileCalling } from '../replaced-identity';
 import { BeforeCall } from './BeforeCall';
@@ -20,6 +20,7 @@ import type { CallViewProps } from './build/types';
 
 /** Until the next try comes about, in place of the error page of the last one. */
 function NextTry({ callEmbed, message }: { callEmbed: CallEmbed; message: string }) {
+  const setRow = useSetAtom(callRowAtom);
   return (
     <Scroll variant="Surface" hideTrack>
       <Box
@@ -33,7 +34,9 @@ function NextTry({ callEmbed, message }: { callEmbed: CallEmbed; message: string
         <Text size="L400" align="Center">
           {message}
         </Text>
-        <WayOut name="Cancel" variant="Secondary" onClick={() => callEmbed.close()} />
+        <Box ref={setRow} shrink="No">
+          <WayOut name="Cancel" variant="Secondary" onClick={() => callEmbed.close()} />
+        </Box>
       </Box>
     </Scroll>
   );
@@ -41,8 +44,9 @@ function NextTry({ callEmbed, message }: { callEmbed: CallEmbed; message: string
 
 /** What became of the call, in the place of its buttons. */
 function CallFailed({ callEmbed, message }: { callEmbed: CallEmbed; message: string }) {
+  const setRow = useSetAtom(callRowAtom);
   return (
-    <Box className={css.Foot} alignItems="Center" justifyContent="Center" gap="300">
+    <Box ref={setRow} className={css.Foot} alignItems="Center" justifyContent="Center" gap="300">
       <Text size="L400" truncate style={{ color: color.Critical.Main }}>
         {message}
       </Text>

@@ -12,6 +12,7 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import type { RunningCall } from '../../plugins/call/running';
 import { mDirectAtom } from '../../state/mDirectList';
+import { useSetMobileNavOpen } from '../../state/mobileNav';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { getOrphanParents } from '../../utils/room';
@@ -41,12 +42,17 @@ function CallRoom({ roomId }: { roomId: string }) {
   const { roomType, joinRule = 'restricted' } = useRoomSummary(roomId) ?? {};
   const spaceId = useSpaceOf(roomId);
   const { navigateRoom } = useRoomNavigate();
+  const setListOpen = useSetMobileNavOpen();
   const icon = <RoomIcon roomType={roomType} joinRule={joinRule} filled size="200" />;
   return (
     <Chip
       as="button"
       type="button"
-      onClick={() => navigateRoom(roomId)}
+      onClick={() => {
+        navigateRoom(roomId);
+        // It can be the room under the list.
+        setListOpen(false);
+      }}
       before={icon}
       radii="Pill"
       variant="Background"

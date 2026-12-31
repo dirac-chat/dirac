@@ -12,6 +12,7 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { CALL_WINDOWS, END, MUTE, callCovers, reached } from './support/callCovers.mjs';
 import { OwnShell, playOwnShell } from './support/ownCallShell.mjs';
 
 const CLEO = '@cleo:example.org';
@@ -99,6 +100,11 @@ class OwnCallView {
     // Beside the middle, where nothing of the page lies over it.
     const [seen] = await this.shell.colorsAt([[x + width * 0.5, y + height * 0.3]]);
     return seen === color;
+  }
+
+  /** Waits until what the page said of its pictures is where its tiles are: it follows a frame later. */
+  async follow(ids, what) {
+    await eventually(() => this.placed().catch((error) => error.message), ids, what);
   }
 
   /** What the page said of its pictures is where its tiles are. */
@@ -195,7 +201,7 @@ await ownSuite((check) => {
           ]);
         const before = await background();
         await own.join(EVERYBODY, { [ADA]: { camera: true }, [DOV]: { camera: true } });
-        await eventually(() => own.placed(), [`camera:${ADA}`, `camera:${DOV}`], 'two pictures');
+        await own.follow([`camera:${ADA}`, `camera:${DOV}`], 'two pictures');
         await eventually(() => own.pictured(ADA), true, 'a picture is seen');
         assert.equal(await own.pictured(BRAM), false, 'nobody else has one');
         // A picture comes to the tile that was there.
@@ -246,10 +252,15 @@ await ownSuite((check) => {
         'the buttons are above the keyboard'
       );
       assert.deepEqual(await row(), before.row, 'and where they were otherwise');
+      // The stage follows a frame later.
+      const inSight = async () => {
+        const { top, height } = await mine();
+        return top >= 0 && top + height <= above;
+      };
+      await eventually(inSight, true, 'and in sight');
       const small = await mine();
       assert.deepEqual([small.width, small.height], [before.small.width, before.small.height]);
-      assert.ok(small.top >= 0 && small.top + small.height <= above, 'and in sight');
-      await eventually(() => own.placed(), [`camera:${ADA}`], 'the picture follows its tile');
+      await own.follow([`camera:${ADA}`], 'the picture follows its tile');
     }
   );
 
@@ -293,6 +304,395 @@ await ownSuite((check) => {
     }
   );
 
+  // Upright, half of the screen, and an open foldable, which the window's size alone makes one of them.
+  for (const { width, height, cover, screen } of [
+    { width: IPAD.height, height: IPAD.width, cover: 460, screen: IPAD },
+    { width: 683, height: IPAD.height, cover: 460, screen: IPAD },
+    { width: 674, height: 841, cover: 300, screen: { width: 674, height: 841 } },
+    { width: 1080, height: 810, cover: 398, screen: { width: 1080, height: 810 } },
+  ]) {
+    check(
+      `the call stays above its chat in a window of ${width} by ${height}`,
+      { ...upright, screen: { viewport: { width, height }, screen } },
+      async (own, view) => {
+        await own.join(EVERYBODY, { [ADA]: { camera: true } });
+        await own.mark();
+        await view.button('Open Chat').first().click();
+        const chat = view.button('Close chat');
+        const placed = async (shown) => {
+          const box = await view.composer.boundingBox();
+          // Not over the keyboard in a low room: then the header with it is away.
+          const over = (await chat.count()) > 0 ? await chat.boundingBox() : undefined;
+          const end = await view.button('End').first().boundingBox();
+          const tiles = await own.tiles();
+          return (
+            tiles.length === EVERYBODY.length &&
+            end.y + end.height <= (over ?? box).y &&
+            box.y + box.height <= shown
+          );
+        };
+        await eventually(() => placed(height), true, 'the call above, the chat below');
+        assert.deepEqual(await own.unmarked(), [], 'everybody keeps their tile');
+        await eventually(() => own.pictured(ADA), true, 'and their picture');
+        await own.follow([`camera:${ADA}`], 'where the tile is');
+        await eventually(() => own.call.bar.count(), 0, 'no second set of buttons');
+        await view.page.evaluate(
+          (px) => document.documentElement.style.setProperty('--keyboard-cover', `${px}px`),
+          cover
+        );
+        await eventually(() => placed(height - cover), true, 'over the keyboard, too');
+        const { y: top, height: high } = await own.stage.boundingBox();
+        assert.ok(top >= 0 && high >= 80, `${high} px for the people`);
+        await own.follow([`camera:${ADA}`], 'the picture follows');
+        assert.deepEqual(await own.unmarked(), []);
+        await view.page.evaluate(() =>
+          document.documentElement.style.setProperty('--keyboard-cover', '0px')
+        );
+        await chat.click();
+        await eventually(() => own.pictured(ADA), true, 'alone again');
+        assert.deepEqual(await own.unmarked(), []);
+      }
+    );
+  }
+
+  const TABLET = { width: 960, height: 600 };
+  check(
+    'a small tablet on its side cuts no face off over its keyboard',
+    { ...upright, screen: { viewport: TABLET, screen: TABLET } },
+    async (own, view) => {
+      const { page } = view;
+      await own.join(EVERYBODY, { [ADA]: { camera: true } });
+      await view.button('Open Chat').first().click();
+      const keyboard = (px) =>
+        page.evaluate(
+          (cover) => document.documentElement.style.setProperty('--keyboard-cover', cover),
+          `${px}px`
+        );
+      /** How many faces and pictures are whole on the stage, in tiles large enough. */
+      const whole = async () => {
+        const stage = await own.stage.boundingBox();
+        if (!stage) return 0;
+        const tiles = await own.tiles();
+        return tiles.filter(
+          ({ top, height }) =>
+            height >= 56 && top >= stage.y - 1 && top + height <= stage.y + stage.height + 1
+        ).length;
+      };
+      /** The buttons over the chat, which begins right below them. */
+      const buttonsAlone = async () => {
+        const end = await view.button('End').first().boundingBox();
+        const chat = await page.getByTestId('timeline').boundingBox();
+        const box = await page.getByTestId('room-composer').boundingBox();
+        const gap = chat.y - (end.y + end.height);
+        return (await own.tiles()).length === 0 && gap >= 0 && gap <= 24 && box.y > chat.y;
+      };
+      await keyboard(280);
+      await eventually(whole, EVERYBODY.length, 'everybody, smaller');
+      await own.follow([`camera:${ADA}`], 'and the picture in its tile');
+      const faces = await own.stage.evaluate((stage) =>
+        Array.from(stage.querySelectorAll('[data-call-tile]'), (tile) => {
+          const box = tile.getBoundingClientRect();
+          return Array.from(tile.querySelectorAll('span, div'), (one) =>
+            one.getBoundingClientRect()
+          )
+            .filter(({ width, height }) => width > 0 && height > 0)
+            .every(({ top, bottom }) => top >= box.top - 1 && bottom <= box.bottom + 1);
+        })
+      );
+      assert.ok(faces.every(Boolean), 'nothing in a tile is cut off');
+
+      // What is written takes the height of the people, not that of the buttons.
+      await view.composer.click();
+      await page.keyboard.type('one');
+      for (let line = 0; line < 5; line += 1) {
+        await page.keyboard.press('Shift+Enter');
+        await page.keyboard.type('more');
+      }
+      await eventually(buttonsAlone, true, 'the buttons over a long message');
+      await page.keyboard.press('ControlOrMeta+A');
+      await page.keyboard.press('Delete');
+      await eventually(whole, EVERYBODY.length, 'everybody again');
+
+      await keyboard(350);
+      await eventually(buttonsAlone, true, 'the buttons over a high keyboard');
+      await eventually(() => own.shell.read('placed').then(({ tiles }) => tiles.length), 0);
+      await keyboard(0);
+      await eventually(whole, EVERYBODY.length, 'everybody without the keyboard');
+      await own.follow([`camera:${ADA}`], 'with the picture');
+    }
+  );
+
+  const cover = (view, px) =>
+    view.page.evaluate(
+      (height) => document.documentElement.style.setProperty('--keyboard-cover', height),
+      `${px}px`
+    );
+  const writeLong = async (view) => {
+    await view.composer.click();
+    await view.page.keyboard.type('one');
+    for (let line = 0; line < 5; line += 1) {
+      await view.page.keyboard.press('Shift+Enter');
+      await view.page.keyboard.type('more');
+    }
+  };
+  /**
+   * What is wrong with these parts of the room, from the top: one is cut off or under another, or
+   * a press at the middle of a button would not reach it.
+   */
+  const wrongWith = async (parts, buttons, bottom) => {
+    const wrong = [];
+    const look = (locator, spots) =>
+      locator.first().evaluate((one, at) => {
+        const { left, top, width, height } = one.getBoundingClientRect();
+        const reached = at.every(([x, y]) => {
+          const hit = document.elementFromPoint(left + width * x, top + height * y);
+          return !!hit && one.contains(hit);
+        });
+        return { top, height, reached, whole: one.scrollHeight <= one.clientHeight + 1 };
+      }, spots);
+    let end = 0;
+    for (const [name, locator] of Object.entries(parts)) {
+      if (!(await locator.count())) return [`${name} is not there`];
+      const { top, height, reached, whole } = await look(locator, [
+        [0.02, 0.1],
+        [0.5, 0.5],
+        [0.98, 0.9],
+      ]);
+      if (top < end - 1) wrong.push(`${name} begins at ${top}, over what ends at ${end}`);
+      if (!reached || !whole || height < 12) wrong.push(`${name} is not whole`);
+      end = top + height;
+    }
+    if (end > bottom + 1) wrong.push(`the last one ends at ${end}, under ${bottom}`);
+    for (const button of buttons) {
+      if (!(await button.count())) wrong.push(`${button} is not there`);
+      else if (!(await look(button, [[0.5, 0.5]])).reached) wrong.push(`${button} is not reached`);
+    }
+    return wrong;
+  };
+  for (const [over, { px, lower }] of Object.entries({
+    'a high keyboard': { px: 350, lower: () => undefined },
+    'a long message': { px: 280, lower: writeLong },
+  })) {
+    /** `tight`: with less height than all of the message box needs, the line written is in sight. */
+    const seen = async (view, what, parts, names, tight = false) => {
+      const buttons = names.map((name) => view.button(name).first());
+      const bottom = TABLET.height - px;
+      const box = { 'the message box': view.page.getByTestId('room-composer') };
+      const all = tight ? parts : { ...parts, ...box };
+      await eventually(() => wrongWith(all, buttons, bottom), [], what);
+      if (!tight) return;
+      // What is written is scrolled in a box of its own, at its end.
+      const written = () =>
+        view.composer.evaluate((one) => {
+          let shown = one.parentElement;
+          while (!/auto|scroll/.test(getComputedStyle(shown).overflowY))
+            shown = shown.parentElement;
+          const { left, bottom: end } = shown.getBoundingClientRect();
+          return { end, hit: shown.contains(document.elementFromPoint(left + 60, end - 10)) };
+        });
+      const { end, hit } = await written();
+      assert.ok(end <= bottom, `${what}: the line written ends at ${end}, over ${bottom}`);
+      assert.ok(hit, `${what}: the line written is in sight`);
+    };
+    const row = (view) => ({ 'the buttons': view.button('End').first().locator('..') });
+
+    check(
+      `whatever a call has to say is whole over ${over}`,
+      { ...upright, screen: { viewport: TABLET, screen: TABLET } },
+      async (own, view) => {
+        const { page, call, shell } = own;
+        await call.calls('inCall', DECK, [ADA, BRAM, CLEO, DOV]);
+        await view.button('Open Chat').first().click();
+        await cover(view, px);
+        await lower(view);
+        const join = view.button('Join').locator('..').locator('..');
+        await seen(view, 'before it', { 'the way in': join }, ['Join']);
+
+        const no = { code: 'network', message: 'No way' };
+        await shell.set({ fails: [no, 'silent'] });
+        await view.button('Join').click();
+        const trying = page.getByText('Couldn’t connect. Retrying…', { exact: true });
+        await seen(view, 'tried again', { 'what is wrong': trying }, ['Cancel']);
+        await view.button('Cancel').click();
+
+        await shell.set({ fails: [no, no, no] });
+        await view.button('Join').click();
+        const failed = page.getByText('Call failed after 3 attempts', { exact: true });
+        await failed.waitFor();
+        await seen(view, 'failed', { 'what is wrong': failed }, ['Retry', 'Close']);
+        await view.button('Close').first().click();
+
+        await shell.set({ fails: [], there: EVERYBODY });
+        await view.button('Join').click();
+        await seen(view, 'the call', row(view), ['Mute Microphone', 'End']);
+
+        await shell.does('phoneCall', true);
+        const held = { 'the notice': page.getByTestId('held-call'), ...row(view) };
+        await seen(view, 'on hold', held, ['Unmute Microphone', 'End']);
+        await shell.does('phoneCall', false);
+        await eventually(() => page.getByTestId('held-call').count(), 0);
+
+        await shell.set({ refuses: { camera: 'blocked' } });
+        await view.button('Turn On Camera').first().click();
+        const refused = { 'the notice': page.getByTestId('refused-devices'), ...row(view) };
+        await seen(view, 'refused', refused, ['Dismiss', 'Mute Microphone', 'End']);
+        await view.button('Dismiss').first().click();
+
+        await view.world('setReplaced', DECK, [DOV]);
+        const line = page.getByTestId('replaced-while-calling');
+        const replaced = { 'the notice': line, ...row(view) };
+        const asks = ['Share Anyway', 'Verify Again', 'Mute Microphone', 'End'];
+        await seen(view, 'somebody replaced', replaced, asks, true);
+        await view.button('End').first().click();
+        await view.button('Join').waitFor();
+      }
+    );
+
+    check(
+      `a thread leaves the call its buttons over ${over}`,
+      { ...upright, at: `/home/${HARBOR}/`, screen: { viewport: TABLET, screen: TABLET } },
+      async (own, view) => {
+        await own.shell.set({ there: EVERYBODY });
+        await view.button('Start Call').click();
+        await eventually(() => own.names().then((all) => all.length), EVERYBODY.length);
+        await view.button('Open Chat').first().click();
+        await view.page.evaluate(() => {
+          window.location.hash += '?thread=$pier';
+        });
+        await view.sees(view.page.getByRole('button', { name: 'Back to the room' }).first());
+        await view.act('See you at the pier', 'Reply');
+        const answered = view.page.getByTestId('room-composer').getByText('See you at the pier');
+        await view.sees(answered.first(), 'what is answered');
+        await writeLong(view);
+        await cover(view, px);
+        await seen(view, 'the thread', row(view), ['Mute Microphone', 'End'], true);
+      }
+    );
+  }
+
+  check(
+    'a press on its way to End gives out no key as a notice comes there',
+    { ...upright, screen: { viewport: { width: 674, height: 841 } } },
+    async (own, view) => {
+      const { page, call, shell } = own;
+      await call.calls('inCall', DECK, [ADA, BRAM, CLEO, DOV]);
+      await own.join(EVERYBODY);
+      await view.button('Open Chat').first().click();
+      await cover(view, 500);
+      await writeLong(view);
+      await eventually(() => own.tiles().then((all) => all.length), 0, 'the buttons are alone');
+      const end = await view.button('End').first().boundingBox();
+      // As soon as it is drawn: what is where End was, and a press there.
+      const hit = page.evaluate(
+        ([x, y]) =>
+          new Promise((resolve) => {
+            const look = () => {
+              if (!document.querySelector('[data-testid="replaced-while-calling"]')) {
+                requestAnimationFrame(look);
+                return;
+              }
+              const button = document.elementFromPoint(x, y)?.closest('button');
+              button?.click();
+              resolve(button?.textContent);
+            };
+            look();
+          }),
+        [end.x + 10, end.y + end.height / 2]
+      );
+      await view.world('setReplaced', DECK, [DOV]);
+      assert.equal(await hit, 'Share Anyway', 'it stands where End was');
+      await page.waitForTimeout(500);
+      assert.deepEqual(await view.asked('user.giveUpVerification'), [], 'nothing is given out');
+      assert.equal(await shell.read('state').then((state) => state.joined), true);
+      await view.button('Share Anyway').first().click();
+      await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+    }
+  );
+
+  check(
+    'suggestions are seen over a high keyboard while the call is on hold',
+    { ...upright, screen: { viewport: TABLET, screen: TABLET } },
+    async (own, view) => {
+      const { page, shell } = own;
+      await own.join(EVERYBODY);
+      await view.button('Open Chat').first().click();
+      await cover(view, 350);
+      await shell.does('phoneCall', true);
+      await page.getByTestId('held-call').waitFor();
+      await view.composer.click();
+      await page.keyboard.type('@');
+      const list = page.locator('[data-autocomplete-menu] > *').first();
+      await list.getByRole('button').first().waitFor();
+      // So low a window has no room for all of the first one, call or not.
+      const reached = () =>
+        list.evaluate((one) => {
+          const { left, top, bottom, width } = one.getBoundingClientRect();
+          const first = one.querySelector('button').getBoundingClientRect();
+          return [top + 4, first.top + first.height / 2, bottom - 4].every((y) =>
+            one.contains(document.elementFromPoint(left + width / 2, y))
+          );
+        });
+      await eventually(reached, true, 'the list is whole, and its first one is reached');
+    }
+  );
+
+  for (const { width, height, place } of CALL_WINDOWS) {
+    check(
+      `there is one Mute and one End whatever covers the call at ${width} by ${height}`,
+      {
+        ...upright,
+        at: `/home/${HARBOR}/`,
+        screen: { viewport: { width, height }, screen: { width, height } },
+      },
+      async (own, view) => {
+        const { page, call, shell } = own;
+        await shell.set({ there: EVERYBODY, does0: { [ADA]: { camera: true } } });
+        await view.button('Start Call').click();
+        await eventually(() => own.names().then((all) => all.length), EVERYBODY.length);
+        const covers = callCovers(view, call, width <= 750);
+        const count = async (name) => (await reached(page, name)).length;
+        const atHand = async (what) => {
+          await eventually(async () => [await count(MUTE), await count(END)], [1, 1], what);
+          const { chosen } = await shell.read('state');
+          await (await reached(page, MUTE))[0].click();
+          await eventually(
+            () => shell.read('state').then((state) => state.chosen.microphone),
+            !chosen.microphone,
+            `${what}: the microphone`
+          );
+          await eventually(async () => [await count(MUTE), await count(END)], [1, 1], what);
+        };
+        const where = async (chat) => ({
+          tiles: await own.tiles(),
+          box: chat ? await view.composer.boundingBox() : null,
+        });
+        for (const chat of [false, true]) {
+          if (chat) {
+            await view.button('Open Chat').first().click();
+            await view.sees(view.message('See you at the pier'));
+          }
+          const rowSeen = !chat || place !== 'instead';
+          await atHand(`chat ${chat}`);
+          await eventually(() => call.bar.count(), rowSeen ? 0 : 1, 'the bar in place of the row');
+          const before = await where(chat);
+          for (const [name, { overChat, open, there, shut }] of Object.entries(covers)) {
+            if (!rowSeen && !overChat) continue;
+            const what = `${name}${chat ? ' over the chat' : ''}`;
+            await open();
+            await there();
+            await atHand(what);
+            await shut();
+            await atHand(`after ${what}`);
+            await eventually(() => where(chat), before, `after ${what}, everything where it was`);
+          }
+        }
+        assert.equal((await shell.read('starts')).length, 1, 'one call all along');
+        await (await reached(page, END))[0].click();
+        await eventually(() => view.button('End').count(), 0);
+      }
+    );
+  }
+
   // Beside another app, and one that is low, as a window of iPadOS can be.
   for (const [width, height] of [
     [375, IPAD.height],
@@ -317,7 +717,7 @@ await ownSuite((check) => {
         // Dragged to another width, everybody keeps their tile, and the picture goes with it.
         await own.mark();
         await view.page.setViewportSize({ width: width + 60, height });
-        await eventually(() => own.placed(), [`camera:${ADA}`], 'the picture follows');
+        await own.follow([`camera:${ADA}`], 'the picture follows');
         assert.deepEqual(await own.unmarked(), []);
       }
     );

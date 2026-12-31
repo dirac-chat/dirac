@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { ReactNode, RefCallback, useState } from 'react';
 import classNames from 'classnames';
+import { useSetAtom } from 'jotai';
 import { Box, Button, Icon, Icons, Spinner, Text, color, toRem } from 'folds';
 import { StateEvent } from '../../../types/matrix/room';
 import { Announced } from '../../components/Announced';
 import { SequenceCard } from '../../components/sequence-card';
 import { useCallEmbed, useCallState } from '../../hooks/useCallEmbed';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { useCallAboveChat } from '../../hooks/useCallAboveChat';
 import { isPhoneTouchScreen } from '../../hooks/useScreenSize';
 import type { OwnCall } from '../../plugins/own-call/OwnCall';
+import { callRowAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { BeforeCall } from '../call/BeforeCall';
 import type { CallViewProps } from '../call/build/types';
@@ -18,6 +21,7 @@ import { HeldNotice } from '../call/HeldNotice';
 import { RefusedDevicesNotice } from '../call/RefusedDevicesNotice';
 import { ReplacedWhileCalling } from '../replaced-identity';
 import { CallOptions } from './CallOptions';
+import { useParts } from './least';
 import { Stage } from './Stage';
 import { ownCall, useLasting, useStage } from './useStage';
 import * as css from './ownCall.css';
@@ -43,6 +47,8 @@ function Reconnecting({ call }: { call: OwnCall }) {
   );
 }
 
+type Part = RefCallback<HTMLElement>;
+
 function End({ call }: { call: OwnCall }) {
   const leaving = useCallState(call, (one) => one.leaving);
   return (
@@ -65,11 +71,12 @@ function End({ call }: { call: OwnCall }) {
   );
 }
 
-function Buttons({ call }: { call: OwnCall }) {
+function Buttons({ call, part }: { call: OwnCall; part: Part }) {
   /** Said when the sound could not go where the user wanted it. */
   const [notSwitched, setNotSwitched] = useState<string>();
+  const setRow = useSetAtom(callRowAtom);
   return (
-    <div className={css.Foot}>
+    <div ref={part} className={css.Foot}>
       <Announced>
         {notSwitched && (
           <Text size="T300" align="Center" style={{ color: color.Warning.Main }}>
@@ -77,7 +84,7 @@ function Buttons({ call }: { call: OwnCall }) {
           </Text>
         )}
       </Announced>
-      <SequenceCard className={css.Strip} variant="SurfaceVariant" radii="500">
+      <SequenceCard ref={setRow} className={css.Strip} variant="SurfaceVariant" radii="500">
         <SoundButtons callEmbed={call} />
         <PictureButtons callEmbed={call} />
         <CallOutputButton control={call.control} onFailure={setNotSwitched} />
@@ -89,54 +96,86 @@ function Buttons({ call }: { call: OwnCall }) {
   );
 }
 
+/**
+ * The view, and how high it has to be above a chat: as high as what the ref is put on. The
+ * `people` are what it can be without.
+ */
+function Place({ people, children }: { people: boolean; children: (part: Part) => ReactNode }) {
+  const [view, part] = useParts(people);
+  // On an open foldable the call is low where its chat stands below it, not where the
+  // phone lies on its side: the buttons stay under the people.
+  const above = useCallAboveChat();
+  return (
+    <Box
+      ref={view}
+      className={classNames(ContainerColor({ variant: 'Surface' }), css.Call, {
+        [css.OnPhone]: isPhoneTouchScreen() && !above,
+      })}
+      grow="Yes"
+    >
+      {children(part)}
+    </Box>
+  );
+}
+
 /** One call, from the press that starts it. */
 function Running({ call }: { call: OwnCall }) {
   const { message, trying } = useCallMessage(call);
   const joined = useCallState(call, (one) => one.joined);
   const failed = !trying && message !== undefined;
+  const shown = !!joined && !message;
+  const setRow = useSetAtom(callRowAtom);
   return (
-    <div className={css.Body}>
-      <div className={css.Upper}>
-        {joined && !message ? (
-          <>
-            <Stage call={call} />
-            <Reconnecting call={call} />
-          </>
-        ) : (
-          <div className={css.Stage}>
-            <div className={css.Middle}>
-              {!failed && <Spinner size="600" variant="Secondary" />}
-              {/* There before there is a message, which is said as it appears. */}
-              <Announced>
-                {message && (
-                  <Text
-                    size="L400"
-                    align="Center"
-                    style={failed ? { color: color.Critical.Main } : undefined}
-                  >
-                    {message}
-                  </Text>
+    <Place people={shown}>
+      {(part) => (
+        <div className={css.Body}>
+          <div className={css.Upper}>
+            {shown ? (
+              <>
+                <div className={css.People}>
+                  <Stage call={call} />
+                </div>
+                <Reconnecting call={call} />
+              </>
+            ) : (
+              <div ref={part} className={css.Message}>
+                {!failed && <Spinner size="600" variant="Secondary" />}
+                {/* There before there is a message, which is said as it appears. */}
+                <Announced>
+                  {message && (
+                    <Text
+                      size="L400"
+                      align="Center"
+                      style={failed ? { color: color.Critical.Main } : undefined}
+                    >
+                      {message}
+                    </Text>
+                  )}
+                </Announced>
+                {trying && (
+                  <Box ref={setRow}>
+                    <WayOut name="Cancel" variant="Secondary" onClick={() => call.close()} />
+                  </Box>
                 )}
-              </Announced>
-              {trying && <WayOut name="Cancel" variant="Secondary" onClick={() => call.close()} />}
-              {failed && (
-                <Box gap="200">
-                  <WaysOut callEmbed={call} />
-                </Box>
-              )}
-            </div>
+                {failed && (
+                  <Box ref={setRow} gap="200">
+                    <WaysOut callEmbed={call} />
+                  </Box>
+                )}
+              </div>
+            )}
+            {!message && (
+              <div ref={part} className={css.Notices}>
+                <ReplacedWhileCalling roomId={call.roomId} />
+                <RefusedDevicesNotice control={call.control} />
+                <HeldNotice control={call.control} />
+              </div>
+            )}
           </div>
-        )}
-        {!message && (
-          <>
-            <ReplacedWhileCalling roomId={call.roomId} />
-            <RefusedDevicesNotice control={call.control} />
-            <HeldNotice control={call.control} />
-          </>
-        )}
-      </div>
-      {!message && <Buttons call={call} />}
-    </div>
+          {!message && <Buttons call={call} part={part} />}
+        </div>
+      )}
+    </Place>
   );
 }
 
@@ -148,18 +187,11 @@ export function OwnCallView({ details, direct }: CallViewProps) {
   const { roomId } = details.summary;
   const canCall = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
   const running = useCallEmbed();
-  return (
-    <Box
-      className={classNames(ContainerColor({ variant: 'Surface' }), css.Call, {
-        [css.OnPhone]: isPhoneTouchScreen(),
-      })}
-      grow="Yes"
-    >
-      {running?.roomId === roomId ? (
-        <Running call={ownCall(running)} />
-      ) : (
-        <BeforeCall roomId={roomId} direct={direct} canCall={canCall} />
-      )}
-    </Box>
+  return running?.roomId === roomId ? (
+    <Running call={ownCall(running)} />
+  ) : (
+    <Place people={false}>
+      {(part) => <BeforeCall roomId={roomId} direct={direct} canCall={canCall} wayIn={part} />}
+    </Place>
   );
 }

@@ -8,7 +8,16 @@ import { DefaultReset, color, config, toRem } from 'folds';
 const PHONE = 'phone-call';
 const SIDEWAYS = `${PHONE} (max-height: 480px) and (min-width: 420px)`;
 
-export const Call = style({ width: '100%', minWidth: 0, minHeight: 0, containerType: 'size' });
+/** The people need this of the height: a face with its name, and the space above it. */
+export const PEOPLE = 56 + 8;
+/** Too low for them. */
+const TOO_LOW = `(max-height: ${(PEOPLE - 0.5) / 16}rem)`;
+
+export const Call = style({
+  width: '100%',
+  minWidth: 0,
+  containerType: 'size',
+});
 export const OnPhone = style({ containerName: PHONE });
 
 export const Body = style({
@@ -40,8 +49,30 @@ export const Stage = style({
   scrollbarWidth: 'none',
   margin: `${config.space.S200} ${config.space.S200} 0`,
   '@container': {
+    [TOO_LOW]: { display: 'none' },
     [SIDEWAYS]: { margin: `${config.space.S200} 0 ${config.space.S200} ${config.space.S200}` },
   },
+});
+
+/** Around the stage, which gives way before what there is to say. */
+export const People = style({
+  display: 'flex',
+  flexDirection: 'column',
+  flex: '1 1 0',
+  minHeight: 0,
+  containerType: 'size',
+});
+export const Notices = style({ flexShrink: 0 });
+
+/** In place of the people: that the call is on its way, or what became of it. */
+export const Message = style({
+  flexShrink: 0,
+  margin: 'auto 0',
+  padding: config.space.S200,
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  gap: config.space.S300,
 });
 
 export const TILE_RADIUS = 12;

@@ -73,6 +73,22 @@ test('of two, the other fills the stage and one’s own lies in its corner', () 
   assert.ok(low.width > low.height && low.top >= 0 && low.top + low.height <= 173);
 });
 
+test('a stage lower than a tile has whole ones, as high as it is', () => {
+  [56, 72, 95].forEach((height) => {
+    [2, 3, 4, 7].forEach((count) => {
+      const all = gridOf(count, 740, height);
+      assert.equal(all.height, height, `${count} at ${height} are not scrolled to`);
+      assert.ok(inside(all, 740));
+      if (count < 5) assert.equal(largeOf(count, 740, height).height, height);
+    });
+    // More than fit are scrolled to; the first row is whole.
+    const { rects } = gridOf(40, 740, height);
+    assert.ok(rects[0].top >= 0 && rects[0].top + rects[0].height <= height + 0.01);
+    const [, own] = pairOf(740, height).rects;
+    assert.ok(own.top >= 0 && own.top + own.height <= height && own.height >= 44);
+  });
+});
+
 test('a stage that has no size yet has no tiles', () => {
   assert.deepEqual(gridOf(3, 0, 0), { rects: [], height: 0 });
 });

@@ -1,6 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { DefaultReset, color } from 'folds';
-import { CallFoot } from '../../features/call-status/styles.css';
+import { CallFoot, OverList } from '../../features/call-status/styles.css';
 import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
 import { diracColor } from '../../../colors.css';
 import { lettingRunOn, showingWhatRunsOn } from '../../styles/runningOn';
@@ -63,7 +63,7 @@ export const mobileLayoutRoot = style({
   flexGrow: 1,
   selectors: {
     // A call's bar stands between the layers and the window's edge.
-    [`&:has(+ ${CallFoot})`]: {
+    [`&:has(+ ${CallFoot}:not(${OverList}))`]: {
       vars: { '--safe-area-bottom': '0px', '--home-bar': '0px' },
     },
   },
@@ -104,12 +104,16 @@ export const mobileNavLayer = style({
   position: 'absolute',
   top: 0,
   left: 0,
-  bottom: 0,
+  // Clear of a call's bar that lies over it.
+  bottom: 'var(--call-foot, 0px)',
   right: MOBILE_NAV_PEEK_PX,
   zIndex: 0,
   display: 'flex',
   flexDirection: 'row',
   backgroundColor: color.Background.Container,
+  selectors: {
+    [`${mobileLayoutRoot}:has(+ ${OverList}) &`]: { vars: { '--safe-area-bottom': '0px' } },
+  },
 });
 
 export const mobileContentLayer = style({

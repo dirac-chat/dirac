@@ -1,5 +1,5 @@
-import React, { ReactNode, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import React, { ReactNode, RefCallback, useState } from 'react';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   Badge,
   Box,
@@ -22,7 +22,7 @@ import { useRoomCall } from '../../hooks/useCall';
 import { useCallEmbed, useCallStart, useCallState } from '../../hooks/useCallEmbed';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { memberName, useMember } from '../../hooks/useMembers';
-import { callRefusedAtom } from '../../state/callEmbed';
+import { callRefusedAtom, callRowAtom } from '../../state/callEmbed';
 import { CallPreferences, turned } from '../../state/callPreferences';
 import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
 import { addressLine, callBlocked, roomLine } from './callBlocked';
@@ -34,11 +34,30 @@ import { useCallFacts } from './useCallBlocked';
 import * as css from './call.css';
 
 /** A page of its own in the middle of the call's place, no wider than its buttons need. */
-function Narrow({ children }: { children: ReactNode }) {
+function Narrow({
+  people,
+  children,
+  wayIn,
+}: {
+  people: ReactNode;
+  children: ReactNode;
+  wayIn?: RefCallback<HTMLElement>;
+}) {
+  if (wayIn) {
+    return (
+      <div className={css.Apart}>
+        <div className={css.ApartPeople}>{people}</div>
+        <div ref={wayIn} className={css.WayIn}>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <Scroll hideTrack variant="Surface">
       <Box className={css.Middle} justifyContent="Center" alignItems="Center">
         <Box style={{ maxWidth: toRem(382), width: '100%' }} gap="100" direction="Column">
+          {people}
           {children}
         </Box>
       </Box>
@@ -172,13 +191,16 @@ type BeforeCallProps = {
   roomId: string;
   direct: boolean;
   canCall: boolean;
+  /** Where the way in stays in sight under the people, who scroll by themselves: put on it. */
+  wayIn?: RefCallback<HTMLElement>;
 };
 
 /** The call of a room one is not in yet: who is, how one would join, and the way in. */
-export function BeforeCall({ roomId, direct, canCall }: BeforeCallProps) {
+export function BeforeCall({ roomId, direct, canCall, wayIn }: BeforeCallProps) {
   const members = useRoomCall(roomId)?.members ?? [];
   const facts = useCallFacts(roomId, canCall);
   const settings = useDesktopSettings();
+  const setRow = useSetAtom(callRowAtom);
   const start = useCallStart(direct);
   const [preferences, setPreferences] = useAtom(useCallPreferencesAtom());
   const { microphone, sound, video } = preferences;
@@ -198,9 +220,9 @@ export function BeforeCall({ roomId, direct, canCall }: BeforeCallProps) {
   });
 
   return (
-    <Narrow>
-      <CallMembers roomId={roomId} members={members} />
+    <Narrow wayIn={wayIn} people={<CallMembers roomId={roomId} members={members} />}>
       <SequenceCard
+        ref={setRow}
         className={css.Strip}
         variant="SurfaceVariant"
         radii="500"

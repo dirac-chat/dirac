@@ -14,7 +14,10 @@ const FLATTEST = 16 / 9;
 const SLIMMEST = 3 / 4;
 /** How much of the largest size is close to it. */
 const CLOSE = 0.85;
-/** A face is still told apart in a tile of this size; with smaller ones the stage scrolls. */
+/**
+ * A face is still told apart in a tile of this size; with smaller ones the stage scrolls. On a stage
+ * that is lower itself, over an on-screen keyboard, they are as high as it is: none is cut off.
+ */
 const LEAST = 96;
 /** Beside something large the others may be smaller. */
 const LEAST_BESIDE = 44;
@@ -57,6 +60,7 @@ export const gridOf = (
 ): Arrangement => {
   if (count === 0 || width <= 0 || height <= 0) return { rects: [], height: Math.max(0, height) };
   if (count === 1) return { rects: [{ left: 0, top: 0, width, height }], height };
+  const smallest = Math.min(least, height);
   const fits = Array.from({ length: count }, (_, index) => {
     const columns = index + 1;
     const rows = Math.ceil(count / columns);
@@ -67,12 +71,13 @@ export const gridOf = (
     const w = Math.min(room.w, room.h * FLATTEST);
     const h = Math.min(room.h, w / SLIMMEST);
     return { columns, w, h };
-  }).filter(({ w, h }) => Math.min(w, h) >= least);
+  }).filter(({ w, h }) => Math.min(w, h) >= smallest);
   const largest = Math.max(...fits.map(({ w, h }) => w * h));
   const best = fits.find(({ w, h }) => w * h >= largest * CLOSE);
   if (best) return inRows(count, best.columns, best, width, height);
-  const columns = Math.min(count, Math.max(1, Math.floor((width + GAP) / (LEAST + GAP))));
-  const side = Math.min((width - GAP * (columns - 1)) / columns, LEAST * 1.5);
+  const scrolled = Math.min(LEAST, height);
+  const columns = Math.min(count, Math.max(1, Math.floor((width + GAP) / (scrolled + GAP))));
+  const side = Math.min((width - GAP * (columns - 1)) / columns, LEAST * 1.5, height);
   return inRows(count, columns, { w: side, h: side }, width, height);
 };
 
@@ -101,13 +106,17 @@ export const largeOf = (count: number, width: number, height: number): Arrangeme
 /** The other one, and one's own small picture in the corner, `sideways` or, where it fits, upright. */
 export const pairOf = (width: number, height: number, sideways = width > height): Arrangement => {
   const fits = height >= SMALL.upright.height + 2 * CORNER;
-  const small = sideways || !fits ? SMALL.sideways : SMALL.upright;
+  const whole = sideways || !fits ? SMALL.sideways : SMALL.upright;
+  // On a stage that is lower still it is as small as that.
+  const corner = Math.min(CORNER, height / 10);
+  const part = Math.min(1, (height - 2 * corner) / whole.height);
+  const small = { width: whole.width * part, height: whole.height * part };
   return {
     rects: [
       { left: 0, top: 0, width, height },
       {
-        left: width - small.width - CORNER,
-        top: height - small.height - CORNER,
+        left: width - small.width - corner,
+        top: height - small.height - corner,
         ...small,
       },
     ],

@@ -314,6 +314,8 @@ declare global {
   interface Window {
     /** How the next calls go, and the stand-in's own way in: `fixtures/call-screen.html`. */
     callPlan?: Record<string, unknown>;
+    /** Where the call was seen besides its place, for `calls-kept`. */
+    callPlaces?: string[];
     callScreen: unknown;
     /** What `callView.mjs` writes down of the rings on this page. */
     tones: { sounding: number; started: number };

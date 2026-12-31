@@ -4,6 +4,7 @@
 // `call-layers` has what lies over what.
 import assert from 'node:assert/strict';
 import { ADA, ADA_CHAT, DECK, HARBOR, callSuite, eventually } from './support/callView.mjs';
+import { onScreen } from './support/callCovers.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
@@ -178,6 +179,69 @@ await callSuite((check) => {
     await call.over();
     await view.sees(view.message(PIER));
   });
+
+  check(
+    'a phone turned with its keyboard open keeps the chat alone',
+    { ...inHarbor, ...onScreen(412, 915) },
+    async (view, call) => {
+      const { page } = view;
+      await page.setViewportSize({ width: 412, height: 915 });
+      await call.start();
+      const mark = await call.mark();
+      await view.button('Open Chat').tap();
+      await view.sees(view.message(PIER));
+      await view.composer.tap();
+      // The keyboard upright, a moment without it, the keyboard on its side, and closed.
+      for (const [width, height] of [
+        [412, 579],
+        [915, 388],
+        [915, 200],
+        [915, 412],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.waitForTimeout(120);
+        await call.sees(false, `no call over the chat at ${width} by ${height}`);
+      }
+      await view.sees(view.message(PIER));
+      assert.equal(await call.mark(), mark);
+    }
+  );
+
+  // The keyboard makes the window of an Android tablet lower: 8 inches, upright and on its side.
+  for (const [width, height, keyboard] of [
+    [800, 1280, 420],
+    [960, 600, 280],
+  ]) {
+    check(
+      `the keyboard leaves a call above its chat at ${width} by ${height}`,
+      { ...inHarbor, ...onScreen(width, height), screen: { viewport: { width, height } } },
+      async (view, call) => {
+        const { page } = view;
+        await call.start();
+        const mark = await call.mark();
+        await view.button('Open Chat').first().tap();
+        await view.sees(view.message(PIER));
+        await call.sees(true, 'the call above it');
+        await view.composer.tap();
+        const shown = height - keyboard;
+        await page.setViewportSize({ width, height: shown });
+        const placed = async () => {
+          const end = await view.button('End').first().boundingBox();
+          const box = await view.composer.boundingBox();
+          return !!end && end.y >= 0 && end.y + end.height <= box.y && box.y + box.height <= shown;
+        };
+        await eventually(placed, true, 'the buttons over the message box');
+        const { height: left } = await call.holder.boundingBox();
+        assert.ok(left >= 24, `${left} px of the call`);
+        await page.keyboard.type('Can you hear me?');
+        await eventually(() => view.composer.innerText(), 'Can you hear me?');
+        await page.setViewportSize({ width, height });
+        await call.sees(true, 'the keyboard is gone');
+        await view.sees(view.button('Close chat'), 'and the headers are back');
+        assert.equal(await call.mark(), mark, 'the same call');
+      }
+    );
+  }
 
   check('the bar keeps clear of the system’s own', inApp, async (view, call) => {
     // How far Android's bars reach, as the app says it: gestures, three buttons, three buttons beside

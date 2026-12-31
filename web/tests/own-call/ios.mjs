@@ -17,6 +17,8 @@
 //                           while the app is off the screen;
 //                           late, whether a call goes on that the system ends, and only much later says it
 //                           does not take;
+//                           above, only on the simulator's own Mac: a call above its chat, on an iPad with
+//                           large letters and the keyboard up, held as for a phone call;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn and pressed (what is pressed
 //                           while the line is torn), which need LINE_PORTS
@@ -154,7 +156,8 @@ const halts = [];
 let turned = Date.now();
 setInterval(() => {
   const now = Date.now();
-  if (now - turned > 1_250) halts.push(`${new Date(turned).toISOString().slice(11, 23)} ${now - turned} ms`);
+  if (now - turned > 1_250)
+    halts.push(`${new Date(turned).toISOString().slice(11, 23)} ${now - turned} ms`);
   turned = now;
 }, 250).unref();
 /** What was turned off in the page since the last case, and how much of the app's log that knew. */
@@ -746,6 +749,127 @@ try {
     await note('look', Object.values(seen).flat().length === 0, seen);
     await out();
   }
+  if (cases.includes('above')) {
+    // The call above its chat with the keyboard up, held as for a phone call: what is left of it is
+    // whole and pressed with a finger. The letters are large, so that the notice leaves the people no
+    // room.
+    await it.js(`const kept = JSON.parse(window.localStorage.getItem('settings') ?? '{}');
+      window.localStorage.setItem('settings', JSON.stringify({ ...kept, pageZoom: 150 }));
+      window.location.reload();`);
+    await pause(3_000);
+    await it.toPage();
+    await it.waitFor('[data-testid="room-call"]');
+    await it.js(HEAR);
+    await it.js(
+      `window.addEventListener('click', () => { window.__pressed = Date.now(); }, true);`
+    );
+    await it.turn('LANDSCAPE');
+    await pause(2_500);
+    const met = await inTwo();
+    /** Where a finger can press; what is under the keyboard counts as not there. */
+    const look = () =>
+      it.js(`const px = (name) => parseFloat(document.documentElement.style.getPropertyValue(name)) || 0;
+        const shown = window.innerHeight - px('--keyboard-cover');
+        const part = (one) => {
+          if (!one) return null;
+          const { left, top, width, height } = one.getBoundingClientRect();
+          const whole = height > 0 && [[0.1, 0.2], [0.5, 0.5], [0.9, 0.8]].every(([x, y]) => {
+            const at = top + height * y;
+            const hit = document.elementFromPoint(left + width * x, at);
+            return at < shown && !!hit && one.contains(hit);
+          });
+          return { x: left + width / 2, y: top + height / 2, top, end: top + height, whole };
+        };
+        const button = (name) => part([...document.querySelectorAll('button')].find((one) =>
+          one.getBoundingClientRect().width > 0 &&
+          (one.getAttribute('aria-label') ?? one.innerText.trim()) === name));
+        return {
+          shown,
+          keyboard: px('--keyboard-cover'),
+          people: document.querySelectorAll('[data-call-tile]').length,
+          notice: part(document.querySelector('[data-testid="held-call"]')),
+          composer: part(document.querySelector('[data-testid="room-composer"]')),
+          resume: button('Resume'),
+          mute: button('Mute Microphone') ?? button('Unmute Microphone'),
+          end: button('End'),
+        };`);
+    const settles = async (is) => {
+      const now = await eventually(async () => is(await look()), {
+        timeout: 15_000 * SLOW,
+        interval: 500,
+      }).catch(() => false);
+      // Nothing slides any more.
+      await pause(1_500);
+      return { now: !!now, ...(await look()) };
+    };
+    const tap = async ({ x, y }) => {
+      await it.outside(async () => {
+        const [page] = await it.session.find('XCUIElementTypeWebView', 'class name');
+        await it.native('tap', { elementId: page, x, y });
+      });
+      await it.toPage();
+    };
+    const seen = { met: met.worst };
+    await press('Open Chat');
+    await pause(2_000);
+    await tap((await look()).composer);
+    seen.typing = await settles(({ keyboard }) => keyboard > 200);
+    await it.js(
+      `document.execCommand('insertText', false, arguments[0]);`,
+      'See you there. '.repeat(40)
+    );
+    seen.long = await settles(({ people }) => people > 0);
+    await shot('above-chat');
+    seen.before = await tileColors();
+    execFileSync('xcrun', ['simctl', 'spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.hold']);
+    seen.held = await settles(({ notice, people }) => !!notice && people === 0);
+    await shot('above-held');
+    seen.silent = await stillDecoded([first], app, Date.now());
+    if (seen.held.resume) await tap(seen.held.resume);
+    const resumed = Date.now();
+    seen.resumed = await settles(({ notice, people }) => !notice && people > 0);
+    seen.back = await everyoneDecodes(pair, resumed);
+    seen.after = await tileColors();
+    await shot('above-resumed');
+    await tap(seen.resumed.mute);
+    presses.push({ device: 'microphone', at: await it.js('return window.__pressed;') });
+    seen.muted = await stillDecoded([first], app, Date.now() + REST);
+    seen.last = await settles(({ keyboard }) => keyboard >= 0);
+    seen.unmute = await it.js(
+      `return !!document.querySelector('button[aria-label="Unmute Microphone"]');`
+    );
+    await shot('above-muted');
+    await tap(seen.last.end);
+    seen.over = await eventually(
+      () => it.js(`return !document.querySelector('[data-testid="call-stage"]')`),
+      PATIENCE
+    ).catch(() => false);
+    const row = ({ mute, end, composer, shown }) =>
+      !!mute?.whole && !!end?.whole && !!composer && composer.end <= shown + 1;
+    const pictures = ([other, own]) => allOf('red')(other) && allOf('blue')(own);
+    await note(
+      'above',
+      met.worst < LIMIT &&
+        seen.typing.now &&
+        [seen.long, seen.held, seen.resumed, seen.last].every((one) => one.now && row(one)) &&
+        pictures(seen.before) &&
+        !!seen.held.notice?.whole &&
+        !!seen.held.resume?.whole &&
+        seen.held.notice.end <= seen.held.mute.top &&
+        !seen.silent.sound &&
+        !seen.silent.picture &&
+        seen.back.worst < LIMIT &&
+        pictures(seen.after) &&
+        !seen.muted.sound &&
+        seen.unmute &&
+        !!seen.over,
+      seen
+    );
+    if (!(await first.gaveUp())) await first.leave();
+    if (!seen.over) await leave();
+    await it.turn('PORTRAIT');
+    await pause(2_000);
+  }
   if (cases.includes('devices'))
     await inCall('devices', async () => {
       // When the page shows that nobody hears the user.
@@ -858,7 +982,10 @@ try {
       gone = await stillDecoded([first], app, Date.now() + 2 * REST, 8_000);
     });
     const back = await everyoneDecodes(pair, Date.now());
-    await note('away', gone.sound && !gone.picture && back.worst < LIMIT, { gone, back: back.times });
+    await note('away', gone.sound && !gone.picture && back.worst < LIMIT, {
+      gone,
+      back: back.times,
+    });
     await out();
   }
   if (cases.includes('outside')) {
@@ -923,7 +1050,8 @@ try {
       return {
         arrived,
         timesBusy,
-        right: timesBusy.every((times) => times === 1) && what.every((one) => ownOf(one).length === 1),
+        right:
+          timesBusy.every((times) => times === 1) && what.every((one) => ownOf(one).length === 1),
         ...(lost.length > 0 ? { void: lost } : {}),
       };
     };
@@ -1319,7 +1447,10 @@ try {
         ? undefined
         : await memberships(from).catch((error) => [{ who: 'not known', error: error.message }]);
       const decoded = right ? {} : await first.decoded();
-      const PHONE = { sound: `tone:${SIGNALS.phone.tone}`, picture: `picture:${SIGNALS.phone.color}` };
+      const PHONE = {
+        sound: `tone:${SIGNALS.phone.tone}`,
+        picture: `picture:${SIGNALS.phone.color}`,
+      };
       const lastOf = (what) => {
         const time = decoded[what]?.findLast((one) => one > from);
         return time && time - from;
@@ -1330,7 +1461,10 @@ try {
       };
       const longest = right
         ? undefined
-        : (await stops(0)).reduce((most, one) => (one[1] - one[0] > most[1] - most[0] ? one : most), [from, from]);
+        : (await stops(0)).reduce(
+            (most, one) => (one[1] - one[0] > most[1] - most[0] ? one : most),
+            [from, from]
+          );
       const calm = !early && agrees && (begins !== 'deaf' || anew === 1);
       const stood = right ? [] : await stops();
       const stoodBefore = (when) =>

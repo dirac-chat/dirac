@@ -33,7 +33,12 @@ export function RefusedDevicesNotice({ control }: { control: RunningControl }) {
             <Box
               direction="Column"
               gap="100"
-              style={{ minWidth: 0, maxWidth: toRem(640), maxHeight: '30vh', overflowY: 'auto' }}
+              style={{
+                minWidth: 0,
+                maxWidth: toRem(640),
+                maxHeight: 'var(--call-notice, 30vh)',
+                overflowY: 'auto',
+              }}
             >
               {texts.map((text) => (
                 <Text key={text} size="T300">

@@ -26,6 +26,12 @@ export const callAttemptAtom = atom<CallAttempt | undefined>(undefined);
 /** Where the open room has a place for its call, which the frame then lies over. */
 export const callPlaceAtom = atom<HTMLElement | null>(null);
 
+/** The row of buttons of the open room's call, or what stands in its place: see `useCallRowInSight`. */
+export const callRowAtom = atom<HTMLElement | null>(null);
+
+/** How high the bar at the foot is while it is there only because that row is not in sight, in px. */
+export const callFootAtom = atom(0);
+
 /** Whether the chat of the call's room is open: one choice for every call. */
 export const callChatAtom = atom(false);
 

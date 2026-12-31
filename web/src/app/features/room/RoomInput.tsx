@@ -100,6 +100,8 @@ type RoomInputProps = {
   onSent?: (threadId?: string) => void;
   onOutboxCardsChanged?: () => void;
   onInlineEmojiOpenChange?: (open: boolean) => void;
+  /** How high the box may grow, where it is less than usual. */
+  maxHeight?: string;
 };
 
 /** Where one writes in a room: the message box, with the files and the messages on their way over it. */
@@ -124,6 +126,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       onSent,
       onOutboxCardsChanged,
       onInlineEmojiOpenChange,
+      maxHeight,
     },
     ref
   ) => {
@@ -425,6 +428,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editableName="RoomInput"
           editor={editor}
           initialValue={words.initial}
+          maxHeight={maxHeight}
           placeholder={writing === 'drafts' ? 'Write a draft...' : 'Send a message...'}
           readOnly={edit.isSaving}
           focusOnInlineVoidTap={!board.isOpenInline}

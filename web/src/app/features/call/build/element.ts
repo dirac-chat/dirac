@@ -10,4 +10,5 @@ export const calls: Calls = {
   // Every call of this build is one of these.
   useSpeakers: (call, joined) => useCallSpeakers(call as CallEmbed, joined),
   barBesideCall: true,
+  useLeast: () => undefined,
 };
