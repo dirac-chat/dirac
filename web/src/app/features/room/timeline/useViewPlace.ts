@@ -222,6 +222,40 @@ export const useViewPlace = (props: Props) => {
     anchorRef.current = id ? { id, scrollTop: scroll.scrollTop, ...place.of(element) } : undefined;
   }, [place]);
 
+  // Nobody scrolled there: what was noted holds, at another position.
+  useLayoutEffect(() => {
+    place.onSettled = (from, to) => {
+      [anchorRef, eventAnchorRef].forEach((ref) => {
+        const noted = ref.current;
+        if (!noted || Math.abs(noted.scrollTop - from) >= 1) return;
+        noted.up += noted.scrollTop - to;
+        noted.scrollTop = to;
+      });
+    };
+    return () => {
+      place.onSettled = undefined;
+    };
+  }, [place]);
+
+  /**
+   * Notes the place anew where the view was scrolled and the browser is still to
+   * tell of it, before rows or sizes that changed put it back to the one noted:
+   * a row the page brought into view would go out of it again.
+   */
+  const noteUntold = useCallback(() => {
+    const scroll = scrollRef.current;
+    const noted = (eventAnchorRef.current ?? anchorRef.current)?.scrollTop;
+    if (!scroll || noted === undefined || !positionedRef.current) return;
+    if (followingRef.current || place.late || place.unsure) return;
+    const at = scroll.scrollTop;
+    if (Math.abs(at - noted) < 1) return;
+    // Rows that got shorter end before it: the browser cut it off there.
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    if (Math.abs(noted) > end + 1 && Math.abs(at) >= end - 1) return;
+    eventAnchorRef.current = undefined;
+    recordAnchor();
+  }, [followingRef, place, recordAnchor]);
+
   const newerToComeRef = useRef(false);
   const restorePosition = useCallback(
     (resized = false) => {
@@ -343,6 +377,7 @@ export const useViewPlace = (props: Props) => {
     notePinned,
     pinToBottom,
     recordAnchor,
+    noteUntold,
     restorePosition,
     newerToComeRef,
     scrollInputAtRef,

@@ -71,8 +71,15 @@ export const useTimelineOpening = (props: Props) => {
   const { setRange, showRowsAround } = win;
   const { contentRef, eventAnchorRef, linkedId, linkedJump, linkedRow, pinToBottom, place } =
     viewPlace;
-  const { pinnedRef, placedLinkRef, positioned, positionedRef, recordAnchor, restorePosition } =
-    viewPlace;
+  const {
+    pinnedRef,
+    placedLinkRef,
+    positioned,
+    positionedRef,
+    noteUntold,
+    recordAnchor,
+    restorePosition,
+  } = viewPlace;
   const { revealJump, scheduleMarkRead, scrollRef, setFollowingState, setHighlight } = viewPlace;
   const { setManualSeek, setPositioned, setReveal } = viewPlace;
   const { backFailedFor, checkLoadOlder, loadNewer, loadOlder, loadRetry, loadingBack } = pages;
@@ -442,6 +449,7 @@ export const useTimelineOpening = (props: Props) => {
 
   const restoreAfterResize = useCallback(() => {
     if (placeLinked() || !positionedRef.current) return;
+    noteUntold();
     restorePosition(true);
     const scroll = scrollRef.current;
     if (scroll && joinLiveAtEnd(scroll)) return;
@@ -449,6 +457,7 @@ export const useTimelineOpening = (props: Props) => {
     scheduleMarkRead();
   }, [
     placeLinked,
+    noteUntold,
     restorePosition,
     joinLiveAtEnd,
     recordAnchor,

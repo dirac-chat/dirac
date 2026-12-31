@@ -144,6 +144,9 @@ export class TimelinePlace {
 
   private readonly tellsLate: boolean;
 
+  /** Told as the position is set at rest, from and to where, while nothing in view moves. */
+  onSettled?: (from: number, to: number) => void;
+
   /** Told once the position is right again after it was found late. */
   onKnown?: () => void;
 
@@ -513,9 +516,10 @@ export class TimelinePlace {
     const space = Math.max(spaceAtRest(this.space, this.rowsBelow, height), this.below);
     const by = space - this.space;
     if (Math.abs(by) < 1) return;
-    const to = scroll.scrollTop - by;
+    const from = scroll.scrollTop;
     this.setSpace(space);
-    scroll.scrollTop = to;
+    scroll.scrollTop = from - by;
+    this.onSettled?.(from, scroll.scrollTop);
   }
 
   private setSpace(space: number) {
