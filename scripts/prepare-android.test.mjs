@@ -591,7 +591,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // which came to the new process itself and wins. It goes only while Restart
   // is in front: a tap is on its way to it otherwise.
   assert.match(RESTART, /ended = endActivity\(old\)[\s\S]*?Process\.killProcess\(old\)/);
-  assert.match(RESTART, /val end = now \|\| front\s*if \(end\) task\(\)\?\.finishAndRemoveTask\(\)/);
+  assert.match(RESTART, /val end = now \|\| front\s*try \{\s*if \(end\) task\(\)\?\.finishAndRemoveTask\(\)\s*\} catch \(_: IllegalArgumentException\)/);
   // What Android started in the old process at its very end is started again.
   assert.match(RESTART, /if \(late == null\) oldIsGone\(ended\) else startDropped\(opening\)/);
   assert.match(RESTART, /val start = Intent\(next\)\.addCategory\(HANDED\)[\s\S]*?if \(cleared\) start\.flags = start\.flags and Intent\.FLAG_ACTIVITY_CLEAR_TASK\.inv\(\)\s*else start\.addFlags\(Intent\.FLAG_ACTIVITY_CLEAR_TASK\)/);

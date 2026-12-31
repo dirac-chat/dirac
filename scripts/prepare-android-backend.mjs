@@ -488,7 +488,7 @@ import java.util.concurrent.FutureTask
 // the very milliseconds of that end is lost, and nobody learns of it: this
 // window is told only afterwards that something covers it. What Android still
 // starts in the old process as that one ends goes with it, and Restart starts
-// it once more.
+// it once more if it saw it in time, else the app without it.
 //
 // Android can drop that start with the old process, which it may still be
 // letting go of. Restart is then in front again, and starts the intent once
@@ -797,7 +797,11 @@ class Restart : ComponentActivity() {
       val end = FutureTask {
         // Something covers this window: maybe the app, for an opening.
         val end = now || front
-        if (end) task()?.finishAndRemoveTask()
+        try {
+          if (end) task()?.finishAndRemoveTask()
+        } catch (_: IllegalArgumentException) {
+          // It went by itself meanwhile.
+        }
         end
       }
       runOnUiThread(end)

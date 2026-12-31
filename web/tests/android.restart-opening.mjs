@@ -7,8 +7,8 @@
 // Two moments of a few milliseconds are lost to anybody (see
 // chat.dirac.backend.Restart), and one opening that came in one of them may be
 // missing, which is told: Android was carrying it out as it was asked to end
-// the old activity (within ENDING_MS), or started it in the old process between
-// the signal that ends that one and its note of the end.
+// the old activity (ENDING_MS before that at most), or started it in the old
+// process between the signal that ends that one and its own letting go of it.
 //
 // Same needs as android.restart-renewal.mjs, with a homeserver of any kind;
 // one account. It clears the app's data first. ANDROID_TEST_DELAYS takes other
@@ -152,8 +152,12 @@ for (const [what, { command, arrived, delays = DELAYS }] of Object.entries(openi
       events,
       /(wm|am)_(finish|destroy)_activity.*MainActivity,.*finish-and-remove-task/
     );
+    // Android's own word that an opening went with the old process.
+    const dropped = at(events, /MainActivity,starting-proc-removed/);
     const excused =
-      !came && (Math.abs(opened - ending) <= ENDING_MS || (opened >= signal && opened <= died));
+      !came &&
+      ((opened >= ending - ENDING_MS && opened <= ending + 5) ||
+        (opened >= signal && opened <= Math.max(died, dropped ?? 0)));
     if (excused) missed += 1;
     const verdict = (came && 'ok') || (pages && 'the page had it') || 'LOST';
     console.log(
