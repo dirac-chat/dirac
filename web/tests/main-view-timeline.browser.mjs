@@ -549,13 +549,101 @@ await mainViewSuite((check) => {
       }
     );
 
+    if (on.includes('iPad'))
+      check(
+        `a view that comes to rest as its height changes keeps its place${on}`,
+        { screen },
+        async (view) => {
+          await view.openRoom('Trail Notes');
+          await view.sees(view.message('Trail note 260'));
+          await view.wheel(-1500);
+          await view.settled('Trail note');
+          const { then, now } = await view.timeline.evaluate(async (timeline) => {
+            const frame = () =>
+              new Promise((done) => {
+                requestAnimationFrame(done);
+              });
+            const first = (id) => {
+              const { top } = timeline.getBoundingClientRect();
+              const row = Array.from(timeline.querySelectorAll('[data-item-id]')).find((one) =>
+                id
+                  ? one.getAttribute('data-item-id') === id
+                  : one.getBoundingClientRect().bottom > top + 1
+              );
+              return {
+                id: row?.getAttribute('data-item-id') ?? undefined,
+                top: Math.round((row?.getBoundingClientRect().top ?? NaN) - top),
+              };
+            };
+            const own = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+            if (!(timeline instanceof HTMLElement) || !own?.get || !own.set)
+              throw new Error('no timeline');
+            const height = timeline.clientHeight;
+            // It gets lower while it is still in motion.
+            const lower = new Promise((done) => {
+              timeline.addEventListener(
+                'scroll',
+                () => {
+                  timeline.style.maxHeight = `${height - 200}px`;
+                  done(undefined);
+                },
+                { once: true }
+              );
+            });
+            timeline.scrollTop -= 200;
+            await lower;
+            const rests = new Promise((done) => {
+              Object.defineProperty(timeline, 'scrollTop', {
+                configurable: true,
+                get: () => own.get?.call(timeline),
+                // The app sets the position as the view comes to rest. Before the browser tells
+                // of that, the view gets higher.
+                set: (to) => {
+                  own.set?.call(timeline, to);
+                  Reflect.deleteProperty(timeline, 'scrollTop');
+                  const { port1, port2 } = new MessageChannel();
+                  port1.onmessage = () => {
+                    const place = first();
+                    timeline.style.maxHeight = '';
+                    done(place);
+                  };
+                  port2.postMessage(0);
+                },
+              });
+            });
+            const place = await Promise.race([
+              rests,
+              new Promise((_, fail) => {
+                setTimeout(() => fail(new Error('it was not moved at rest')), 5_000);
+              }),
+            ]);
+            for (let n = 0; n < 30; n += 1) await frame();
+            return { then: place, now: first(place.id) };
+          });
+          assert.ok(
+            Math.abs(now.top - then.top) <= 1,
+            `${then.id}: from ${then.top} to ${now.top}`
+          );
+        }
+      );
+
     for (const { where, held } of [
       { where: 'beside a linked message', held: true },
       { where: 'where the user has scrolled to', held: false },
     ])
-      for (const { as, shorter } of [
+      for (const { as, shorter, within = false, drawn = false } of [
         { as: 'as it grows', shorter: 0 },
         { as: 'as it grows and a keyboard opens', shorter: 200 },
+        // In a frame the browser tells of a scroll first, then of new sizes: of one the page
+        // makes in between it tells only in the next.
+        { as: 'as it grows within a frame', shorter: 0, within: true },
+        { as: 'as it grows within a frame and a keyboard opens', shorter: 200, within: true },
+        {
+          as: 'as it grows within a frame the app draws in',
+          shorter: 0,
+          within: true,
+          drawn: true,
+        },
       ])
         check(
           `a row the page scrolls into view ${where} stays in view, ${as}${on}`,
@@ -570,19 +658,36 @@ await mainViewSuite((check) => {
               await view.settled('Trail note');
             }
             // As an edit is opened: all of it in the same moment.
-            const text = await view.timeline.evaluate((timeline, less) => {
-              const { bottom } = timeline.getBoundingClientRect();
-              const row = Array.from(timeline.querySelectorAll('[data-item-id]')).find(
-                (one) => one.getBoundingClientRect().bottom > bottom + 5
-              );
-              if (!(row instanceof HTMLElement) || !(timeline instanceof HTMLElement)) {
-                throw new Error('No row is cut off');
-              }
-              row.style.paddingBottom = '90px';
-              if (less) timeline.style.maxHeight = `${timeline.clientHeight - less}px`;
-              row.scrollIntoView({ block: 'end' });
-              return row.innerText.match(/Trail note \d+/)?.[0];
-            }, shorter);
+            const { text, soon } = await view.timeline.evaluate(
+              async (timeline, { less, waits, draws, room }) => {
+                if (draws) await new Promise((done) => requestAnimationFrame(done));
+                const frame = waits && new Promise((done) => requestAnimationFrame(done));
+                // The app draws what it hears in the next frame, after what waits for that already.
+                if (draws) {
+                  const { world } = /** @type {any} */ (window);
+                  const content = { msgtype: 'm.text', body: 'Said otherwise' };
+                  const id = timeline
+                    .querySelector('[data-message-id]')
+                    ?.getAttribute('data-message-id');
+                  world.patch(room, id, { body: { t: 'message', content } });
+                }
+                await frame;
+                const soon = timeline.innerText.includes('Said otherwise');
+                const { bottom } = timeline.getBoundingClientRect();
+                const row = Array.from(timeline.querySelectorAll('[data-item-id]')).find(
+                  (one) => one.getBoundingClientRect().bottom > bottom + 5
+                );
+                if (!(row instanceof HTMLElement) || !(timeline instanceof HTMLElement)) {
+                  throw new Error('No row is cut off');
+                }
+                row.style.paddingBottom = '90px';
+                if (less) timeline.style.maxHeight = `${timeline.clientHeight - less}px`;
+                row.scrollIntoView({ block: 'end' });
+                return { text: row.innerText.match(/Trail note \d+/)?.[0], soon };
+              },
+              { less: shorter, waits: within, draws: drawn, room: TRAIL }
+            );
+            if (soon) console.log('The app drew before the page scrolled');
             await view.page.evaluate(
               () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
             );
