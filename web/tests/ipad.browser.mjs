@@ -183,7 +183,9 @@ const touch = async (world) => {
   check((await selection(page)) === '', 'the hold selects no text', await selection(page));
   await shot(page, 'touch-message-menu');
   const quick = drawer(page).locator('button').first();
-  check((await quick.boundingBox())?.height >= 32, 'quick reactions are there to tap');
+  // While the sheet moves, the last digit can be off.
+  const { height } = (await quick.boundingBox()) ?? { height: 0 };
+  check(Math.round(height) >= 32, 'quick reactions are there to tap', height);
   await finger.tap(quick);
   await eventually(
     async () =>
