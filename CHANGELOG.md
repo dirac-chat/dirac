@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.41] - 2026-12-31
+
 ### Calls
 
 - In medium-sized windows, such as on a tablet held upright, the call and its controls now stay visible above the chat.
