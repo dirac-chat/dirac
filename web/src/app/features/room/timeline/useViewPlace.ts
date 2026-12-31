@@ -235,6 +235,16 @@ export const useViewPlace = (props: Props) => {
         // it tells the page.
         const wheeledDown =
           wheeledDownRef.current && performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
+        // Moved up since it was last at the end, by the user or to show a message:
+        // the scroll the browser is still to tell of says whether it goes on. Rows
+        // that got shorter leave it at their end.
+        const pinned = pinnedRef.current;
+        const movedUp =
+          !place.fromBottom &&
+          !!pinned &&
+          scroll.clientHeight === pinned.view &&
+          scroll.scrollTop < Math.min(pinned.top, scroll.scrollHeight - scroll.clientHeight) - 1;
+        if (movedUp) return;
         if (!(place.fromBottom && place.moving)) pinToBottom(scroll, !wheeledDown && !place.unsure);
         return;
       }

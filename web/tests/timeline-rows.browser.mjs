@@ -729,6 +729,113 @@ await mainViewSuite((check) => {
     )
   );
 
+  check('what brings the view up holds before the browser has told of it', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world(
+      'push',
+      HARBOR,
+      { id: '$mine', sender: ME, text: 'Mine to edit' },
+      ...Array.from({ length: 60 }, (_, n) => ({
+        id: `$later${n}`,
+        sender: ADA,
+        text: `Later ${n}`,
+      }))
+    );
+    await view.sees(view.message('Later 59'));
+    // The edit is closed in the moment its message was brought into view.
+    await view.page.evaluate(() => {
+      const bring = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function once(...how) {
+        Element.prototype.scrollIntoView = bring;
+        bring.apply(this, how);
+        document.querySelector('[data-slate-editor]:not([data-editable-name])')?.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            keyCode: 27,
+            bubbles: true,
+          })
+        );
+      };
+    });
+    await view.composer.click();
+    await view.page.keyboard.press('ArrowUp');
+    await view.button('Jump to Latest').waitFor();
+    await view.page.waitForTimeout(500);
+    await view.sees(view.message('Mine to edit'));
+    assert.equal(
+      await view.page.locator('[data-slate-editor]:not([data-editable-name])').count(),
+      0
+    );
+    // It no longer goes on with the room.
+    await view.world('push', HARBOR, { id: '$last', sender: ADA, text: 'After all that' });
+    await view.page.waitForTimeout(500);
+    await view.sees(view.message('Mine to edit'));
+    await view.button('Jump to Latest').click();
+    await view.sees(view.message('After all that'));
+  });
+
+  check('a room moved up as it opens stays there', { at: '/home/' }, async (view) => {
+    for (const frames of [1, 2, 3, 6]) {
+      await view.world(
+        'history',
+        TRAIL,
+        Array.from({ length: 40 }, (_, n) => ({
+          id: `$before${n}`,
+          sender: ADA,
+          text: `Before ${n}`,
+          ts: NOW - (400 - n) * 1000,
+        }))
+      );
+      await view.page.evaluate((after) => {
+        const w = /** @type {any} */ (window);
+        w.movedUp = false;
+        let left = -1;
+        const tick = () => {
+          const scroll = document.querySelector('[data-testid="timeline"]');
+          // Of the room that opens, not of the one that is left.
+          const opened =
+            scroll?.hasAttribute('data-timeline-placed') &&
+            scroll.textContent?.includes('Before 39');
+          if (left < 0 && opened) left = after;
+          if (scroll && left === 0) {
+            scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -600, bubbles: true }));
+            scroll.scrollTop = 0;
+            w.movedUp = true;
+            return;
+          }
+          if (left > 0) left -= 1;
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }, frames);
+      await view.page.locator(`[data-room-id="${TRAIL}"]`).first().click();
+      await view.page.waitForFunction(() => /** @type {any} */ (window).movedUp);
+      await view.page.waitForTimeout(500);
+      // The first row in view, and how far the view is from the end.
+      const place = () =>
+        view.timeline.evaluate((scroll) => {
+          const { top } = scroll.getBoundingClientRect();
+          const row = [...scroll.querySelectorAll('[data-item-id]')].find(
+            (one) => one.getBoundingClientRect().bottom > top
+          );
+          return {
+            row: row?.getAttribute('data-item-id'),
+            at: Math.round((row?.getBoundingClientRect().top ?? NaN) - top),
+            end: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+          };
+        });
+      const moved = await place();
+      assert.ok(moved.end > 200, `after ${frames} frames: ${JSON.stringify(moved)}`);
+      await view.world('push', TRAIL, { id: `$new${frames}`, sender: ADA, text: 'Newest of all' });
+      await view.page.waitForTimeout(300);
+      const { row, at: rowAt } = await place();
+      assert.deepEqual([row, rowAt], [moved.row, moved.at], `after ${frames} frames, as one came`);
+      await view.page.locator(`[data-room-id="${HARBOR}"]`).first().click();
+      await view.message(PIER).waitFor();
+    }
+  });
+
   check('a press on Jump to Latest leaves the message box its focus', {}, async (view) => {
     await view.openRoom('Trail Notes');
     await view.sees(view.message('Trail note 260'));
