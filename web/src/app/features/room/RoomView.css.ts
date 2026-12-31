@@ -22,3 +22,6 @@ export const Readers = style([
   DefaultReset,
   { minHeight: 'calc(var(--bar-cover, 0px) - var(--safe-area-bottom, 0px))' },
 ]);
+
+/** It keeps its faces, and takes no room. */
+export const ReadersAway = style({ height: 0, overflow: 'hidden', visibility: 'hidden' });

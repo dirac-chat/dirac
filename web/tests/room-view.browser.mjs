@@ -176,6 +176,40 @@ await mainViewSuite((check) => {
     }
   );
 
+  check('the box has the focus after Back from a thread too', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, oak);
+    for (const what of ['nothing', 'the button above it']) {
+      await view.page.locator('[data-thread-id="$order"]').click();
+      await header(view).waitFor();
+      await letGo(view);
+      if (what !== 'nothing') await view.button('Back to the room').focus();
+      await view.page.goBack();
+      await header(view).waitFor({ state: 'detached' });
+      await eventually(() => inBox(view), true, `the focus was on ${what}`);
+    }
+  });
+
+  check(
+    'on a phone the board of emoji ends with the window',
+    { at, screen: TOUCH },
+    async (view) => {
+      await view.message(PIER).waitFor();
+      const area = view.page.getByTestId('room-composer');
+      const box = view.page.locator('[data-room-composer]');
+      const ends = async (one) => {
+        const { y, height } = await boxOf(one);
+        return Math.round(y + height);
+      };
+      assert.equal(await ends(box), TOUCH.viewport.height - 28, 'the line of readers is below it');
+      await view.button('Emoji').tap();
+      await eventually(() => ends(box), TOUCH.viewport.height, 'nothing is left below the board');
+      assert.equal(await ends(area), TOUCH.viewport.height);
+      await view.page.goBack();
+      await eventually(() => ends(box), TOUCH.viewport.height - 28, 'the line is back');
+    }
+  );
+
   check('one can write before the messages are there', { at: '/home/' }, async (view) => {
     await view.world('holdRoom', HARBOR);
     await view.page.evaluate((to) => {

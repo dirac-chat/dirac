@@ -183,19 +183,20 @@ function RoomMessages({
 
   const openThread = useSteady((rootId: string) => threads.openThread(rootId));
 
-  /** The room whose thread was left by the button above it. */
-  const leftThreadIn = useRef<string>(undefined);
   const leaveThread = () => {
-    if (!threadId) return;
-    leftThreadIn.current = roomKey;
-    navigateRoom(roomId, threadId, { replace: true });
+    // In its place in the history.
+    if (threadId) navigateRoom(roomId, threadId, { replace: true });
   };
+  const lastSeen = useRef({ roomKey, threadId });
   useLayoutEffect(() => {
-    const isLeft = leftThreadIn.current === roomKey && !threadId;
-    leftThreadIn.current = undefined;
-    // The focus was on the button, which is gone. On a phone the box would open the keyboard.
-    const isLost = !document.activeElement || document.activeElement === document.body;
-    if (isLeft && isLost && boxRef.current && !mobileOrTablet()) ReactEditor.focus(editor);
+    const last = lastSeen.current;
+    lastSeen.current = { roomKey, threadId };
+    const isThreadLeft = last.roomKey === roomKey && last.threadId && !threadId;
+    // On a phone the box would open the keyboard.
+    if (!isThreadLeft || !boxRef.current || viewRef.current?.inert || mobileOrTablet()) return;
+    // What had the focus in the thread is gone with it.
+    const { activeElement } = document;
+    if (!activeElement || activeElement === document.body) ReactEditor.focus(editor);
   }, [threadId, roomKey, editor]);
 
   const onSent = (into?: string) => {
@@ -207,7 +208,7 @@ function RoomMessages({
     else timelineRef.current?.showSent();
   };
 
-  // A board of emoji in the keyboard's place needs the height of what is below the box.
+  // A board of emoji in the keyboard's place stands at the lower edge of the window.
   const [isBoardOpen, setIsBoardOpen] = useMadeFor(roomKey, () => false);
   const onBoardOpenChange = useCallback(
     (open: boolean) => setIsBoardOpen(() => open),
@@ -218,7 +219,8 @@ function RoomMessages({
   /** What stands where nothing can be written. Until that is known the box is there. */
   let closed: ReactNode;
   if (room.tombstoned) {
-    closed = <RoomTombstone roomId={roomId} replacementRoomId={room.successor} />;
+    // With what came of joining the next room, which is of this one alone.
+    closed = <RoomTombstone key={roomKey} roomId={roomId} replacementRoomId={room.successor} />;
   } else if (details && !mayWrite) {
     closed = (
       <RoomInputPlaceholder
@@ -326,7 +328,7 @@ function RoomMessages({
             )}
           </PanelErrorBoundary>
         </div>
-        <div className={css.Readers} style={{ visibility: isBoardOpen ? 'hidden' : undefined }}>
+        <div className={isBoardOpen ? css.ReadersAway : css.Readers}>
           <PanelErrorBoundary label="Read receipts" variant="inline">
             {activity ? (
               <RoomViewFollowing key={roomKey} roomId={roomId} focus={focus} />

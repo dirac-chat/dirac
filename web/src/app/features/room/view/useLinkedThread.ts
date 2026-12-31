@@ -1,4 +1,4 @@
-import { RefObject, useEffect, useLayoutEffect, useRef } from 'react';
+import { RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import type { Editor } from 'slate';
 import { ReactEditor } from 'slate-react';
@@ -19,7 +19,9 @@ type LinkedThreadOptions = {
 
 /**
  * Opens the message that the address names in its thread, where the address
- * asks for that. The result is told of the message as soon as it is read.
+ * asks for that. The result is told of the message as soon as it is read. It
+ * is another one for each address that asks: the same message can be opened a
+ * second time, and is told of again then.
  */
 export const useLinkedThread = ({
   editor,
@@ -47,8 +49,9 @@ export const useLinkedThread = ({
   const forget = useRef<() => void>(undefined);
   useEffect(() => () => forget.current?.(), [key]);
 
-  return useSteady((item) => {
-    if (!asksIntoThread(state) || threadId || item.eventId !== eventId) return;
+  const asks = asksIntoThread(state);
+  const open = useSteady((item: EventItem) => {
+    if (!asks || threadId || item.eventId !== eventId) return;
     if (decided.current === key) return;
     decided.current = key;
     const root = threadRootOf(item);
@@ -61,4 +64,7 @@ export const useLinkedThread = ({
       });
     });
   });
+  const asking = asks ? key : undefined;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useCallback((item: EventItem) => open(item), [open, asking]);
 };
