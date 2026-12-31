@@ -121,16 +121,24 @@ const stored = () =>
       };
     };
   });
-/** Until what a page reads as it starts is here. */
-const settled = () =>
+const pause = (ms = 50) =>
   new Promise((resolve) => {
-    setTimeout(resolve, 50);
+    setTimeout(resolve, ms);
   });
-
-/** Until a page has read all it can of the files it was left, however long that takes. */
-const filesBack = async (): Promise<void> => {
-  await settled();
-  if (anyFilesBeingRead()) await filesBack();
+/** Until what a page reads as it starts is here, however busy the machine is. */
+const settled = async () => {
+  while (anyFilesBeingRead()) {
+    // eslint-disable-next-line no-await-in-loop
+    await pause(10);
+  }
+  await pause();
+};
+/** Until nothing is left in the storage. */
+const emptied = async () => {
+  const until = performance.now() + 20_000;
+  // eslint-disable-next-line no-await-in-loop
+  while ((await stored()) > 0 && performance.now() < until) await pause(10);
+  assert.equal(await stored(), 0);
 };
 
 test('files given to a room that has not taken them in yet wait there after an update', async () => {
@@ -144,7 +152,7 @@ test('files given to a room that has not taken them in yet wait there after an u
   });
 
   let page = await update(await load());
-  await filesBack();
+  await settled();
   assert.deepEqual(named(store.get(handedTo(shared))), ['one.png', 'two.png']);
   assert.equal(await store.get(handedTo(shared))[0].text(), 'one.png');
   assert.deepEqual(named(store.get(handedTo(open))), ['late.png']);
@@ -159,7 +167,7 @@ test('files given to a room that has not taken them in yet wait there after an u
   // Taken in, they come back no more; the others wait through a second update.
   store.set(handedTo(open), []);
   page = await update(page);
-  await filesBack();
+  await settled();
   assert.deepEqual(named(store.get(handedTo(shared))), ['one.png', 'two.png']);
   assert.deepEqual(store.get(handedTo(open)), []);
   assert.deepEqual(await page.takeCarriedFiles(open, () => false), []);
@@ -281,7 +289,7 @@ test('files wait again after the app restarts, shared ones by their copies', asy
   store.set(roomIdToUploadItemsAtomFamily(board), { type: 'PUT', item: [staged(photo, true)] });
 
   const page = await restart(await load());
-  await filesBack();
+  await settled();
   assert.deepEqual([...(restarts[restarts.length - 1]?.shares ?? [])].sort(), [
     '4f0c-film',
     '4f0c-photo',
@@ -304,7 +312,7 @@ test('files wait again after the app restarts, shared ones by their copies', asy
   assert.ok(isHostFile(back.file));
   assert.deepEqual([back.file.share, back.spoiler], ['4f0c-photo', true]);
   // Nothing of them stays behind.
-  assert.equal(await stored(), 0);
+  await emptied();
   store.set(handedTo(shared), []);
 });
 
@@ -348,7 +356,7 @@ test('files the next start cannot use do not stay in the storage', async (t) => 
   await settled();
   get.mock.restore();
   assert.deepEqual(store.get(handedTo(waiting)), []);
-  assert.equal(await stored(), 0);
+  await emptied();
 
   // The start knows nothing of them: once no other page can be on its way to them.
   await keep();
@@ -358,8 +366,7 @@ test('files the next start cannot use do not stay in the storage', async (t) => 
   assert.equal(await stored(), 1);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 60_000 });
   later[later.length - 1]();
-  await settled();
-  assert.equal(await stored(), 0);
+  await emptied();
 });
 
 test('a restart waits for a message on its way, but not for ever', async (t) => {
@@ -427,6 +434,8 @@ test('a restart waits for a message on its way, but not for ever', async (t) => 
       read = resolve;
     })
   );
+  // Else what comes after a failure here would wait for it for ever.
+  t.after(() => read());
   (await load()).carryOverAndRestart(true, ask);
   await seconds(6);
   inHand = false;
@@ -454,12 +463,12 @@ test('a restart that did not happen can be asked for again', async (t) => {
   assert.equal(restarts.length, before + 1);
   // The app took the word and is still there long after.
   later[later.length - 1]();
-  await settled();
-  assert.deepEqual([page.reloadStage(), held.size, await stored()], [false, 0, 0]);
+  await emptied();
+  assert.deepEqual([page.reloadStage(), held.size], [false, 0]);
   await page.carryOverAndRestart(true, never);
   assert.equal(restarts.length, before + 2);
   later[later.length - 1]();
-  await settled();
+  await emptied();
 
   // Something on the way failed.
   const leave = followSendsInHand(() => true);
@@ -526,7 +535,7 @@ test('a file is read whole before it is deleted from the storage', async (t) => 
   const [back] = store.get(handedTo(waiting));
   assert.deepEqual([back.name, back.type, back.size], ['long.bin', 'x/y', bytes.length]);
   assert.deepEqual(Buffer.compare(Buffer.from(await back.arrayBuffer()), Buffer.from(bytes)), 0);
-  assert.equal(await stored(), 0);
+  await emptied();
   store.set(handedTo(waiting), []);
 });
 
@@ -570,7 +579,7 @@ test('a file that does not come back whole is named, and never attached', async 
   await (await load()).carryOverAndReload();
   await breakThem();
   let page = await nextPage();
-  await filesBack();
+  await settled();
   assert.deepEqual(named(store.get(handedTo(waiting))), ['there.png']);
   const seen = async (key: string) =>
     (await page.takeCarriedFiles(key, () => false)).map(({ file, lost }) => [file.name, !!lost]);
@@ -589,7 +598,7 @@ test('a file that does not come back whole is named, and never attached', async 
   await (await load()).carryOverAndReload();
   await change((files) => files.map((each) => ({ ...each, proof: undefined })))();
   await nextPage();
-  await filesBack();
+  await settled();
   assert.deepEqual(named(store.get(handedTo(waiting))), ['older.png']);
   store.set(handedTo(waiting), []);
 });
@@ -616,7 +625,7 @@ test('a shared file whose copy the app no longer has to its end is named', async
     }
   );
   const page = await restart(await load());
-  await filesBack();
+  await settled();
   assert.deepEqual(asked, [
     'whole bytes=899-899',
     'cut bytes=900-900',
@@ -657,7 +666,7 @@ test('a place whose files are still copied waits for them, and no other', async 
     .then((files) => {
       came = files;
     });
-  await settled();
+  await pause();
   assert.deepEqual([came, anyFilesBeingRead(), await stored()], [undefined, true, 1]);
   assert.deepEqual([page.filesComeBack(board), page.filesComeBack(room('heath'))], [true, false]);
   go();
@@ -666,7 +675,8 @@ test('a place whose files are still copied waits for them, and no other', async 
     [named((came ?? []).map(({ file }) => file)), anyFilesBeingRead()],
     [['slow.png'], false]
   );
-  assert.deepEqual([page.filesComeBack(board), await stored()], [false, 0]);
+  assert.equal(page.filesComeBack(board), false);
+  await emptied();
 });
 
 test('files the storage does not give back are named, and nothing waits for ever', async (t) => {
