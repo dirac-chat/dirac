@@ -24,7 +24,10 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 
 use super::{Book, Slot};
-use crate::util::now_ms;
+use crate::{
+    account::unread::{Counts, sdk_counts},
+    util::now_ms,
+};
 
 /// How many reads of a room are kept once the homeserver took them: their
 /// receipts come back with the next syncs.
@@ -80,8 +83,30 @@ pub(super) struct OwnRead {
     pub scope: Scope,
     pub event: OwnedEventId,
     pub effect: Effect,
+    /// What the SDK counted unread in the room as the read was made, where
+    /// that is known (`sdk_count`).
+    pub counted: Option<SdkCount>,
     /// The homeserver took it.
     taken: bool,
+}
+
+impl OwnRead {
+    pub fn taken(&self) -> bool {
+        self.taken
+    }
+}
+
+/// What the SDK and the homeserver count unread in a room: messages,
+/// notifications and mentions, then the homeserver's two.
+pub(super) type SdkCount = (Counts, u64, u64);
+
+pub(super) fn sdk_count(room: &Room) -> SdkCount {
+    let sliding = room.unread_notification_counts();
+    (
+        sdk_counts(room),
+        sliding.notification_count,
+        sliding.highlight_count,
+    )
 }
 
 /// A room's reads made here.
@@ -100,6 +125,12 @@ impl RoomReads {
 
     pub fn on_their_way(&self) -> impl Iterator<Item = &OwnRead> {
         self.reads.iter().filter(|read| !read.taken)
+    }
+
+    /// Whether no read was made or taken back between the two.
+    pub fn same(&self, other: &Self) -> bool {
+        let last = |reads: &Self| reads.reads.back().map(|read| read.id);
+        last(self) == last(other) && self.refused == other.refused
     }
 
     /// Whether this receipt is one of them coming back.
@@ -130,7 +161,14 @@ impl OwnReads {
         rooms.get(room_id).cloned().unwrap_or_default()
     }
 
-    fn add(&self, room_id: &RoomId, scope: Scope, event: &EventId, effect: Effect) -> OwnRead {
+    fn add(
+        &self,
+        room_id: &RoomId,
+        scope: Scope,
+        event: &EventId,
+        effect: Effect,
+        counted: Option<SdkCount>,
+    ) -> OwnRead {
         let mut rooms = self.rooms.lock().unwrap();
         // Numbered under the lock: in the order they are in.
         let id = 1 + self.last.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -139,6 +177,7 @@ impl OwnReads {
             scope,
             event: event.to_owned(),
             effect,
+            counted,
             taken: false,
         };
         let room = rooms.entry(room_id.to_owned()).or_default();
@@ -308,7 +347,9 @@ impl Book {
             Scope::Main => thread.is_none(),
             Scope::Thread(_) => false,
         };
-        let own = self.own.add(room_id, scope, event, effect);
+        let own = self
+            .own
+            .add(room_id, scope, event, effect, Some(sdk_count(room)));
         // Shown as it is made, before the room is counted again: a count
         // takes long on a busy device, and the user's own act does not wait
         // for it.
@@ -334,7 +375,7 @@ impl Book {
         event: &EventId,
         effect: Effect,
     ) -> ReadHere {
-        let own = self.own.add(room_id, scope, event, effect);
+        let own = self.own.add(room_id, scope, event, effect, None);
         ReadHere {
             book: self.clone(),
             room_id: room_id.to_owned(),

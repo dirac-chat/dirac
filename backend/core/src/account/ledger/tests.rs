@@ -5082,40 +5082,94 @@ async fn a_mark_that_changes_as_the_room_is_shown_is_not_taken_back() {
     }
 }
 
-/// The user reads the room just as its record is restored, also with the
-/// homeserver taking the read at once: it shows read, and not as the record
-/// has it.
-#[tokio::test]
+/// The user reads the room as its record is restored, up to the first message
+/// or the last, before the record is looked at or just before it shows, with
+/// the homeserver taking the read, still to answer, or refusing it: the room
+/// shows what is left unread, and not what the record has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_as_the_record_is_restored_is_not_taken_back() {
-    for taken in [true, false] {
-        let name = format!("read-{taken}");
-        let mut lab = Lab::on_disk(&name, owned_room_id!("!read:example.org")).await;
-        let one = lab.message("$one");
-        lab.sync(vec![one], (1, 0)).await;
-        lab.count().await;
-        assert!(lab.keep().await);
-        lab.restart_unrestored().await;
-
-        let (sent, on_its_way) = std::sync::mpsc::channel();
-        let (book, room_id) = (lab.book.clone(), lab.room_id.clone());
-        *lab.book.before_publishing.lock().unwrap() = Some(Box::new(move || {
-            let effect = super::own::Effect {
-                read: [event("$one")].into(),
-                to_start: true,
-                newest: true,
-            };
-            let read = book.read_before(&room_id, Scope::Main, &event("$one"), effect);
-            match taken {
-                true => read.taken(),
-                false => sent.send(read).unwrap(),
-            }
-        }));
-        lab.book.restore(&lab.client, &lab.rules).await;
-        assert!(lab.book.is_restored(&lab.room_id));
-        let shown = lab.book.published(&lab.room_id).unwrap();
-        assert_eq!(shown.counts, counts(0, 0), "taken {taken}");
-        drop(on_its_way);
+    #[derive(Clone, Copy, Debug)]
+    enum Answer {
+        Taken,
+        None,
+        Refused,
     }
+    for (upto, left) in [("$one", 1), ("$two", 0)] {
+        for before in [true, false] {
+            for answer in [Answer::Taken, Answer::None, Answer::Refused] {
+                let name = format!("read-{left}-{before}-{answer:?}");
+                let mut lab = Lab::on_disk(&name, owned_room_id!("!read:example.org")).await;
+                let messages = vec![lab.message("$one"), lab.message("$two")];
+                lab.sync(messages, (2, 0)).await;
+                assert_eq!(lab.count().await.counts, counts(2, 0));
+                assert!(lab.keep().await);
+                lab.restart_unrestored().await;
+
+                let read = {
+                    let (book, room) = (lab.book.clone(), lab.room());
+                    async move { book.read_here(&room, Scope::Main, &event(upto), None).await }
+                };
+                let (sent, on_its_way) = std::sync::mpsc::channel();
+                let answered = move |read: ReadHere| match answer {
+                    Answer::Taken => read.taken(),
+                    Answer::None => sent.send(read).unwrap(),
+                    Answer::Refused => drop(read),
+                };
+                let change: Box<dyn FnOnce() + Send> = if before {
+                    let read = read.await;
+                    match answer {
+                        // Refused only once the room was counted with it.
+                        Answer::Refused => Box::new(move || answered(read)),
+                        _ => {
+                            answered(read);
+                            Box::new(|| {})
+                        }
+                    }
+                } else {
+                    let here = tokio::runtime::Handle::current();
+                    Box::new(move || {
+                        tokio::task::block_in_place(|| answered(here.block_on(read)));
+                    })
+                };
+                *lab.book.before_publishing.lock().unwrap() = Some(change);
+                lab.book.restore(&lab.client, &lab.rules).await;
+                assert!(lab.book.is_restored(&lab.room_id));
+                let left = match answer {
+                    Answer::Refused => 2,
+                    _ => left,
+                };
+                let shown = lab.book.published(&lab.room_id).unwrap();
+                assert_eq!(shown.counts, counts(left, 0), "{name}");
+                drop(on_its_way);
+            }
+        }
+    }
+}
+
+/// A room not counted yet, and with no record, that the user reads: a list
+/// shows it read once the homeserver has taken the read as well, until its
+/// receipt or something newer comes.
+#[tokio::test]
+async fn a_read_taken_before_the_room_is_counted_shows() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let shown = async |lab: &Lab| {
+        assert!(lab.book.published(&lab.room_id).is_none());
+        lab.book
+            .shown(&lab.room(), &lab.rules)
+            .await
+            .counts
+            .messages
+    };
+    assert_eq!(shown(&lab).await, 1);
+    let read = lab.read_here(Scope::Main, "$one").await;
+    assert_eq!(shown(&lab).await, 0, "on its way");
+    read.taken();
+    assert_eq!(shown(&lab).await, 0, "taken");
+    let two = lab.message("$two");
+    lab.sync(vec![two], (2, 0)).await;
+    assert!(shown(&lab).await > 0, "a new message");
 }
 
 /// The user marks a room unread again while the clearing of the mark before is
