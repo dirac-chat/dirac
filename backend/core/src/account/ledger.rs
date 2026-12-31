@@ -243,7 +243,7 @@ pub(crate) struct Memory {
     /// that count back too.
     receipt_ts: u64,
     /// The last read made on this device that was taken in (`own`), and the
-    /// last one taken back.
+    /// last taking back of one (`RoomReads::refused`).
     own_applied: u64,
     own_refused: u64,
     /// What was unread before the reads still on their way to the

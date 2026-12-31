@@ -97,8 +97,9 @@ impl OwnRead {
 }
 
 /// What the SDK and the homeserver count unread in a room: messages,
-/// notifications and mentions, then the homeserver's two.
-pub(super) type SdkCount = (Counts, u64, u64);
+/// notifications and mentions, then the homeserver's two; with the receipt
+/// the SDK counts from, as a sync can bring one and as many new messages.
+pub(super) type SdkCount = (Counts, u64, u64, Option<OwnedEventId>);
 
 pub(super) fn sdk_count(room: &Room) -> SdkCount {
     let sliding = room.unread_notification_counts();
@@ -106,6 +107,7 @@ pub(super) fn sdk_count(room: &Room) -> SdkCount {
         sdk_counts(room),
         sliding.notification_count,
         sliding.highlight_count,
+        room.read_receipts().latest_active.map(|read| read.event_id),
     )
 }
 
@@ -113,7 +115,8 @@ pub(super) fn sdk_count(room: &Room) -> SdkCount {
 #[derive(Clone, Debug, Default)]
 pub(super) struct RoomReads {
     pub reads: VecDeque<OwnRead>,
-    /// The last read that was taken back.
+    /// When one was last taken back, by the numbers the reads have: higher
+    /// each time, whichever read it was.
     pub refused: u64,
 }
 
@@ -248,7 +251,8 @@ impl Drop for ReadHere {
                 }
             } else {
                 room.reads.retain(|read| read.id != self.id);
-                room.refused = room.refused.max(self.id);
+                let last = &self.book.own.last;
+                room.refused = 1 + last.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // Taken back: what it cleared is counted again, and shows.
                 let mut shown = self.book.own.shown.lock().unwrap();
                 if shown.get(&self.room_id) == Some(&self.id) {

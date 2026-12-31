@@ -5146,6 +5146,26 @@ async fn a_read_as_the_record_is_restored_is_not_taken_back() {
     }
 }
 
+/// Of three reads the second was refused before; the first is refused just
+/// before the record shows, and the third still stands: the room shows what
+/// that one leaves.
+#[tokio::test]
+async fn an_older_read_refused_after_a_newer_one_is_taken_back() {
+    let mut lab = Lab::on_disk("refused", owned_room_id!("!refused:example.org")).await;
+    let messages = vec![lab.message("$one"), lab.message("$two")];
+    lab.sync(messages, (2, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    lab.restart_unrestored().await;
+    let first = lab.read_here(Scope::Main, "$two").await;
+    drop(lab.read_here(Scope::Main, "$two").await);
+    let _third = lab.read_here(Scope::Main, "$one").await;
+    *lab.book.before_publishing.lock().unwrap() = Some(Box::new(move || drop(first)));
+    lab.book.restore(&lab.client, &lab.rules).await;
+    let shown = lab.book.published(&lab.room_id).unwrap();
+    assert_eq!(ids(&shown), ["$two"]);
+}
+
 /// A room not counted yet, and with no record, that the user reads: a list
 /// shows it read once the homeserver has taken the read as well, until its
 /// receipt or something newer comes.
@@ -5170,6 +5190,16 @@ async fn a_read_taken_before_the_room_is_counted_shows() {
     let two = lab.message("$two");
     lab.sync(vec![two], (2, 0)).await;
     assert!(shown(&lab).await > 0, "a new message");
+
+    // The receipt and a new message in one sync: as many unread as before.
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.read_here(Scope::Main, "$one").await.taken();
+    assert_eq!(shown(&lab).await, 0);
+    let (two, receipt) = (lab.message("$two"), lab.receipt("$one", None));
+    lab.sync_with(vec![two], (1, 0), None, Some(receipt)).await;
+    assert_eq!(shown(&lab).await, 1, "its receipt and a new message");
 }
 
 /// The user marks a room unread again while the clearing of the mark before is
