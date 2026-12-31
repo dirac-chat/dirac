@@ -231,8 +231,9 @@ await callSuite((check) => {
           return !!end && end.y >= 0 && end.y + end.height <= box.y && box.y + box.height <= shown;
         };
         await eventually(placed, true, 'the buttons over the message box');
-        const { height: left } = await call.holder.boundingBox();
-        assert.ok(left >= 24, `${left} px of the call`);
+        // The headers make way a few frames after the window is lower.
+        const left = async () => (await call.holder.boundingBox()).height >= 24;
+        await eventually(left, true, 'a strip of the call');
         await page.keyboard.type('Can you hear me?');
         await eventually(() => view.composer.innerText(), 'Can you hear me?');
         await page.setViewportSize({ width, height });
