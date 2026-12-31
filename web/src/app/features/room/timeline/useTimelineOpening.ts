@@ -71,7 +71,8 @@ export const useTimelineOpening = (props: Props) => {
   const { setRange, showRowsAround } = win;
   const { contentRef, eventAnchorRef, linkedId, linkedJump, linkedRow, pinToBottom, place } =
     viewPlace;
-  const { placedLinkRef, positioned, positionedRef, recordAnchor, restorePosition } = viewPlace;
+  const { pinnedRef, placedLinkRef, positioned, positionedRef, recordAnchor, restorePosition } =
+    viewPlace;
   const { revealJump, scheduleMarkRead, scrollRef, setFollowingState, setHighlight } = viewPlace;
   const { setManualSeek, setPositioned, setReveal } = viewPlace;
   const { backFailedFor, checkLoadOlder, loadNewer, loadOlder, loadRetry, loadingBack } = pages;
@@ -468,16 +469,19 @@ export const useTimelineOpening = (props: Props) => {
     if (input) observer.observe(input);
     // Nothing is observed while the app is in the background, where a phone
     // opens and closes the keyboard: the view is back at the bottom before
-    // the scroll that this caused is told.
+    // the scroll that this caused is told. Where it was put before says nothing
+    // now: it can be as high as then, and the browser moved it in between.
     const onVisibility = () => {
-      if (followingRef.current) restoreAfterResize();
+      if (!followingRef.current) return;
+      pinnedRef.current = undefined;
+      restoreAfterResize();
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       observer.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [restoreAfterResize, roomInputRef, contentRef, followingRef, scrollRef]);
+  }, [restoreAfterResize, roomInputRef, contentRef, followingRef, pinnedRef, scrollRef]);
 
   // A room that does not fill the view, or was opened near its top, loads
   // more without waiting for a scroll: also once it is placed, which can be
