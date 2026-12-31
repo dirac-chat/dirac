@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixes
 
 - “Send Anyway” and “Share Anyway” now respond only after they’ve been in place for about a quarter of a second. If you’ve just scrolled, you may need to try again.
+- Rooms you read or mark as unread while Dirac is starting up now stay that way, even offline.
 - In the Linux app, you can now scroll up from the newest messages in a room on the first turn of the mouse wheel, even when your computer is busy.
 
 ## [v2.0.0-alpha.41] - 2026-12-31
