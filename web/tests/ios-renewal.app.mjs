@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -222,8 +223,11 @@ try {
     assert.equal(said(GIVEN_BACK), givenBack, 'the time was given back during the renewal');
     release();
     await until(() => said(GIVEN_BACK) > givenBack, 'the time to be given back', 5000).catch(stuck);
-    // Not before: the app must not be touched while its time counts.
+    // Not before: the app stood still once the debugger had let go of it. And it
+    // is ended only then: iOS did not start it again otherwise.
+    const gone = once(child, 'exit');
     child.stdin.end();
+    await gone;
     console.log(`ok: iOS had its answer after ${answered} ms, the renewal ${Date.now() - at} ms`);
     await endedThen();
   }
