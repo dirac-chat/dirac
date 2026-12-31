@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -283,6 +283,29 @@ export const checkPastes = async ({
     await arrives('long-log.txt', filmBytes);
     console.log('pasted two copied files');
 
+    // One past what a paste may bring is named, and the other is attached.
+    const vast = join(dir, 'whole voyage.mkv');
+    writeFileSync(vast, '');
+    truncateSync(vast, 600 * 1024 * 1024);
+    const small = join(dir, 'small chart.png');
+    writeFileSync(small, png(39, [70, 20, 160]));
+    await copy({ 'text/uri-list': listOf(vast, small) });
+    await paste();
+    await eventually(() => onBoard('small chart.png'), { ...PATIENCE, what: 'the smaller file' });
+    const said = 'Use Attach for the skipped file “whole voyage.mkv”.';
+    await eventually(() => js('return document.body.innerText.includes(arguments[0])', said), {
+      ...PATIENCE,
+      what: 'the notice of the limit',
+    });
+    assert.equal(
+      await js(`return document.body.innerText.includes('Couldn’t attach these items')`),
+      false,
+      'the file over the limit is told as one that cannot be read'
+    );
+    await click('button[aria-label="Cancel Upload"]');
+    await eventually(async () => !(await boardIsOpen()), { ...PATIENCE, what: 'the empty board' });
+    console.log('a file over the limit is named');
+
     // The page has no right to the clipboard: without a paste there is nothing.
     const ask = () =>
       js(`window.__pasted = undefined;
@@ -290,7 +313,7 @@ export const checkPastes = async ({
         () => eventually(() => js('return window.__pasted'), PATIENCE)
       );
     await copy({ 'image/png': png(33, [1, 2, 3]) });
-    assert.deepEqual(await ask(), { files: [], refused: [] });
+    assert.deepEqual(await ask(), { files: [], refused: [], overLimit: [] });
     // Nor does a paste let it have a file that it named itself.
     await letGo();
     await js(

@@ -1,7 +1,8 @@
 import { ClipboardEventHandler, useCallback, useLayoutEffect, useRef } from 'react';
 import { pastedFilesFrom } from '../host/ways';
 import { getDataTransferFiles, getDataTransferFolders } from '../utils/dom';
-import { readPastedFiles } from '../utils/pastedFiles';
+import { pasteLimitNotice, readPastedFiles } from '../utils/pastedFiles';
+import { usePushNotice } from './useNotice';
 
 /**
  * Takes the files that are pasted, for the `place` that is open then. Words
@@ -12,6 +13,7 @@ export const useFilePasteHandler = (
   place: string
 ): ClipboardEventHandler => {
   const latest = useRef(onPaste);
+  const pushNotice = usePushNotice();
   useLayoutEffect(() => {
     latest.current = onPaste;
   });
@@ -29,9 +31,13 @@ export const useFilePasteHandler = (
       // The event says nothing of a picture, so the app is asked after every
       // paste; the field has the words meanwhile.
       readPastedFiles().then(
-        (pasted) => {
-          if (pasted.files.length === 0 && pasted.refused.length === 0) return;
-          latest.current(pasted.files, pasted.refused, place);
+        ({ files: given, refused, overLimit }) => {
+          if (overLimit.length > 0) {
+            // Several names take a while to read.
+            pushNotice(pasteLimitNotice(overLimit), 'error', { stays: overLimit.length > 1 });
+          }
+          if (given.length === 0 && refused.length === 0) return;
+          latest.current(given, refused, place);
         },
         (error) => {
           // eslint-disable-next-line no-console
@@ -39,6 +45,6 @@ export const useFilePasteHandler = (
         }
       );
     },
-    [place]
+    [place, pushNotice]
   );
 };

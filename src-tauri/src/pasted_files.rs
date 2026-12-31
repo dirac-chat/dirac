@@ -138,10 +138,13 @@ pub struct PastedFile {
 
 /// What a paste brought.
 #[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PastedFiles {
     files: Vec<PastedFile>,
-    /// The names of folders, and of files that cannot be read or are too large.
+    /// The names of folders and of files that cannot be read.
     refused: Vec<String>,
+    /// The names of the files that go past [`LARGEST`].
+    over_limit: Vec<String>,
 }
 
 /// Whether a key press pastes: Ctrl+V, Shift+Insert, or a key for it. On a
@@ -337,23 +340,28 @@ fn open(path: &Path) -> Result<(PastedFile, File), String> {
     ))
 }
 
-/// Opens copied files as long as they are no larger than `most` together; and
-/// the names of those that are not taken.
-fn open_all(paths: &[PathBuf], most: u64) -> (Vec<(PastedFile, File)>, Vec<String>) {
+/// Copied files, opened as long as they are no larger than a limit together.
+#[derive(Default)]
+struct Opened {
+    files: Vec<(PastedFile, File)>,
+    refused: Vec<String>,
+    over_limit: Vec<String>,
+}
+
+fn open_all(paths: &[PathBuf], most: u64) -> Opened {
     let mut room = most;
-    let mut opened = Vec::new();
-    let mut refused = Vec::new();
+    let mut all = Opened::default();
     for path in paths {
         match open(path) {
             Ok((about, file)) if about.size <= room => {
                 room -= about.size;
-                opened.push((about, file));
+                all.files.push((about, file));
             }
-            Ok((about, _)) => refused.push(about.name),
-            Err(name) => refused.push(name),
+            Ok((about, _)) => all.over_limit.push(about.name),
+            Err(name) => all.refused.push(name),
         }
     }
-    (opened, refused)
+    all
 }
 
 /// What the user just pasted, if it was files or a picture. A copied file
@@ -376,18 +384,19 @@ pub async fn pasted_files(
             .filter(|list| !list.ours)
         {
             let paths = paths_of(&String::from_utf8_lossy(&list.bytes));
-            let (opened, refused) =
-                tauri::async_runtime::spawn_blocking(move || open_all(&paths, LARGEST))
-                    .await
-                    .map_err(|err| err.to_string())?;
-            for (about, file) in opened {
+            let opened = tauri::async_runtime::spawn_blocking(move || open_all(&paths, LARGEST))
+                .await
+                .map_err(|err| err.to_string())?;
+            for (about, file) in opened.files {
                 let id = state().hold(Bytes::File(file), about.size);
                 pasted.files.push(PastedFile { id, ..about });
             }
-            pasted.refused = refused;
+            pasted.refused = opened.refused;
+            pasted.over_limit = opened.over_limit;
         }
     }
-    if !pasted.files.is_empty() || !pasted.refused.is_empty() {
+    // Copied files never give way to a picture beside them.
+    if !(pasted.files.is_empty() && pasted.refused.is_empty() && pasted.over_limit.is_empty()) {
         return Ok(pasted);
     }
     if let Some((media_type, ending)) = picture_of(&offered.targets) {
@@ -544,7 +553,7 @@ mod tests {
     fn the_files_of_a_paste_are_counted_together() {
         let dir = std::env::temp_dir().join(format!("dirac-pasted-all-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let paths: Vec<_> = [("a", 4), ("b", 5), ("c", 3), ("d", 1)]
+        let mut paths: Vec<_> = [("a", 4), ("b", 5), ("c", 3), ("d", 1)]
             .into_iter()
             .map(|(name, size)| {
                 let path = dir.join(name);
@@ -552,13 +561,16 @@ mod tests {
                 path
             })
             .collect();
-        let (opened, refused) = open_all(&paths, 8);
+        paths.push(dir.join("gone"));
+        let opened = open_all(&paths, 8);
         let taken: Vec<_> = opened
+            .files
             .iter()
             .map(|(about, _)| about.name.as_str())
             .collect();
         assert_eq!(taken, ["a", "c", "d"]);
-        assert_eq!(refused, ["b"]);
+        assert_eq!(opened.over_limit, ["b"]);
+        assert_eq!(opened.refused, ["gone"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readPastedFiles } from './pastedFiles';
+import { pasteLimitNotice, readPastedFiles } from './pastedFiles';
 
 type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -33,6 +33,7 @@ test('a pasted file is read in parts, and one that cannot be read is named', asy
             { id: 4, name: 'empty.txt', type: 'text/plain', size: 0 },
           ],
           refused: ['a folder'],
+          overLimit: ['film.mkv'],
         };
       }
       asked.push([args.id, args.start]);
@@ -42,7 +43,7 @@ test('a pasted file is read in parts, and one that cannot be read is named', asy
       return new TextEncoder().encode(log.slice(start, start + 7)).buffer;
     },
     async () => {
-      const { files, refused } = await readPastedFiles();
+      const { files, refused, overLimit } = await readPastedFiles();
       assert.deepEqual(
         files.map(({ name, type, size }) => [name, type, size]),
         [
@@ -53,6 +54,7 @@ test('a pasted file is read in parts, and one that cannot be read is named', asy
       assert.equal(await files[0].text(), log);
       assert.equal(files[0].lastModified, 5);
       assert.deepEqual(refused, ['a folder', 'gone.png', 'shorter.png']);
+      assert.deepEqual(overLimit, ['film.mkv']);
       assert.deepEqual(asked, [
         [1, 0],
         [1, 7],
@@ -61,5 +63,20 @@ test('a pasted file is read in parts, and one that cannot be read is named', asy
         [3, 0],
       ]);
     }
+  );
+});
+
+test('the files past the limit of a paste are named', () => {
+  assert.equal(
+    pasteLimitNotice(['demo.mp4']),
+    'You can paste up to 512 MB at once. Use Attach for the skipped file “demo.mp4”.'
+  );
+  assert.equal(
+    pasteLimitNotice(['demo.mp4', 'notes.pdf']),
+    'You can paste up to 512 MB at once. Use Attach for the skipped files “demo.mp4” and “notes.pdf”.'
+  );
+  assert.equal(
+    pasteLimitNotice(['a.mp4', 'b.mp4', 'c.mp4']),
+    'You can paste up to 512 MB at once. Use Attach for the skipped files “a.mp4”, “b.mp4”, and “c.mp4”.'
   );
 });

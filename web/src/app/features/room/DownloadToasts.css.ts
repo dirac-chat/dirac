@@ -51,6 +51,7 @@ export const DownloadToastRow = style({
 export const DownloadToastText = style({
   flexGrow: 1,
   minWidth: 0,
+  overflowWrap: 'anywhere',
 });
 
 const indeterminateSlide = keyframes({
