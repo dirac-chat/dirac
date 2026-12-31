@@ -26,6 +26,7 @@ use std::{
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use futures_util::FutureExt;
 use objc2::{
     MainThreadMarker, MainThreadOnly as _, msg_send,
     rc::Retained,
@@ -161,6 +162,11 @@ fn started_unseen(process: Arc<Process>) {
             OFF_SCREEN.store(true, Ordering::SeqCst);
             say_in_background(&process, true);
             stop(&process, turn);
+            ask_for_time(process.clone());
+            tauri::async_runtime::spawn(async move {
+                renewals_ended(&process).await;
+                give_time_back(Some(turn));
+            });
         });
     });
 }
@@ -188,9 +194,20 @@ fn left(process: &Arc<Process>) {
             tracing::warn!("a sync had not stopped as the app was suspended");
         }
         tokio::time::sleep(LAST_WRITES).await;
+        renewals_ended(&process).await;
         tracing::info!("the app is ready to be suspended");
         give_time_back(Some(turn));
     });
+}
+
+/// Waits for the session renewals under way to be stored, for as long as iOS
+/// gives the app time: one the homeserver carried out whose answer was never
+/// stored, as iOS ended the suspended app, would leave the session with tokens
+/// the homeserver no longer takes.
+pub(crate) async fn renewals_ended(process: &Process) {
+    if let Some(backend) = process.started() {
+        backend.renewals_ended().await;
+    }
 }
 
 /// Stops the syncs, unless the app has come back since `turn`.
@@ -240,6 +257,12 @@ fn ask_for_time(process: Arc<Process>) {
         tracing::warn!("iOS gives the app no more time");
         let turn = AWAY.lock().unwrap().turn;
         stop(&process, turn);
+        let renewing = process
+            .started()
+            .is_some_and(|backend| backend.renewals_ended().now_or_never().is_none());
+        if renewing {
+            tracing::warn!("a session renewal was still under way as the app was suspended");
+        }
         give_time_back(None);
     });
     let time = UIApplication::sharedApplication(main)
@@ -270,6 +293,55 @@ fn give_time_back(turn: Option<u64>) {
     };
     let Some(time) = time else { return };
     on_main(move |main| UIApplication::sharedApplication(main).endBackgroundTask(time));
+}
+
+/// Time asked of iOS for one thing the app does off the screen, beside what
+/// `AWAY` holds: given back when it is dropped, or when iOS wants it back.
+pub(crate) struct Time(Arc<Mutex<Option<usize>>>);
+
+impl Time {
+    /// On the main thread; elsewhere, or if iOS gives none, there is none.
+    pub(crate) fn ask(name: &str) -> Self {
+        let held = Arc::new(Mutex::new(None));
+        let Some(main) = MainThreadMarker::new() else {
+            return Self(held);
+        };
+        let up = RcBlock::new({
+            let held = held.clone();
+            move || {
+                tracing::warn!("iOS gives the app no more time");
+                Self::give_back(&held);
+            }
+        });
+        let time = UIApplication::sharedApplication(main)
+            .beginBackgroundTaskWithName_expirationHandler(
+                Some(&NSString::from_str(name)),
+                Some(&up),
+            );
+        // SAFETY: a constant UIKit defines.
+        if time == unsafe { UIBackgroundTaskInvalid } {
+            tracing::warn!("iOS gives the app no time");
+        } else {
+            *held.lock().unwrap() = Some(time);
+        }
+        Self(held)
+    }
+
+    fn give_back(held: &Mutex<Option<usize>>) {
+        let Some(time) = held.lock().unwrap().take() else {
+            return;
+        };
+        on_main(move |main| UIApplication::sharedApplication(main).endBackgroundTask(time));
+    }
+}
+
+impl Drop for Time {
+    fn drop(&mut self) {
+        if self.0.lock().unwrap().is_some() {
+            tracing::info!("the app needs no more time off the screen");
+        }
+        Self::give_back(&self.0);
+    }
 }
 
 /// Runs `act` on the main thread: now if this is it.
