@@ -8,6 +8,11 @@
 // (ANDROID_TEST_HANGS=1: a build of the test's own, not in the repository).
 // An activity made anew in its process starts the app over the same way, and
 // is tried too; ANDROID_TEST_WAY ("button", "activity") takes one of them.
+// Something else (Android's settings here) that covers the restart while it
+// waits does not end it: the app is back once that is gone. A person who goes
+// to the Home screen meanwhile is left there. Opened again from what covered
+// the restart, the app has that restart's window still behind it, and the next
+// restart, which finds it, goes as the first.
 //
 // The build must be a release one that Android does not let be debugged, as a
 // phone gets it: Android hides the processes of such an app from each other.
@@ -39,12 +44,19 @@ const HELD = 16_000;
 // How soon the app starts again where nothing is to be waited for.
 const AT_ONCE = 4000;
 
-/** Processes Android started for the app since the log was cleared. */
+let known = [];
+/** Processes Android started for the app since `forget`. */
 const born = () =>
   shell('logcat -d -s ActivityManager:I')
     .split('\n')
     .map((line) => new RegExp(`Start proc (\\d+):${pkg.replaceAll('.', '\\.')}/`).exec(line)?.[1])
-    .filter(Boolean);
+    .filter((pid) => pid && !known.includes(pid));
+/** Clears the log. Android 10 keeps the newest of it now and then. */
+const forget = () => {
+  shell('logcat -c');
+  known = [];
+  known = born();
+};
 const anew = (timeout) => until('a new process', () => born().at(-1), timeout);
 
 const inFront = () =>
@@ -81,7 +93,7 @@ const press = (page, carry) =>
 
 /** Presses it with nothing to wait for; how long the new process took. */
 const atOnce = async (page, what) => {
-  shell('logcat -c');
+  forget();
   const since = Date.now();
   await press(page);
   await anew(160_000);
@@ -102,7 +114,7 @@ const throughRenewal = async (before, what, start) => {
     release = () => resolve(undefined);
   });
   const renewed = gate.renewed;
-  shell('logcat -c');
+  forget();
   const from = gate.seen.length;
   const since = Date.now();
   gate.expire();
@@ -113,7 +125,7 @@ const throughRenewal = async (before, what, start) => {
   const said = shell('logcat -d')
     .split('\n')
     .filter((line) => line.includes('RustStdoutStderr'));
-  shell('logcat -c');
+  forget();
   const pressed = Date.now();
   await start(page);
   let covered = 0;
@@ -152,6 +164,67 @@ const throughRenewal = async (before, what, start) => {
   }
   assert.deepEqual(failures, []);
   gate.mode = 'pass';
+};
+
+/** Presses Restart, has `away` happen while a renewal holds it, and lets go. */
+const meanwhile = async (page, away) => {
+  let release = () => {};
+  gate.hold = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  const renewed = gate.renewed;
+  forget();
+  gate.expire();
+  await until('a renewal', () => gate.renewed > renewed);
+  await press(page);
+  await until("the restart's window", () => inFront().endsWith('.Restart'));
+  await sleep(1000);
+  away();
+  await until('the restart to be left', () => !inFront().endsWith('.Restart'));
+  await sleep(2000);
+  assert.deepEqual(born(), [], 'the old process has gone too early');
+  release();
+  gate.mode = 'pass';
+};
+
+const covered = async (page) => {
+  await meanwhile(page, () => shell('am start -a android.settings.SETTINGS'));
+  // The old process ends, and nothing comes up over what the person is in.
+  await sleep(6000);
+  assert.ok(!inFront().startsWith(`${pkg}/`), `over the settings: ${inFront()}`);
+  shell('input keyevent KEYCODE_BACK');
+  await until(
+    'the app, once the settings are left',
+    () => inFront().endsWith('.MainActivity'),
+    20_000
+  );
+  assert.equal(gate.refused, 0, 'a spent refresh token was sent');
+  console.log('covered while it waited: the app is back once nothing covers it');
+};
+
+const wentHome = async (page) => {
+  await meanwhile(page, () => shell('input keyevent KEYCODE_HOME'));
+  await sleep(8000);
+  assert.ok(!inFront().startsWith(`${pkg}/`), `after Home: ${inFront()}`);
+  shell(`am start -n ${pkg}/.MainActivity`);
+  await until('the app, opened again', () => inFront().endsWith('.MainActivity'), 20_000);
+  await ready(await attach(), userId);
+  assert.equal(gate.refused, 0, 'a spent refresh token was sent');
+  console.log(
+    'left for the Home screen while it waited: it stays there, and the app opens as ever'
+  );
+};
+
+const openedElsewhere = async (page) => {
+  await meanwhile(page, () => shell('am start -a android.settings.SETTINGS'));
+  await sleep(6000);
+  shell(`am start -n ${pkg}/.MainActivity`);
+  await until('the app, opened again', () => inFront().endsWith('.MainActivity'), 20_000);
+  await ready(await attach(), userId);
+  assert.ok(
+    shell('dumpsys activity activities').includes('chat.dirac.backend.Restart'),
+    'no window of the restart is left behind: nothing is shown'
+  );
 };
 
 // The page's Restart, and an activity made in a process that had one, as a
@@ -195,6 +268,20 @@ try {
     await throughRenewal(page, what, start);
     page = await attach();
     await ready(page, userId);
+  }
+  if (!only) {
+    await covered(page);
+    page = await attach();
+    await ready(page, userId);
+    await wentHome(page);
+    for (const [what, start] of ways) {
+      page = await attach();
+      await openedElsewhere(page);
+      page = await attach();
+      await throughRenewal(page, `${what}, a restart left behind`, start);
+      page = await attach();
+      await ready(page, userId);
+    }
   }
   console.log('the login lives');
 } finally {

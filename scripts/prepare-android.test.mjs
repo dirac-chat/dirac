@@ -517,6 +517,11 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.ok(restart, 'the restart activity');
   assert.match(restart, /android:process=":restart"/);
   assert.match(restart, /android:exported="false"/);
+  // What covers it while it waits does not end it, and there is only one.
+  assert.doesNotMatch(restart, /noHistory/);
+  assert.match(restart, /android:launchMode="singleTask"/);
+  // A new restart gets a window of its own, not one an earlier restart left.
+  assert.match(RESTART, /val first = !leaving\s*if \(first\) \{[\s\S]*?if \(first\) restart\.addFlags\(Intent\.FLAG_ACTIVITY_CLEAR_TASK\)\s*context\.startActivity\(restart\)/);
   // In the app's theme: its window covers the restart in the app's colors.
   assert.doesNotMatch(restart, /android:theme=/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
@@ -581,6 +586,24 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(over, /@JvmStatic\s*fun app\(context: Context\) \{[^}]*leave\(context, Intent\.makeRestartActivityTask\(/);
   assert.match(over, /activity\.intent = Intent\(\)\s*leave\(activity, next\)/);
   assert.match(DIRAC_BACKEND_RULES, /^-keep class chat\.dirac\.backend\.Restart \{ public static void app\(android\.content\.Context\); \}$/m);
+  // The old activity goes before its process does, and what Restart starts
+  // clears nothing then: Android may have started the app for a tap already,
+  // which came to the new process itself and wins. It goes only while Restart
+  // is in front: a tap is on its way to it otherwise.
+  assert.match(RESTART, /ended = endActivity\(old\)[\s\S]*?Process\.killProcess\(old\)/);
+  assert.match(RESTART, /val end = now \|\| front\s*try \{\s*if \(end\) task\(\)\?\.finishAndRemoveTask\(\)\s*\} catch \(_: IllegalArgumentException\)/);
+  // What Android started in the old process at its very end is started again.
+  assert.match(RESTART, /if \(late == null\) oldIsGone\(ended\) else startDropped\(opening\)/);
+  assert.match(RESTART, /val start = Intent\(next\)\.addCategory\(HANDED\)[\s\S]*?if \(cleared\) start\.flags = start\.flags and Intent\.FLAG_ACTIVITY_CLEAR_TASK\.inv\(\)\s*else start\.addFlags\(Intent\.FLAG_ACTIVITY_CLEAR_TASK\)/);
+  assert.match(RESTART, /if \(!created && intent\.hasCategory\(HANDED\) && \(!opens \|\| opened\)\) return false/);
+  assert.match(created, /if \(!Restart\.accepts\(intent, false\)\) return[\s\S]*DiracNotifications\.offerTap\(intent\)/);
+  // An opening the old process was still given is handed on before it ends.
+  assert.match(RESTART, /while \(ended && arrived\(\) && alive\(old\)[^\n]*\n\s*Process\.killProcess\(old\)/);
+  assert.match(created, /Intent\.ACTION_SEND_MULTIPLE\) this\.intent = intent\s*DiracNotifications/);
+  // Covered while it waits, it starts the app once it is in front again.
+  assert.match(RESTART, /if \(front \|\| there && opens\(next\(intent\)\)\) startNext\(\) else if \(there\) finish\(\)/);
+  assert.match(RESTART, /else if \(gone && starts == 0\) startNext\(\)/);
+  assert.match(created, /if \(Restart\.leaving && !passing && !isFinishing\) Restart\.again\(this\)/);
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.

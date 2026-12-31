@@ -442,6 +442,7 @@ export const RESTART = `package chat.dirac.backend
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.TaskInfo
 import android.content.ClipData
 import android.content.ContentProviderClient
 import android.content.Context
@@ -457,8 +458,11 @@ import android.system.ErrnoException
 import android.system.Os
 import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
+import app.tauri.sharetarget.ShareTargetPlugin
 import chat.dirac.appearance.Appearance
+import chat.dirac.notifications.DiracNotifications
 import java.io.File
+import java.util.concurrent.FutureTask
 
 // Starts the app over in a new process with the intent an activity of the
 // old one was created for. It runs in a process of its own (":restart") and
@@ -471,6 +475,21 @@ import java.io.File
 // grants (a shared file) passes through it. The page's Restart starts it
 // as well (\`app\`).
 //
+// A tapped notification or a share can come at any moment of this. Before
+// the old process ends it is handed on like the first intent, and the newest
+// goes to the new process. Once the old one is gone Android itself starts the
+// app for it, and Restart's own start must not take that away: it clears
+// nothing, and the new process, which sees all of them, decides
+// (\`accepts\`): what came to it directly wins over what Restart hands on.
+// For that Restart ends the old activity first, or Android would keep it for
+// the new process, with its old intent. It does so only while it is in front:
+// Android keeps an opening for an activity that is covered until that one is
+// in front again, and would drop it with the activity. One Android starts in
+// the very milliseconds of that end is lost, and nobody learns of it: this
+// window is told only afterwards that something covers it. What Android still
+// starts in the old process as that one ends goes with it, and Restart starts
+// it once more if it saw it in time, else the app without it.
+//
 // Android can drop that start with the old process, which it may still be
 // letting go of. Restart is then in front again, and starts the intent once
 // more. A start under way, however slow, has paused it from the first
@@ -481,6 +500,10 @@ class Restart : ComponentActivity() {
     private const val PID = "chat.dirac.restart.PID"
     private const val READY = "chat.dirac.restart.READY"
 
+    // Marks what Restart starts. A category and no extra: writing one would
+    // unpack what another app put into a share.
+    private const val HANDED = "chat.dirac.restart.HANDED"
+
     // How long the old process may take to store a session renewal under
     // way before it is ended: the renewal's own wait for the answer to the
     // send under way (once renewals are closed nothing more is sent), and
@@ -490,6 +513,19 @@ class Restart : ComponentActivity() {
 
     // How long this window waits before it holds the old process (\`hold\`).
     private const val HOLD_AFTER_MS = 2000L
+
+    // How long the old activity may stay for this window to be in front,
+    // and how long it may take to go.
+    private const val FRONT_MS = 1000L
+    private const val GONE_MS = 300L
+
+    // How long the old process may take to hand on an opening it was given
+    // after its activity was ended.
+    private const val HANDING_MS = 1000L
+
+    // How long after the end of the old process Android may let go of what
+    // it had started in it.
+    private const val DROPPED_MS = 400L
 
     // How often the intent is started at most, and how long this window is
     // in front after the first start before the next: twice as long after
@@ -502,6 +538,15 @@ class Restart : ComponentActivity() {
     @Volatile
     var leaving = false
       private set
+
+    // The last start of this window (\`again\`).
+    private var asked: Intent? = null
+
+    // Whether this process has an opening: a tapped notification or a share.
+    private var opened = false
+
+    // The windows of Restart there are, in its own process.
+    private var windows = 0
 
     // Whether an activity that gave its intent to Restart stays until
     // Restart covers it. Android 10 and 11 take the picture they show for a
@@ -533,16 +578,39 @@ class Restart : ComponentActivity() {
       leave(context, Intent.makeRestartActivityTask(launch.component ?: return))
     }
 
-    // Has Restart start \`next\` once this process is ended. Its renewals are
+    // Whether MainActivity, on the main thread, is to do what \`intent\` says:
+    // not what Restart hands on to a process that runs already, unless it is
+    // an opening and none has come to the process yet.
+    fun accepts(intent: Intent, created: Boolean): Boolean {
+      val opens = opens(intent) && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+      if (!created && intent.hasCategory(HANDED) && (!opens || opened)) return false
+      if (opens) opened = true
+      return true
+    }
+
+    private fun opens(intent: Intent?) = intent?.action != null && intent.action != Intent.ACTION_MAIN
+
+    // MainActivity is in front again in a process that is being ended: what
+    // lay over both windows took Restart away, or kept it from coming.
+    @Synchronized
+    fun again(activity: Activity) {
+      asked?.let { activity.startActivity(it) }
+    }
+
+    // Has Restart start \`next\` once this process is ended, or the opening
+    // the page has not taken yet, if \`next\` is none. Its renewals are
     // closed on a thread of their own, which leaves a file for Restart once
     // they are, at once if none is under way, and ends the process itself if
     // Restart has not a few seconds later. Nothing waits on the main thread:
     // the process keeps answering Android (a push, a broadcast) until it is
     // ended.
     @Synchronized
-    private fun leave(context: Context, next: Intent) {
+    private fun leave(context: Context, plain: Intent) {
+      val waiting = if (opens(plain)) null else DiracNotifications.handOver() ?: ShareTargetPlugin.handOver()
+      val next = waiting?.setComponent(plain.component)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: plain
       val ready = File(context.cacheDir, "restart-ready-" + Process.myPid())
-      if (!leaving) {
+      val first = !leaving
+      if (first) {
         leaving = true
         ready.delete()
         Thread {
@@ -561,6 +629,12 @@ class Restart : ComponentActivity() {
         .putExtra(PID, Process.myPid())
         .putExtra(READY, ready.absolutePath)
       granting(next, restart)
+      asked = Intent(restart)
+      // An earlier restart can have left its window behind, under what covered
+      // it when the app was opened from there. This one gets its own: Android
+      // shows the app's colors over a new window until it has drawn, and an
+      // old one was seen black.
+      if (first) restart.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
       context.startActivity(restart)
     }
 
@@ -577,11 +651,18 @@ class Restart : ComponentActivity() {
 
   private val looper = Handler(Looper.getMainLooper())
   private val again = Runnable { startAgain() }
+  @Volatile
   private var front = false
+  // The old process is gone, and whether its activity was ended before.
+  private var gone = false
+  private var cleared = false
   private var starts = 0
   private var waits = 0
+  @Volatile
+  private var closed = false
 
   override fun onCreate(state: Bundle?) {
+    windows += 1
     // The window's background and system bars in the theme the app shows
     // (scripts/prepare-android-appearance.mjs), as MainActivity's.
     Appearance.start(this)
@@ -599,11 +680,19 @@ class Restart : ComponentActivity() {
     })
   }
 
+  // The old process was opened once more: the newest opening is the one.
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    if (opens(next(intent)) || !opens(next(this.intent))) setIntent(intent)
+  }
+
   override fun onResume() {
     super.onResume()
     front = true
     // Left over under an app that has gone from the screen since.
-    if (starts > 0 && arrived()) finish() else awaitCover()
+    if ((starts > 0 || gone && cleared) && arrived()) finish()
+    else if (gone && starts == 0) startNext()
+    else awaitCover()
   }
 
   override fun onPause() {
@@ -612,12 +701,15 @@ class Restart : ComponentActivity() {
     super.onPause()
   }
 
-  // Covered, or left: over, as noHistory has it, but Android does not always
-  // see to that around a dark screen. Only a start lost before the screen
-  // went dark waits for it to be on again.
+  // Covered by the new start, or left after it: over. Not while it waits:
+  // what covers it then may be a question of Android's or a call, after which
+  // it is still to start the app. Someone who went to the Home screen is left
+  // there: this window does nothing unless it is in front. Only a start lost
+  // before the screen went dark waits for it to be on again.
   override fun onStop() {
     super.onStop()
     if (starts > 0 && (screenOn() || arrived())) finish()
+    else if (gone && cleared && arrived()) finish()
   }
 
   private fun screenOn() = getSystemService(PowerManager::class.java).isInteractive
@@ -644,6 +736,9 @@ class Restart : ComponentActivity() {
     val old = intent.getIntExtra(PID, 0)
     val ready = intent.getStringExtra(READY)?.let { File(it) }
     Thread {
+      var ended = false
+      // What Android started in the old process as that one ended.
+      var late: TaskInfo? = null
       if (old > 0) {
         // The old process first stores a session renewal under way
         // (\`over\`), unless it is gone already.
@@ -651,13 +746,20 @@ class Restart : ComponentActivity() {
         val long = SystemClock.uptimeMillis() + HOLD_AFTER_MS
         var held: ContentProviderClient? = null
         while (ready != null && !ready.exists() && alive(old) &&
-          SystemClock.uptimeMillis() < stored
+          SystemClock.uptimeMillis() < stored && !closed
         ) {
           if (held == null && SystemClock.uptimeMillis() > long) held = hold()
           SystemClock.sleep(20)
         }
         held?.close()
+        // Another window waits for the same file, or for another process.
+        if (closed) return@Thread
         ready?.delete()
+        ended = endActivity(old)
+        // The app is there again: Android has just given the old process an
+        // opening, which that one hands on at once.
+        val handing = SystemClock.uptimeMillis() + HANDING_MS
+        while (ended && arrived() && alive(old) && SystemClock.uptimeMillis() < handing) SystemClock.sleep(5)
         Process.killProcess(old)
         // Gone, and known to be gone: an activity started while Android still
         // counts the old process would be given to it, and lost with it.
@@ -666,25 +768,94 @@ class Restart : ComponentActivity() {
         while (SystemClock.uptimeMillis() < until &&
           (alive(old) || activities.runningAppProcesses.orEmpty().any { it.pid == old })
         ) {
+          if (ended) app()?.let { late = it }
           SystemClock.sleep(10)
         }
+        val dropped = SystemClock.uptimeMillis() + DROPPED_MS
+        while (ended && SystemClock.uptimeMillis() < dropped) {
+          late = app() ?: break
+          SystemClock.sleep(10)
+        }
+        if (arrived()) late = null
       }
-      runOnUiThread { startNext() }
+      runOnUiThread {
+        if (closed) return@runOnUiThread
+        val opening = late?.baseIntent
+        if (late == null) oldIsGone(ended) else startDropped(opening)
+      }
     }.start()
   }
 
+  // Ends the app's activity with its task while its process is there still.
+  // Says whether none is left then. Not on the main thread.
+  private fun endActivity(old: Int): Boolean {
+    val long = SystemClock.uptimeMillis() + FRONT_MS
+    var ended = false
+    while (!ended && alive(old)) {
+      if (!arrived()) return true
+      val now = SystemClock.uptimeMillis() >= long
+      val end = FutureTask {
+        // Something covers this window: maybe the app, for an opening.
+        val end = now || front
+        try {
+          if (end) task()?.finishAndRemoveTask()
+        } catch (_: IllegalArgumentException) {
+          // It went by itself meanwhile.
+        }
+        end
+      }
+      runOnUiThread(end)
+      ended = end.get()
+      if (!ended) SystemClock.sleep(10)
+    }
+    val gone = SystemClock.uptimeMillis() + GONE_MS
+    while (ended && arrived() && SystemClock.uptimeMillis() < gone) SystemClock.sleep(5)
+    return ended
+  }
+
+  // Android had started the app in the old process as that one ended, and
+  // dropped it with it: nothing starts the app any more but this window, in
+  // front or not. A share's file cannot be read any more; the app comes back
+  // without it.
+  private fun startDropped(opening: Intent?) {
+    gone = true
+    cleared = true
+    val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    if (opening != null && opens(opening) && (opening.flags and grants) == 0) {
+      intent.putExtra(NEXT, Intent(opening).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    startNext()
+  }
+
+  private fun oldIsGone(ended: Boolean) {
+    gone = true
+    cleared = ended
+    // Android has started the app for an opening already. It gets the one
+    // handed on as well, and decides.
+    val there = cleared && arrived()
+    if (front || there && opens(next(intent))) startNext() else if (there) finish()
+    // Else something covers this window: once it is in front again.
+  }
+
+  @Suppress("DEPRECATION")
+  private fun next(intent: Intent) = intent.getParcelableExtra<Intent>(NEXT)
+
   private fun startNext() {
-    @Suppress("DEPRECATION")
-    val next = intent.getParcelableExtra<Intent>(NEXT)
+    val next = next(intent)
     // Left with Back while it waited: the app does not come back by itself.
     if (next == null || isFinishing || isDestroyed) {
       finish()
       return
     }
+    val start = Intent(next).addCategory(HANDED)
+    // The old activity is still Android's to start again, with its old
+    // intent: it goes with its task.
+    if (cleared) start.flags = start.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK.inv()
+    else start.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
     // It stays on screen until the new start's window covers it; then, no
-    // longer seen, it finishes (noHistory) and its process ends.
+    // longer seen, it finishes and its process ends.
     starts += 1
-    startActivity(next)
+    startActivity(start)
     awaitCover()
   }
 
@@ -710,23 +881,31 @@ class Restart : ComponentActivity() {
 
   // Whether Android has the started activity. One it dropped has left at most
   // its task behind, which is empty.
-  private fun arrived(): Boolean {
-    @Suppress("DEPRECATION")
-    val component = intent.getParcelableExtra<Intent>(NEXT)?.component
-    return getSystemService(ActivityManager::class.java).appTasks.any {
-      try {
-        val task = it.taskInfo
-        task != null && task.numActivities > 0 && task.baseActivity == component
-      } catch (_: IllegalArgumentException) {
-        // The task went meanwhile.
-        false
-      }
+  private fun arrived() = app() != null
+
+  private fun app(): TaskInfo? = task()?.let { infoOf(it) }
+
+  private fun task(): ActivityManager.AppTask? {
+    val component = next(intent)?.component
+    return getSystemService(ActivityManager::class.java).appTasks.find {
+      val task = infoOf(it)
+      task != null && task.numActivities > 0 && task.baseActivity == component
     }
+  }
+
+  private fun infoOf(task: ActivityManager.AppTask): TaskInfo? = try {
+    task.taskInfo
+  } catch (_: IllegalArgumentException) {
+    // The task went meanwhile.
+    null
   }
 
   override fun onDestroy() {
     super.onDestroy()
-    Process.killProcess(Process.myPid())
+    closed = true
+    windows -= 1
+    // Not under a further window, which another restart has opened meanwhile.
+    if (windows == 0) Process.killProcess(Process.myPid())
   }
 }
 `;
@@ -763,7 +942,7 @@ class StartReceiver : BroadcastReceiver() {
 
 const startReceiver = `        <receiver android:name="chat.dirac.backend.StartReceiver" android:exported="true" android:permission="android.permission.DUMP" />`;
 
-const restartActivity = `        <activity android:name="chat.dirac.backend.Restart" android:process=":restart" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />`;
+const restartActivity = `        <activity android:name="chat.dirac.backend.Restart" android:process=":restart" android:exported="false" android:excludeFromRecents="true" android:launchMode="singleTask" android:taskAffinity="" />`;
 
 const renewalJob = `        <service android:name="chat.dirac.backend.RenewalJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />`;
 
@@ -784,9 +963,11 @@ export function prepareAndroidBackend(genDir) {
     ['chat.dirac.backend.Restart', restartActivity],
     ['chat.dirac.backend.RenewalJob', renewalJob],
   ]) {
-    if (!manifest.includes(`"${name}"`)) {
-      manifest = manifest.replace('</application>', `${entry}\n    </application>`);
-    }
+    // An entry an earlier build of the project wrote is brought up to date.
+    const before = manifest.match(new RegExp(`<(?:receiver|activity|service) android:name="${name.replaceAll('.', '\\.')}"[^>]*/>`))?.[0];
+    manifest = before
+      ? manifest.replace(before, entry.trim())
+      : manifest.replace('</application>', `${entry}\n    </application>`);
   }
   // The application class: the template names none, and another would be
   // replaced without anyone noticing.

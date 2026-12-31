@@ -640,6 +640,13 @@ object DiracNotifications {
     }
   }
 
+  /**
+   * The tap kept for a page that will not take it any more, as its process is
+   * being ended. It does not count as taken: the next process keeps it anew.
+   */
+  @JvmStatic
+  fun handOver(): Intent? = synchronized(tapLock) { pendingTap.also { pendingTap = null } }
+
   @JvmStatic
   fun hasTap(): Boolean = synchronized(tapLock) { pendingTap != null }
 
