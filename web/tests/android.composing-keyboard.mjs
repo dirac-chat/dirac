@@ -50,6 +50,16 @@ const keyboard = (steps) => {
   const said = shell(`am broadcast -a ${PKG}.DO --es steps '${steps}'`);
   assert.match(said, /data="(?!no field|unknown)/, `${steps}: ${said}`);
 };
+/** Whether the keyboard on the screen is the tests' own, and has the box. */
+const keyboardIsUp = () =>
+  shell('dumpsys input_method').includes('mInputShown=true') &&
+  /data="true"/.test(shell(`am broadcast -a ${PKG}.DO --es steps finish`));
+/** Has Android take the tests' keyboard, also where it believes that it has it. */
+const chooseKeyboard = () => {
+  shell(`ime enable ${IME}`);
+  if (setting('default_input_method') === IME) shell(`ime set ${before.ime}`);
+  shell(`ime set ${IME}`);
+};
 /** Empties the box, with nothing left in composition. */
 const empty = async (editor) => {
   keyboard('finish');
@@ -293,10 +303,18 @@ const openBox = async (page, view) => {
   if (!place) await findPlace(page);
   await tap(editor.field);
   await editor.focused();
-  const until = Date.now() + 10_000;
-  while (!shell('dumpsys input_method').includes('mInputShown=true')) {
-    assert.ok(Date.now() < until, 'the keyboard did not come');
+  const until = Date.now() + 30_000;
+  let asked = Date.now();
+  while (!keyboardIsUp()) {
+    assert.ok(Date.now() < until, `the keyboard did not come: ${setting('default_input_method')}`);
     await sleep(200);
+    // Soon after its start Android can take its own keyboard again.
+    if (Date.now() - asked > 3_000 || setting('default_input_method') !== IME) {
+      console.log(`chosen again, Android had ${setting('default_input_method')}`);
+      chooseKeyboard();
+      await tap(editor.field);
+      asked = Date.now();
+    }
   }
   await pause();
   return editor;
@@ -311,8 +329,7 @@ try {
   shell('settings put secure show_ime_with_hard_keyboard 1');
   // Android takes a moment to see a new input method.
   await eventually(() => shell('ime list -s -a').includes(IME), true, 'the keyboard is there');
-  shell(`ime enable ${IME}`);
-  shell(`ime set ${IME}`);
+  chooseKeyboard();
   shell(`am start -n ${PKG}/.Page --es url '${base}/tests/text-editor.html'`);
   // Playwright can wait forever for a page it meets while that is loading.
   await sleep(5_000);
