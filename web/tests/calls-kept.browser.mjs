@@ -313,7 +313,7 @@ await callSuite((check) => {
     });
     return async (what) => {
       await page.waitForTimeout(1_000);
-      assert.deepEqual(await page.evaluate(() => window.callPlaces.slice(0, 5)), [], what);
+      assert.deepEqual(await page.evaluate(() => window.callPlaces?.slice(0, 5)), [], what);
       assert.equal(await call.bar.count(), 0, `${what}: no bar`);
     };
   };
