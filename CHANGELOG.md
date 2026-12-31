@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.40] - 2026-12-30
+
 ### Fixes
 
 - Dirac no longer jumps back to the latest messages if you scroll up just after opening a room or press Escape as soon as you start editing an older message.
