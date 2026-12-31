@@ -52,6 +52,12 @@ const typeInto = async (css, text) => {
   }
 };
 
+const shot = async (name) => {
+  if (!DESKTOP_TEST_SCREENSHOTS) return;
+  const picture = await session.screenshot().catch(() => undefined);
+  if (picture) writeFileSync(join(DESKTOP_TEST_SCREENSHOTS, `${name}.png`), picture);
+};
+
 try {
   await eventually(async () => /tauri/.test(await js('return location.origin')), {
     ...PATIENCE,
@@ -100,15 +106,13 @@ try {
     friend,
     roomId,
     thread: true,
+    shot,
     menu: PASTE_KEYS ? undefined : xMenu(XDOTOOL),
   });
   console.log('desktop paste: ok');
 } catch (error) {
   console.error(error.stack ?? error);
-  if (DESKTOP_TEST_SCREENSHOTS) {
-    const picture = await session.screenshot().catch(() => undefined);
-    if (picture) writeFileSync(join(DESKTOP_TEST_SCREENSHOTS, 'paste-failure.png'), picture);
-  }
+  await shot('paste-failure');
   process.exitCode = 1;
 } finally {
   await session.end().catch(() => undefined);

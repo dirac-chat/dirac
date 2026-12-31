@@ -85,6 +85,7 @@ const buildOwner = (dir) => {
  *   roomId: string,
  *   thread?: boolean,
  *   menu?: (at: { x: number, y: number }) => Promise<void>,
+ *   shot?: (name: string) => Promise<void>,
  * }} app `press` presses keys in the app; `copied` does what the program that
  * takes the clipboard still needs (Wayland); `thread` pastes in a thread as well.
  */
@@ -98,6 +99,7 @@ export const checkPastes = async ({
   roomId,
   thread = false,
   menu,
+  shot = async () => undefined,
 }) => {
   const dir = mkdtempSync(join(tmpdir(), 'dirac-paste-'));
   const program = buildOwner(dir);
@@ -305,6 +307,46 @@ export const checkPastes = async ({
     await click('button[aria-label="Cancel Upload"]');
     await eventually(async () => !(await boardIsOpen()), { ...PATIENCE, what: 'the empty board' });
     console.log('a file over the limit is named');
+
+    // Hundreds of them are all named, and the notice, which stays, can be
+    // dismissed.
+    const many = Array.from({ length: 300 }, (_, index) => {
+      const path = join(dir, `holiday photo ${index + 1}.tiff`);
+      writeFileSync(path, '');
+      truncateSync(path, 600 * 1024 * 1024);
+      return path;
+    });
+    await copy({ 'text/uri-list': listOf(...many) });
+    await paste();
+    const lastOne = '“holiday photo 300.tiff”.';
+    const dismiss = await eventually(
+      () =>
+        js(
+          `const text = Array.from(document.querySelectorAll('span, p, div'))
+             .findLast((one) => one.textContent.endsWith(arguments[0]));
+           const row = text?.closest('div:has(> button[aria-label="Dismiss"])');
+           const at = row?.querySelector('button[aria-label="Dismiss"]').getBoundingClientRect();
+           return at && { top: at.top, bottom: at.bottom, window: window.innerHeight,
+             row: row.getBoundingClientRect().height };`,
+          lastOne
+        ),
+      { ...PATIENCE, what: 'the notice of hundreds of files' }
+    );
+    assert.ok(
+      dismiss.top >= 0 && dismiss.bottom <= dismiss.window && dismiss.row < dismiss.window / 2,
+      `Dismiss is out of the window: ${JSON.stringify(dismiss)}`
+    );
+    await shot('paste-limit');
+    await eventually(
+      async () => {
+        await js(
+          `document.querySelectorAll('button[aria-label="Dismiss"]').forEach((one) => one.click())`
+        );
+        return !(await js('return document.body.innerText.includes(arguments[0])', lastOne));
+      },
+      { ...PATIENCE, what: 'the notice dismissed' }
+    );
+    console.log('hundreds of files over the limit are named');
 
     // The page has no right to the clipboard: without a paste there is nothing.
     const ask = () =>
