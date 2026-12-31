@@ -843,7 +843,11 @@ await mainViewSuite((check) => {
   });
 
   // WebKit on a Mac can tell for some frames where the view was before the page moved it.
-  for (const told of ['late for certain', 'as the browser tells it'])
+  for (const told of [
+    'late for certain',
+    'late as the rows change twice in a frame',
+    'as the browser tells it',
+  ])
     check(
       `a room read to its end goes on as messages come one after another, the place ${told}`,
       { at, before: onMac },
@@ -863,6 +867,9 @@ await mainViewSuite((check) => {
         );
         await view.sees(view.message('Early 49'));
         await view.timeline.hover();
+        const isLate = told !== 'as the browser tells it';
+        const isTwice = told.includes('twice');
+        let twiceInAll = 0;
         for (let round = 0; round < 6; round += 1) {
           await view.page.mouse.wheel(0, -900);
           await view.button('Jump to Latest').waitFor();
@@ -874,22 +881,29 @@ await mainViewSuite((check) => {
             if (!scroll || !own?.get || !own.set) throw new Error('no timeline');
             const at = () => own.get?.call(scroll);
             w.late = 0;
+            w.twice = 0;
+            let before;
             let held;
             let move = 0;
             // Right after a far move by the page its position is known. From the next
             // frame on it is the one from before, until the browser has caught up.
             const moves = (how) => {
-              const from = held ?? at();
+              const from = held ?? before ?? at();
+              const last = at();
               held = undefined;
               how();
               const to = at();
+              if (before !== undefined && Math.abs(to - last) >= 1) w.twice += 1;
               if (Math.abs(to - from) < 200) return;
               move += 1;
               const mine = move;
+              // Until the next frame, another move begins there, too.
+              before = from;
               let frames = 0;
               const next = () => {
                 if (mine !== move) return;
                 frames += 1;
+                before = undefined;
                 if (!late) {
                   if (at() < to - 100) w.late += 1;
                 } else {
@@ -910,7 +924,7 @@ await mainViewSuite((check) => {
               moves(() => Element.prototype.scrollTo.apply(scroll, how));
             scroll.scrollBy = (...how) =>
               moves(() => Element.prototype.scrollBy.apply(scroll, how));
-          }, told === 'late for certain');
+          }, isLate);
           const burst = Array.from({ length: 5 }, (_, n) => ({
             id: `$burst${round}-${n}`,
             sender: n % 2 ? ADA : BRAM,
@@ -919,7 +933,7 @@ await mainViewSuite((check) => {
             ),
           }));
           // They come from when the end is reached, each a frame or two after the one before.
-          const come = view.page.evaluate(async ([room, events]) => {
+          const come = view.page.evaluate(async ([room, events, grow]) => {
             const frame = () =>
               new Promise((done) => {
                 requestAnimationFrame(done);
@@ -928,29 +942,43 @@ await mainViewSuite((check) => {
               [...document.querySelectorAll('button')].some((button) =>
                 button.textContent?.includes('Jump to Latest')
               );
+            // Each grows a little as soon as it is drawn, still in that frame.
+            const grown = new Set();
+            const grows = new MutationObserver(() => {
+              events.forEach(({ id }) => {
+                const row = document.querySelector(`[data-message-id="${id}"]`);
+                if (!(row instanceof HTMLElement) || grown.has(id)) return;
+                grown.add(id);
+                row.style.paddingBottom = '40px';
+              });
+            });
+            if (grow) grows.observe(document.body, { childList: true, subtree: true });
             while (jump()) await frame();
             for (const one of events) {
               /** @type {any} */ (window).world.push(room, one);
               await frame();
               await frame();
             }
-          }, /** @type {const} */ ([HARBOR, burst]));
+            grows.disconnect();
+          }, /** @type {const} */ ([HARBOR, burst, isTwice]));
           await view.page.mouse.wheel(0, 4000);
           // Every other time the wheel turns on at the end.
-          if (told !== 'late for certain' && round % 2)
+          if (!isLate && round % 2)
             for (let turn = 0; turn < 20; turn += 1) await view.page.mouse.wheel(0, 60);
           await come;
           await view.page.waitForTimeout(500);
-          const { late, end } = await view.timeline.evaluate((scroll) => {
+          const { late, twice, end } = await view.timeline.evaluate((scroll) => {
             Reflect.deleteProperty(scroll, 'scrollTop');
             Reflect.deleteProperty(scroll, 'scrollTo');
             Reflect.deleteProperty(scroll, 'scrollBy');
             return {
               late: /** @type {any} */ (window).late,
+              twice: /** @type {any} */ (window).twice,
               end: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
             };
           });
-          if (told === 'late for certain') assert.ok(late > 0, 'nothing was told late');
+          if (isLate) assert.ok(late > 0, 'nothing was told late');
+          twiceInAll += twice;
           assert.ok(end < 2, `round ${round}: ${end} px from the end, ${late} told late`);
           await view.world('push', HARBOR, {
             id: `$then${round}`,
@@ -960,6 +988,7 @@ await mainViewSuite((check) => {
           await view.sees(view.message(`Then ${round}`));
           assert.equal(await view.button('Jump to Latest').count(), 0);
         }
+        if (isTwice) assert.ok(twiceInAll > 0, 'no frame had two moves');
       }
     );
 
