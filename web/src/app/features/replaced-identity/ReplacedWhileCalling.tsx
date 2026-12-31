@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { Box, Icon, Icons, Text, color, config, toRem } from 'folds';
 import { useCommand } from '../../../backend/hooks';
 import { Act } from '../../components/act';
 import { useRoomCall } from '../../hooks/useCall';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { useDoing } from '../person-card/useDoing';
 import { listed, useCalled, useReplacedPeople, useVerifyAgain } from './useReplaced';
 
@@ -46,6 +47,7 @@ function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
       </Box>
       <Box gap="200" alignItems="Center" wrap="Wrap" style={{ marginInlineStart: 'auto' }}>
         <Act
+          acts
           disabled={busy}
           onClick={() => run(() => command('user.giveUpVerification', { userIds }))}
         >
@@ -62,11 +64,19 @@ function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
 /**
  * While the account is in a call: that somebody in it has another identity
  * than the one the user verified, and gets no new key of the call until the
- * user decided. The call itself goes on.
+ * user decided. The call itself goes on. It comes where a button of the call can have been: a press
+ * on its way to that one gives out nothing.
  */
 export function ReplacedWhileCalling({ roomId }: { roomId: string }) {
   const replaced = useReplacedPeople(roomId);
   const members = useRoomCall(roomId)?.members;
-  const userIds = replaced?.filter((userId) => members?.some((one) => one.userId === userId));
-  return userIds?.length ? <Line roomId={roomId} userIds={userIds} /> : null;
+  const userIds = replaced?.filter((userId) => members?.some((one) => one.userId === userId)) ?? [];
+  // Also where it comes with the bar around it, it has just come.
+  const [isThere, setIsThere] = useState(false);
+  useLayoutEffect(() => setIsThere(true), []);
+  return (
+    <MeantPresses offered={isThere ? userIds.join(' ') : ''}>
+      {userIds.length > 0 && <Line roomId={roomId} userIds={userIds} />}
+    </MeantPresses>
+  );
 }

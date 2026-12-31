@@ -14,6 +14,7 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { onScreen } from './support/callCovers.mjs';
 import { NOW } from './support/mainView.mjs';
 import { message } from './support/mediaFiles.mjs';
 
@@ -851,6 +852,53 @@ await callSuite((check) => {
     await view.seesNot(elsewhere);
   });
 
+  // Over an on-screen keyboard the call above its chat is low: the notice, in the call and over the
+  // bar, comes where its buttons were.
+  check(
+    'a press on its way to a button of a low call gives out nothing as a notice comes',
+    {
+      ...inHarbor,
+      ...onScreen(960, 600),
+      phone: true,
+      screen: { viewport: { width: 960, height: 600 } },
+    },
+    async (view, call) => {
+      const { page } = view;
+      await call.calls('inCall', HARBOR, [ADA, BRAM, DOV]);
+      await call.start('Join Call');
+      await view.button('Open Chat').first().tap();
+      await view.sees(view.message(PIER));
+      await view.composer.tap();
+      await page.setViewportSize({ width: 960, height: 320 });
+      await page.waitForTimeout(700);
+      const pressed = page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const all = new Set();
+            let until = Infinity;
+            const look = (now) => {
+              document
+                .querySelectorAll('[data-testid="replaced-while-calling"] button')
+                .forEach((one) => {
+                  if (one.textContent !== 'Share Anyway' || all.has(one)) return;
+                  all.add(one);
+                  one.click();
+                  until = Math.min(until, now + 700);
+                });
+              if (now < until) requestAnimationFrame(look);
+              else resolve(all.size);
+            };
+            requestAnimationFrame(look);
+          })
+      );
+      await view.world('setReplaced', HARBOR, [DOV]);
+      await pressed;
+      assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+      await view.button('Share Anyway').last().tap();
+      await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
+    }
+  );
+
   check('a call held for a replaced identity asks first', inHarbor, async (view, call) => {
     const question = view.page.getByTestId('replaced-in-call');
     const refused = 'someone in the room has another identity than the verified one';
@@ -912,6 +960,8 @@ await callSuite((check) => {
       await view.sees(view.message(RAIN));
       await eventually(() => line.count(), 1);
       await view.sees(line);
+      // A press as it comes was not meant for it.
+      await view.page.waitForTimeout(400);
       await line.getByRole('button', { name: 'Share Anyway', exact: true }).click();
       await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
       await line.waitFor({ state: 'detached' });
