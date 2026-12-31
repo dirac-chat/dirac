@@ -259,6 +259,42 @@ export const comingRecording = (frames, expected) => {
   };
 };
 
+/** How much of a column's height must be in the other theme to count (the bars and what the page draws there aside). */
+const COLUMN = 0.95;
+
+/**
+ * The frames that show a gap between two of the app's windows: a column from
+ * top to bottom in the other theme, once the app has covered the screen.
+ * Android slides one window past the other where it animates the change, and
+ * its own background, in the system's theme, shows between them. Such a strip
+ * is narrower than what `wrongFrames` tolerates. Where the launcher shows
+ * again, the app has to cover it anew: until then the launcher is still seen
+ * beside its window.
+ */
+export const gapFrames = (recording, expected) => {
+  const wrong = (frame, x) => {
+    let other = 0;
+    let all = 0;
+    for (let y = Math.round(frame.height * 0.1); y < frame.height * 0.9; y += 6) {
+      const at = (y * frame.width + x) * 3;
+      const bright = luminance(frame.rgb[at], frame.rgb[at + 1], frame.rgb[at + 2]);
+      if (bright >= 128 !== (expected === 'light')) other += 1;
+      all += 1;
+    }
+    return other >= all * COLUMN;
+  };
+  let covered = false;
+  return recording.frames.filter((frame) => {
+    if (frame.light + frame.dark === 0) {
+      covered = false;
+      return false;
+    }
+    for (let x = 0; x < frame.width; x += 1) if (wrong(frame, x)) return covered;
+    covered = true;
+    return false;
+  });
+};
+
 /**
  * That the screen never was black: for a moment it had none of the app's
  * windows, nor a picture Android shows for one. In a dark theme such a frame
@@ -548,6 +584,15 @@ export const checkRecreatedActivity = async ({
     }
     const wrong = wrongFrames(recording, expected);
     assertNeverBlack(recording, name);
+    const gaps = gapFrames(recording, expected);
+    assert.equal(
+      gaps.length,
+      0,
+      gaps.length &&
+        `${name}: a gap between two windows in ${gaps.length} frames, ${gaps[0].t} to ${
+          gaps.at(-1).t
+        } ms after the app's first frame`
+    );
     assert.equal(
       wrong.length,
       0,
