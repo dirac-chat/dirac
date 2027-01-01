@@ -26,7 +26,7 @@ export const ACT = { 'data-act': '' };
  * grew at its end took nobody's place. Neither does the second press of a
  * double click: it would do the same again, take it back, or hit what came in
  * its place. With `opens` the frame came by a press itself, and only the second
- * one of that is not meant: a dialog can be tried again.
+ * one of that is not meant: a dialog can be tried again. What changes in it later is as anywhere.
  */
 export const useMeantPress = (what: string | readonly string[], opens = false) => {
   const isList = typeof what !== 'string';
@@ -36,12 +36,15 @@ export const useMeantPress = (what: string | readonly string[], opens = false) =
   const meantFrom = useRef(opens ? Infinity : -Infinity);
   /** When what a press opened came, drawn or not. */
   const came = useRef(Infinity);
+  /** What there is came with the press that opened the frame, and has not changed since. */
+  const opening = useRef(false);
   /** A busy browser tells of a press before the timer that notes what is drawn. */
   const framed = useRef(false);
   useLayoutEffect(() => {
     if (last.current === offered) return undefined;
     const before = last.current;
     last.current = offered;
+    opening.current = before === undefined;
     if (isList && (before === '' || offered.startsWith(`${before}\n`))) return undefined;
     // A dialog that was asked for is waited for.
     const reacts = before === undefined ? 0 : REACTS_MS;
@@ -75,7 +78,8 @@ export const useMeantPress = (what: string | readonly string[], opens = false) =
       const at = madeAt(evt.nativeEvent);
       const drawn = framed.current && performance.now() - at < PROMPT_MS;
       // Whoever has typed in a dialog knows of it, however late it is drawn.
-      const known = at >= meantFrom.current || (opens && (drawn || typedSince(came.current)));
+      const known =
+        at >= meantFrom.current || (opening.current && (drawn || typedSince(came.current)));
       if (known && !isSecondPress(at, evt.detail === 0, opens ? meantFrom.current : undefined)) {
         // The one that opened it is over.
         if (opens) meantFrom.current = -Infinity;
