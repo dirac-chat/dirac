@@ -19,21 +19,24 @@ function Prepare({ roomId }: { roomId: string }) {
   return null;
 }
 
-/** What the menu offers, which can come or go while it is open: whether people may be invited is read then. */
+/**
+ * What the menu offers, which can come or go while it is open: what the account may do is read
+ * late. `offered` names the rest of it.
+ */
 function Choices({
   roomId,
   joined,
+  offered,
   children,
 }: {
   roomId: string;
   joined: boolean;
+  offered: string;
   children: (mayInvite: boolean) => ReactNode;
 }) {
   const details = useRoomsDetails(joined ? [roomId] : []).get(roomId);
   const mayInvite = useOwnPermissions(details).action('invite');
-  return (
-    <MeantPresses offered={JSON.stringify([joined, mayInvite])}>{children(mayInvite)}</MeantPresses>
-  );
+  return <MeantPresses offered={`${offered} ${mayInvite}`}>{children(mayInvite)}</MeantPresses>;
 }
 
 /** What can be done with a room or a space on the page, besides opening it. */
@@ -71,7 +74,11 @@ export function EntryMenu({
         onNear={() => setNear(true)}
       >
         {(then) => (
-          <Choices roomId={roomId} joined={joined}>
+          <Choices
+            roomId={roomId}
+            joined={joined}
+            offered={JSON.stringify([joined, mayList, !!sidebar])}
+          >
             {(mayInvite) => (
               <>
                 <OptionGroup>

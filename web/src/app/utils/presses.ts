@@ -4,8 +4,13 @@
  * of them at once.
  */
 type Press = { at: number; key?: string; x: number; y: number };
-/** With when the first was made of those that came quickly one after the other. */
-type Followed = Press & { since: number };
+type Followed = Press & {
+  /** When the first was made of those that came quickly one after the other. */
+  since: number;
+  /** None of those before it has done anything. */
+  idle: boolean;
+  acted: boolean;
+};
 
 /** Longer than between the two presses of a double click. */
 const DOUBLE_MS = 500;
@@ -24,14 +29,29 @@ export const madeAt = ({ timeStamp }: { timeStamp: number }): number => {
   return timeStamp > now - 60_000 && timeStamp < now ? timeStamp : now;
 };
 
-const pressed = (press: Press) => {
+const pressed = (press: Press, held = false) => {
   const again =
     last &&
     press.at - last.at < DOUBLE_MS &&
     press.key === last.key &&
     Math.hypot(press.x - last.x, press.y - last.y) <= SAME_PLACE_PX;
   before = last;
-  last = { ...press, since: last && again ? last.since : press.at };
+  last = {
+    ...press,
+    since: last && again ? last.since : press.at,
+    idle: !held && !(last && again && (last.acted || !last.idle)),
+    // A key does things without a click.
+    acted: press.key !== undefined,
+  };
+};
+
+/** Whether `last` is the press of a click made at `at`, by a key or by a pointer. */
+const isOfLast = (at: number, byKey: boolean) =>
+  !!last && byKey === (last.key !== undefined) && at - last.at < HELD_MS;
+
+/** Notes that the click made at `at` did nothing. */
+export const pressRefused = (at: number, byKey: boolean) => {
+  if (last && isOfLast(at, byKey)) last.acted = false;
 };
 
 if (typeof document !== 'undefined') {
@@ -42,7 +62,14 @@ if (typeof document !== 'undefined') {
   );
   document.addEventListener(
     'keydown',
-    (evt) => pressed({ at: madeAt(evt), key: evt.key, x: 0, y: 0 }),
+    (evt) => pressed({ at: madeAt(evt), key: evt.key, x: 0, y: 0 }, evt.repeat),
+    true
+  );
+  document.addEventListener(
+    'click',
+    (evt) => {
+      if (last && isOfLast(madeAt(evt), evt.detail === 0)) last.acted = true;
+    },
     true
   );
 }
@@ -51,14 +78,21 @@ if (typeof document !== 'undefined') {
  * Whether the click made at `at` is of the second press of a double click, or
  * of a key held down, whose first press was made before `until`. `byKey` says
  * that no pointer made it. One that no press was heard of for, as from a screen
- * reader, is of none before it.
+ * reader, is of none before it. Neither is one of somebody who presses on and on
+ * what has not taken a press yet, once it has taken them from `from` on for as
+ * long as a double click lasts.
  */
-export const isSecondPress = (at: number, byKey: boolean, until = Infinity): boolean =>
+export const isSecondPress = (
+  at: number,
+  byKey: boolean,
+  until = Infinity,
+  from = Infinity
+): boolean =>
   !!last &&
-  byKey === (last.key !== undefined) &&
-  at - last.at < HELD_MS &&
+  isOfLast(at, byKey) &&
   last.since < last.at &&
-  last.since < until;
+  last.since < until &&
+  !(last.idle && at >= from + DOUBLE_MS);
 
 /** Whether the last press is of a key, and another key was pressed before it, after `from`. */
 export const typedSince = (from: number): boolean =>

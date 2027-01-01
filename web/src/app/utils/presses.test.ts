@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
 
-type Told = { timeStamp: number; key?: string; clientX?: number; clientY?: number };
+type Told = {
+  timeStamp: number;
+  key?: string;
+  repeat?: boolean;
+  detail?: number;
+  clientX?: number;
+  clientY?: number;
+};
 const listeners = new Map<string, (event: Told) => void>();
 Object.assign(globalThis, {
   document: {
@@ -14,11 +21,12 @@ Object.assign(globalThis, {
 test('the second press of a double click', async (t) => {
   let now = 100_000;
   mock.method(performance, 'now', () => now);
-  const { isSecondPress, madeAt, typedSince } = await import('./presses');
+  const { isSecondPress, madeAt, pressRefused, typedSince } = await import('./presses');
   const down = (timeStamp: number, clientX: number, clientY: number) =>
     listeners.get('pointerdown')?.({ timeStamp, clientX, clientY });
-  const key = (timeStamp: number, name: string) =>
-    listeners.get('keydown')?.({ timeStamp, key: name });
+  const key = (timeStamp: number, name: string, repeat = false) =>
+    listeners.get('keydown')?.({ timeStamp, key: name, repeat });
+  const click = (timeStamp: number, detail = 1) => listeners.get('click')?.({ timeStamp, detail });
 
   await t.test('is one in the same place soon after', () => {
     down(1000 + 90_000, 200, 300);
@@ -82,15 +90,52 @@ test('the second press of a double click', async (t) => {
     assert.equal(isSecondPress(108_996, true), false);
   });
 
+  await t.test('is none of who presses on and on what has not taken one yet', () => {
+    // What is pressed counts presses from `from` on, and tells which count.
+    const counted = (
+      presses: number[],
+      from: number,
+      press: (at: number) => void,
+      byKey = false
+    ): number[] =>
+      presses.filter((at) => {
+        press(at);
+        click(at + 10, byKey ? 0 : 1);
+        if (at + 10 >= from && !isSecondPress(at + 10, byKey, undefined, from)) return true;
+        pressRefused(at + 10, byKey);
+        return false;
+      });
+    const finger = (at: number) => down(at, 40, 40);
+    now = 200_000;
+    const quick = (start: number) => [0, 200, 400, 600, 800, 1000].map((ms) => start + ms);
+    assert.deepEqual(counted(quick(150_050), 150_250, finger), [150_850], 'one of them');
+    // A double click for what stood there before is over by then.
+    assert.deepEqual(counted([151_950, 152_300], 152_000, finger), []);
+    // One that was for something else, and did it, is followed by nothing.
+    finger(153_000);
+    click(153_010);
+    assert.deepEqual(counted(quick(153_200), 153_100, finger), []);
+    // A button that takes none yet is not told of a click.
+    finger(155_000);
+    finger(155_300);
+    assert.deepEqual(counted([155_600], 155_050, finger), [155_600]);
+    const enter = (at: number) => key(at, 'Enter');
+    assert.deepEqual(counted(quick(157_050), 157_250, enter, true), [157_850], 'by key, too');
+    const holds = (at: number) => key(at, 'Enter', at > 159_050);
+    assert.deepEqual(counted(quick(159_050), 159_250, holds, true), [], 'not by one held down');
+    enter(161_000);
+    assert.deepEqual(counted(quick(161_200), 161_100, enter, true), [], 'nor one that wrote');
+  });
+
   await t.test('is no click that nothing was pressed for', () => {
-    down(109_000, 10, 10);
-    down(109_100, 10, 10);
-    now = 120_000;
-    assert.equal(isSecondPress(118_000, false), false);
+    down(209_000, 10, 10);
+    down(209_100, 10, 10);
+    now = 220_000;
+    assert.equal(isSecondPress(218_000, false), false);
   });
 
   await t.test('counts from now where an engine counts from elsewhere', () => {
-    assert.equal(madeAt({ timeStamp: 119_000 }), 119_000);
+    assert.equal(madeAt({ timeStamp: 219_000 }), 219_000);
     assert.equal(madeAt({ timeStamp: 1_900_000_000_000 }), now);
     assert.equal(madeAt({ timeStamp: 0 }), now);
   });

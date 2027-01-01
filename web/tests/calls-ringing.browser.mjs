@@ -95,6 +95,20 @@ await callSuite((check) => {
     assert.equal((await view.asked('call.decline')).length, 1);
   });
 
+  check('a ring is answered by who presses on and on', inHarbor, async (view, call) => {
+    const { page } = view;
+    await adaRings(call);
+    const { x, y, width, height } = await action(call, 'Voice').boundingBox();
+    for (let presses = 0; presses < 15 && (await call.ring.count()) > 0; presses += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.mouse.click(x + width / 2, y + height / 2);
+      // eslint-disable-next-line no-await-in-loop
+      await page.waitForTimeout(150);
+    }
+    await call.joined();
+    assert.equal((await call.calls('starts')).length, 1);
+  });
+
   check('a press made as a ring above ends is not for the next', inHarbor, async (view, call) => {
     await adaRings(call);
     await call.calls('ring', DOV_CHAT, DOV, { id: 'ring-2' });

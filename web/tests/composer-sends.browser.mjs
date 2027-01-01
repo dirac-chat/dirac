@@ -523,8 +523,19 @@ composerSuite((check) => {
     await settled(view.page);
     await pressTwice(view.page, view.button('Delete').last());
     await eventually(() => composer.waiting(), [waits('The first')]);
+    // It goes up as another comes below it.
+    await settled(view.page);
+    await Promise.all([
+      pressAsItComes(view.page, 'Delete', '', 'Failed — The room is closed'),
+      composer.send(),
+    ]);
+    await settled(view.page);
+    await eventually(
+      () => composer.waiting(),
+      [waits('The first'), ['In the box', 'Failed — The room is closed', 'Retry', 'Remove']]
+    );
     await pressSettled(view.button('Delete'));
-    await eventually(() => composer.waiting(), []);
+    await eventually(async () => (await composer.waiting()).length, 1);
   });
 
   check('and is still there after a reload, not sent', {}, async (composer, view) => {

@@ -486,21 +486,40 @@ check('the menus offer what the account may do, and nothing else', async (view) 
 
 check('a press made before the menu changed removes nothing', async (view) => {
   const at = await open(view, 'admin=1');
-  const invitedBy = (level) => {
-    const where = `'!general:harbor.example', 'm.room.power_levels', ''`;
+  const levels = (id, fields) => {
+    const where = `'!${id}:harbor.example', 'm.room.power_levels', ''`;
     return `const { world } = window.spacePage;
-      world.setState(${where}, { ...world.stateOf(${where}), invite: ${level} });`;
+      world.setState(${where}, { ...world.stateOf(${where}), ...${JSON.stringify(fields)} });`;
   };
-  await at.world((change) => new Function(change)(), invitedBy(100));
+  const change = (source) => at.world((words) => new Function(words)(), source);
+  await change(levels('general', { invite: 100 }));
   await menuOf(at, 'General');
   await settled(at.page);
   assert.equal(await at.page.getByRole('menuitem', { name: 'Invite people' }).count(), 0);
   // One may invite people after all, which pushes the rest down.
-  await pressAsItComes(at.page, 'Remove from Night Sky', invitedBy(0), 'Invite people');
+  await pressAsItComes(
+    at.page,
+    'Remove from Night Sky',
+    levels('general', { invite: 0 }),
+    'Invite people'
+  );
   await settled(at.page);
   assert.deepEqual(await at.calls('room.setState'), []);
   await pressSettled(at.page.getByRole('menuitem', { name: 'Remove from Night Sky' }));
   await eventually(async () => (await at.calls('room.setState')).length, 1);
+
+  // Whether the account may change what the space above lists, in the menu of a space.
+  const listedBy = (level) => levels('nightsky', { events: { 'm.space.child': level } });
+  await change(listedBy(101));
+  await menuOf(at, 'Local groups');
+  await settled(at.page);
+  const remove = at.page.getByRole('menuitem', { name: 'Remove from Night Sky' });
+  assert.equal(await remove.count(), 0);
+  await pressAsItComes(at.page, 'Remove from Night Sky', listedBy(0));
+  await settled(at.page);
+  assert.equal((await at.calls('room.setState')).length, 1);
+  await pressSettled(remove);
+  await eventually(async () => (await at.calls('room.setState')).length, 2);
   await at.done();
 });
 

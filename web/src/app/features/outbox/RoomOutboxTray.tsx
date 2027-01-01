@@ -6,7 +6,7 @@ import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text
 import * as css from './RoomOutboxTray.css';
 import { Announced } from '../../components/Announced';
 import { useFilePreview } from '../../hooks/useFilePreview';
-import { ACT, useMeantPress } from '../../hooks/useMeantPress';
+import { ACT, MeantPresses } from '../../hooks/useMeantPress';
 import {
   MediaOutboxEntry,
   OutboxEntry,
@@ -207,11 +207,14 @@ function OutboxEntryCard({
                 Put back
               </Text>
             </button>
-            <button className={css.OutboxAction} type="button" onClick={handleDelete} {...ACT}>
-              <Text as="span" size="T200">
-                Delete
-              </Text>
-            </button>
+            {/* It can come where "Remove" was, and the cards move as others come, go and grow. */}
+            <MeantPresses comes offered={entry.id}>
+              <button className={css.OutboxAction} type="button" onClick={handleDelete} {...ACT}>
+                <Text as="span" size="T200">
+                  Delete
+                </Text>
+              </button>
+            </MeantPresses>
           </div>
         </div>
       )}
@@ -328,15 +331,12 @@ export function RoomOutboxTray({
     onCardsChanged?.();
   }, [onCardsChanged, visibleCardIds]);
 
-  // "Delete" can come where "Remove" was, and the cards move as one goes.
-  const onlyMeant = useMeantPress(visibleEntries.map(({ entry }) => `${entry.id} ${entry.status}`));
-
   return (
     // There without a card too: a send can fail before it has one. Another
     // room has its own, as what failed there before is not news.
     <Announced key={roomId} aria-atomic={false}>
       {visibleEntries.length > 0 && (
-        <div className={css.OutboxTray} onClickCapture={onlyMeant}>
+        <div className={css.OutboxTray}>
           <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
             <div className={css.OutboxTrayContent}>
               {visibleEntries.map(({ entry, waiting }) => (

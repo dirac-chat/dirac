@@ -363,6 +363,28 @@ await mainViewSuite((check) => {
     await view.askedFor('user.ignore', { userIds: [BRAM] });
   });
 
+  check('nor one made before its sheet grew at the end', { at, phone: true }, async (view) => {
+    await view.world('setPowers', HARBOR, { users: { [ADA]: 100 } });
+    await open(view, 'Bram Tenfold');
+    await menuOf(view, 'Bram Tenfold');
+    const item = (name) => view.page.getByRole('menuitem', { name, exact: true });
+    assert.equal(await item('Kick…').count(), 0);
+    await settled(view.page);
+    const before = await boxOf(item('Block'));
+    const powers = JSON.stringify({ users: { [ADA]: 100, [ROBIN]: 100 } });
+    await pressAsItComes(
+      view.page,
+      'Block',
+      `window.world.setPowers('${HARBOR}', ${powers})`,
+      'Kick…'
+    );
+    await settled(view.page);
+    assert.ok((await boxOf(item('Block'))).y < before.y, 'it went up');
+    assert.deepEqual(await view.asked('user.ignore'), []);
+    await item('Block').tap();
+    await view.askedFor('user.ignore', { userIds: [BRAM] });
+  });
+
   check('blocking, mentions and media are done at once', { at }, async (view) => {
     await open(view, 'Bram Tenfold');
     await pick(view, 'Bram Tenfold', 'Block mentions');
