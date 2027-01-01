@@ -1,13 +1,11 @@
-import React, { ReactNode, useState } from 'react';
-import { Icon, IconButton, IconSrc, Icons, Line, MenuItem, Text, as } from 'folds';
+import React, { useState } from 'react';
+import { Icons, as } from 'folds';
 import { useSetAtom } from 'jotai';
 import type { EventItem } from '../../../../backend/protocol.gen';
 import type { IEncryptedFile, IImageInfo } from '../../../../types/matrix/common';
 import { MATRIX_SPOILER_PROPERTY_NAME } from '../../../../types/matrix/common';
-import { PackMedia } from '../../../components/PackMedia';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
-import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import {
   HIDE_USER_MEDIA_TITLE,
   UNHIDE_USER_MEDIA_TITLE,
@@ -22,9 +20,10 @@ import {
 } from '../../../state/hooks/hiddenMedia';
 import { mediaStableId } from '../../../utils/downloadName';
 import { mediaShownFor } from '../../../utils/media/mediaClient';
+import { Item } from './MenuLine';
 import { messageContent } from './messageEmojis';
 import { MessageViewerState, useMessageViewerAtom } from './messageViewer';
-import * as css from './styles.css';
+import { QuickReactionsRow } from './QuickReactionsRow';
 
 /**
  * How long what a menu opens waits for the menu to be gone. On a phone the
@@ -36,27 +35,7 @@ export const afterMenu = (open: () => void): void => {
   window.setTimeout(open, MENU_GONE_MS);
 };
 
-type ItemProps = {
-  icon: IconSrc;
-  children: ReactNode;
-  variant?: 'Critical' | 'Secondary';
-};
-/** One line of a menu, with its icon at the end. */
-export const Item = as<'button', ItemProps>(({ icon, children, variant, ...props }, ref) => (
-  <MenuItem
-    size="300"
-    radii="300"
-    {...(variant && { variant, fill: 'None' })}
-    className={variant === 'Critical' ? css.CriticalItem : undefined}
-    after={<Icon size="100" src={icon} />}
-    {...props}
-    ref={ref}
-  >
-    <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-      {children}
-    </Text>
-  </MenuItem>
-));
+export { Item };
 
 export type ItemOf = { roomId: string; item: EventItem; onClose?: () => void };
 
@@ -104,48 +83,7 @@ export const MessageReportItem = as<'button', ItemOf>(
   }
 );
 
-type Picked = (key: string, shortcode: string) => void;
-/** The reactions the user gives most, which stay as they are while the menu is open. */
-export function QuickReactionsRow({ onPick }: { onPick: Picked }) {
-  const reactions = useQuickReactions(true);
-  if (reactions.length === 0) return null;
-  return (
-    <>
-      <div className={css.QuickReactions}>
-        {reactions.map((emoji) => {
-          const { shortcode } = emoji;
-          const key = 'url' in emoji ? emoji.url : emoji.unicode;
-          return (
-            <IconButton
-              key={key}
-              className={css.MessageQuickReaction}
-              variant="SurfaceVariant"
-              size="300"
-              radii="Pill"
-              title={shortcode}
-              aria-label={`React with ${shortcode}`}
-              onClick={() => onPick(key, shortcode)}
-            >
-              {'url' in emoji ? (
-                <PackMedia
-                  interactive={false}
-                  mxc={key}
-                  size={32}
-                  alt={shortcode}
-                  loading="lazy"
-                  style={{ width: '1em', height: '1em', objectFit: 'contain' }}
-                />
-              ) : (
-                <Text size="T500">{key}</Text>
-              )}
-            </IconButton>
-          );
-        })}
-      </div>
-      <Line size="300" />
-    </>
-  );
-}
+export { QuickReactionsRow };
 
 type FileOf = {
   kind: 'image' | 'video' | 'sticker';

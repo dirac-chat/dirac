@@ -13,8 +13,6 @@ import {
   RoomMentionAutocomplete,
   Toolbar,
   UserMentionAutocomplete,
-  createEmoticonElement,
-  moveCursor,
   startEditorWith,
   useEditor,
 } from '../../../components/editor';
@@ -27,6 +25,7 @@ import { draftKey } from '../../../state/room/roomInputDrafts';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 import { useSuggestionQuery } from '../useSuggestionQuery';
+import { insertPicked, savesEdit } from './editBoxKeys';
 import { editBoxGoes, openEditIn } from './keptEdit';
 import { getMessageEditInitialValue } from './messageEdit';
 import { useBoxSave } from './useBoxSave';
@@ -185,9 +184,7 @@ const EditBox = as<'div', MessageEditorProps>(
 
     const handleKeyDown = (evt: KeyboardEvent) => {
       onPress(evt);
-      const asksToSave =
-        isKeyHotkey('mod+enter', evt) || (!enterForNewline && isKeyHotkey('enter', evt));
-      if (asksToSave && !isComposing(evt)) {
+      if (savesEdit(evt, enterForNewline) && !isComposing(evt)) {
         evt.preventDefault();
         if (!evt.repeat) save();
         return;
@@ -213,10 +210,7 @@ const EditBox = as<'div', MessageEditorProps>(
       changed();
       onTextChange();
     };
-    const insertEmoji = (key: string, shortcode: string) => {
-      editor.insertNode(createEmoticonElement(key, shortcode));
-      moveCursor(editor);
-    };
+    const insertEmoji = (key: string, shortcode: string) => insertPicked(editor, key, shortcode);
 
     return (
       <Base

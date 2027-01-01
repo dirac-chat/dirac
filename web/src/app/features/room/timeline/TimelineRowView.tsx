@@ -2,13 +2,9 @@ import React, { memo, useLayoutEffect } from 'react';
 import { Text } from 'folds';
 import type { EventItem } from '../../../../backend/protocol.gen';
 import type { IImageContent } from '../../../../types/matrix/common';
-import { Image } from '../../../components/media';
-import { ImageViewer } from '../../../components/image-viewer';
 import {
   EmbeddedReply,
-  ImageContent,
   MessageUnsupportedContent,
-  MSticker,
   RedactedContent,
   UtdContent,
 } from '../../../components/message';
@@ -18,6 +14,7 @@ import { cacheMessage, getCachedMessage } from '../../../plugins/message-cache';
 import { getEventDisplayBody } from '../../../utils/room';
 import { Message, MessageProps, Reactions } from '../message';
 import { CompactedImageGroup } from '../message/CompactedImageGroup';
+import { StickerPicture } from '../message/pictures';
 import { PollView } from '../message/PollView';
 import { isMessageRow } from '../timelineRows';
 import { EventLine } from './EventLine';
@@ -139,20 +136,13 @@ function Said({ item, poll, earlier, kept, ctx }: SaidProps) {
       );
     case 'sticker':
       return (
-        <MSticker
+        <StickerPicture
+          item={item}
           content={fieldsOf(body.content) as unknown as IImageContent}
-          renderImageContent={(props) => (
-            <ImageContent
-              {...props}
-              autoPlay={ctx.mediaAutoLoad}
-              senderId={sender}
-              onImageViewerRequest={viewerFor(item, ctx)}
-              thumbnailPreference={ctx.thumbnailPreference}
-              showDeveloperTools={ctx.showDeveloperTools}
-              renderImage={(image) => <Image {...image} />}
-              renderViewer={(viewer) => <ImageViewer {...viewer} />}
-            />
-          )}
+          mediaAutoLoad={ctx.mediaAutoLoad}
+          thumbnailPreference={ctx.thumbnailPreference}
+          openViewer={viewerFor(item, ctx)}
+          showDeveloperTools={ctx.showDeveloperTools}
         />
       );
     case 'poll':

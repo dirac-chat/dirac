@@ -3,6 +3,7 @@ import { Box, Header, Icon, IconButton, Icons, Text } from 'folds';
 import { EmojiPreview } from '../../../components/EmojiPreview';
 import { AddToPack } from '../../own-pack';
 import { MessageEmoji } from './messageEmojis';
+import { ViewerHead } from '../../../components/viewerHead.css';
 import * as css from './MessageEmojisViewer.css';
 
 /** Emojis, or a sticker, looked at by themselves. */
@@ -22,7 +23,7 @@ export function MessageEmojisViewer({
   if (sticker) title = 'Sticker';
   return (
     <Box direction="Column">
-      <Header className={css.Header} variant="Surface" size="600">
+      <Header className={ViewerHead} variant="Surface" size="600">
         <Box grow="Yes">
           <Text size="H3">{title}</Text>
         </Box>

@@ -4,11 +4,9 @@ import { BlockType } from '../../../components/editor/types';
 import {
   collectMentions,
   customHtmlEqualsPlainText,
-  toMatrixCustomHTML,
-  toPlainText,
   trimCommand,
-  trimCustomHtml,
 } from '../../../components/editor/output';
+import { formattedAs, formattedIfMore, textsOf } from '../../../components/editor/sentTexts';
 import { Command } from '../../../hooks/commands/descriptions';
 import type { MsgContent } from '../../../state/outbox/sends';
 import type { IReplyDraft, TUploadCaption } from '../../../state/room/roomInputDrafts';
@@ -29,14 +27,7 @@ type EditorContent = Parameters<typeof getBeginCommand>[0];
 export const readWritten = (editor: EditorContent, account: string, markdown: boolean): Written => {
   const { children } = editor;
   const command = getBeginCommand(editor);
-  const plain = toPlainText(children, markdown).trim();
-  const html = trimCustomHtml(
-    toMatrixCustomHTML(children, {
-      allowTextFormatting: true,
-      allowBlockMarkdown: markdown,
-      allowInlineMarkdown: markdown,
-    })
-  );
+  const { plain, html } = textsOf(children, markdown);
   const mentions = collectMentions(account, editor);
   if (command === undefined) return { plain, html, mentions };
   return {
@@ -94,17 +85,13 @@ export const messageOf = (
   const words = wordsOf(written);
   if (!words) return undefined;
   const { msgtype, plain, html } = words;
-  const content: MsgContent = {
+  return {
     msgtype,
     body: plain,
     'm.mentions': mentionsOf(written, reply, account),
+    // Older apps put the quoted message before a reply's formatted text.
+    ...(reply ? formattedAs(html) : formattedIfMore(html, plain)),
   };
-  // What a reply says stays apart from the words it answers.
-  if (reply || !customHtmlEqualsPlainText(html, plain)) {
-    content.format = 'org.matrix.custom.html';
-    content.formatted_body = html;
-  }
-  return content;
 };
 
 /** The words as they go with files; undefined when there are none. */

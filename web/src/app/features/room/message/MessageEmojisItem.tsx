@@ -1,38 +1,21 @@
 import React from 'react';
-import { Icon, Icons, MenuItem, Text } from 'folds';
-import { useSetAtom } from 'jotai';
-import { EventItem } from '../../../../backend/protocol.gen';
+import { Icons } from 'folds';
+import type { EventItem } from '../../../../backend/protocol.gen';
+import { useOpenViewer } from './MenuItems';
+import { Item } from './MenuLine';
 import { getMessageEmojis } from './messageEmojis';
-import { useMessageViewerAtom } from './messageViewer';
-import * as css from './styles.css';
 
-export function MessageEmojisItem({
-  roomId,
-  item,
-  onClose,
-}: {
-  roomId: string;
-  item: EventItem;
-  onClose: () => void;
-}) {
-  const setViewer = useSetAtom(useMessageViewerAtom());
+type MessageEmojisItemProps = { roomId: string; item: EventItem; onClose: () => void };
+
+/** Opens the list of a message's custom emojis, where it has any. */
+export function MessageEmojisItem({ roomId, item, onClose }: MessageEmojisItemProps) {
+  const openViewer = useOpenViewer(onClose);
   const emojis = getMessageEmojis(item);
   if (emojis.length === 0) return null;
 
   return (
-    <MenuItem
-      size="300"
-      after={<Icon size="100" src={Icons.Smile} />}
-      radii="300"
-      onClick={() => {
-        onClose();
-        // Let the menu drawer's history.back() settle before opening its replacement.
-        setTimeout(() => setViewer({ kind: 'emojis', roomId, emojis }), 100);
-      }}
-    >
-      <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-        View emojis
-      </Text>
-    </MenuItem>
+    <Item icon={Icons.Smile} onClick={() => openViewer({ kind: 'emojis', roomId, emojis })}>
+      View emojis
+    </Item>
   );
 }

@@ -15,13 +15,6 @@ export const Tabs = style({
   backgroundColor: color.Background.Container,
 });
 
-export const Head = style({
-  paddingLeft: config.space.S400,
-  paddingRight: config.space.S300,
-  flexShrink: 0,
-  gap: config.space.S200,
-});
-
 export const Panel = style({
   display: 'flex',
   flexDirection: 'column',
