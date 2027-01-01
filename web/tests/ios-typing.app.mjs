@@ -37,6 +37,9 @@ const { scrub } = scrubber(homeserver);
 const PATIENCE = { timeout: 90_000 };
 const COMPOSER = '[data-editable-name="RoomInput"]';
 
+// A busy Mac takes its time with the keyboard.
+const KEYBOARD_MS = 30_000;
+
 const sleep = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -83,6 +86,36 @@ const WATCH = `
   }
   return true;`;
 
+// In the page: what became of the focus since a field was tapped.
+const FOCUS = `
+  let field;
+  let seen = {};
+  const within = (one) => !!field && (one === field || field.contains(one));
+  const nameOf = (one) => one && one.nodeName + ' ' + (one.dataset?.editableName ?? one.getAttribute?.('aria-label') ?? '');
+  window.__tapped = (one) => {
+    field = one;
+    seen = { came: within(document.activeElement), left: false, at: [] };
+  };
+  const note = (what, target) => seen.at?.push([Math.round(performance.now()), what, nameOf(target)]);
+  document.addEventListener('focusin', ({ target }) => {
+    note('in', target);
+    if (within(target)) seen.came = true;
+  }, true);
+  document.addEventListener('focusout', ({ target }) => {
+    note('out', target);
+    if (within(target)) seen.left = true;
+  }, true);
+  window.__focus = () => ({
+    ...seen,
+    there: within(document.activeElement),
+    sameField: !!field?.isConnected,
+    has: nameOf(document.activeElement),
+    pageHasFocus: document.hasFocus(),
+    text: field?.value ??
+      Array.from(field?.querySelectorAll('[data-slate-string]') ?? [], (one) => one.textContent).join(''),
+  });
+  return true;`;
+
 // By their numbers among the keys of a keyboard (USB HID).
 const KEY_A = 0x04;
 const KEY_BACKSPACE = 0x2a;
@@ -114,29 +147,68 @@ const run = async () => {
     if (shots) writeFileSync(join(shots, `${name}.png`), await it.screenshot());
   };
 
+  /** What the page says of the field that was tapped last. */
+  const focus = () => it.js('return window.__focus()');
+  /** Fails with all that tells a focus the app lost from a keyboard iOS does not show. */
+  const giveUp = async (what, page) => {
+    const name = what.replace(/[^a-z]+/gi, '-');
+    await shot(`gave-up-${name}`).catch(() => undefined);
+    const system = await it.outside(async () => ({
+      question: await it.session.command('GET', '/alert/text').catch(() => null),
+      keyboard: (await it.session.find('XCUIElementTypeKeyboard', 'class name')).length > 0,
+    }));
+    await it.toPage();
+    assert.fail(`${what}: ${JSON.stringify({ page, system })}`);
+  };
+  /** The focus is in the field that was tapped, and never left it. */
+  const keepsFocus = async () => {
+    const page = await focus();
+    if (page.left || (page.came && !page.there)) await giveUp('the field lost the focus', page);
+    return page;
+  };
+  const keyOf = async (letter) => {
+    const names = `@name="${letter}" or @name="${letter.toUpperCase()}"`;
+    const [key] = await it.session.find(`//XCUIElementTypeKey[${names}]`, 'xpath');
+    return key;
+  };
+  /** Waits for the keyboard on the screen, as long as the field has the focus for it. */
+  const keyboardUp = async (letter) => {
+    const until = Date.now() + KEYBOARD_MS;
+    for (;;) {
+      const page = await keepsFocus();
+      const key = await it.outside(() => keyOf(letter));
+      await it.toPage();
+      if (key) return;
+      if (Date.now() > until) await giveUp('no keyboard on the screen', page);
+      await sleep(500);
+    }
+  };
   const typeKeys = async (letters) => {
+    const before = (await keepsFocus()).text;
     if (attached) {
       await it.press(...Array.from(letters, (letter) => KEY_A + letter.charCodeAt(0) - 97));
       await sleep(300);
-      return;
+    } else {
+      await it.outside(async () => {
+        for (const letter of letters) {
+          await it.session.click(await eventually(() => keyOf(letter), { what: `key ${letter}` }));
+          await sleep(150);
+        }
+        await sleep(300);
+      });
+      await it.toPage();
     }
-    await it.outside(async () => {
-      for (const letter of letters) {
-        const [key] = await it.session.find(
-          `//XCUIElementTypeKey[@name="${letter}" or @name="${letter.toUpperCase()}"]`,
-          'xpath'
-        );
-        assert.ok(key, 'the on-screen keyboard is up');
-        await it.session.click(key);
-        await sleep(150);
-      }
-      await sleep(300);
-    });
-    await it.toPage();
+    const page = await keepsFocus();
+    const typed = page.text.length - before.length;
+    if (typed !== letters.length || !page.text.toLowerCase().includes(letters)) {
+      await giveUp(`${letters} is not in the field`, page);
+    }
   };
   const tap = async (css) => {
     const [x, y] = await it.js(
-      `const box = document.querySelector(arguments[0]).getBoundingClientRect();
+      `const field = document.querySelector(arguments[0]);
+       window.__tapped(field);
+       const box = field.getBoundingClientRect();
        return [box.x + Math.min(40, box.width / 2), box.y + box.height / 2];`,
       css
     );
@@ -146,6 +218,11 @@ const run = async () => {
       await sleep(1_500);
     });
     await it.toPage();
+    const until = Date.now() + KEYBOARD_MS;
+    while (!(await keepsFocus()).came) {
+      if (Date.now() > until) await giveUp('the tap gave no focus', await focus());
+      await sleep(500);
+    }
   };
   const place = () => it.js('return window.__place()');
   const places = () => it.js('const seen = window.__places.splice(0); return seen;');
@@ -218,7 +295,30 @@ const run = async () => {
       await it.waitFor(COMPOSER);
       await sleep(1_500);
     };
+    // iOS asks about notifications after the first sign-in, over the app. A press
+    // while the question still comes up goes nowhere: it is answered until it is gone.
+    const question = () => it.session.command('GET', '/alert/text').catch(() => undefined);
+    await it.outside(async () => {
+      await eventually(question, { ...PATIENCE, what: "iOS's question" });
+      await eventually(
+        async () => {
+          await it
+            .native('alert', { action: 'accept', buttonLabel: 'Allow' })
+            .catch((error) => console.log(`not answered yet: ${scrub(error.message)}`));
+          await sleep(1_500);
+          if (!(await question())) return true;
+          // By the button itself, where the driver's own way was of no use.
+          const [allow] = await it.onScreen('//XCUIElementTypeButton[@name="Allow"]');
+          if (allow) await it.session.click(allow).catch(() => undefined);
+          await sleep(1_500);
+          return !(await question());
+        },
+        { ...PATIENCE, what: "iOS's question to go" }
+      );
+    });
+    await it.toPage();
     await openHarbor();
+    await it.js(FOCUS);
     if (attached) {
       // Used last without a keyboard attached, iPadOS still brings up its own at
       // the first tap, and puts it away at the first key.
@@ -236,6 +336,7 @@ const run = async () => {
       const before = await place();
       await places();
       await tap(COMPOSER);
+      if (!attached) await keyboardUp('s');
       const opening = (await places())
         .map((seen) => JSON.parse(seen))
         .filter((seen) => seen !== 'scrolled');
@@ -263,6 +364,14 @@ const run = async () => {
         }
       );
       await sleep(800);
+      // Where the message is edited is for the app to say; there the focus has to stay.
+      const edited = await it.js(
+        `const field = document.activeElement;
+         if (!field?.isContentEditable) return false;
+         window.__tapped(field);
+         return true;`
+      );
+      if (!edited) await giveUp('the edit has no focus', await focus());
       await still(`${name}, editing`);
       await press('Escape');
       await blur();
