@@ -77,7 +77,8 @@ await mainViewSuite((check) => {
     await view.act(TIDES, 'Report');
     await reasonOf(view).fill('This is spam');
     await view.world('release', 'timeline.redact');
-    await view.sees(view.message('This message has been deleted'));
+    // Behind the window that is open now.
+    await view.message('This message has been deleted').waitFor();
     await view.page.waitForTimeout(500);
     assert.equal(await reasonOf(view).count(), 1, 'it is still open');
     assert.equal(await reasonOf(view).inputValue(), 'This is spam');
