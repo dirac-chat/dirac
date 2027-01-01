@@ -49,7 +49,8 @@ export function ReasonForm({
   // The state stops with the form: one that was closed meanwhile says nothing here.
   useEffect(() => {
     if (!isSent) return;
-    setReason('');
+    // One that goes keeps its words until it is gone.
+    if (done) setReason('');
     onSent?.();
     // Once for each time it went well, whatever else changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -119,7 +120,7 @@ export function ReasonForm({
             variant="Critical"
             aria-disabled={isOver}
             onClick={handlePress}
-            before={isRunning && <Spinner variant="Critical" fill="Solid" size="500" />}
+            before={isRunning && <Spinner variant="Critical" fill="Solid" size="200" />}
           >
             <Text as="span" size="B400">
               {isRunning ? running : action}
