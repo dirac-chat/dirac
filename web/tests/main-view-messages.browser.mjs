@@ -644,7 +644,7 @@ await mainViewSuite((check) => {
       view.page,
       'Delete',
       `window.world.push('${HARBOR}', { id: 'two', eventId: '$two', sender: '@ada:example.org', text: 'Just in' })`,
-      'Just in'
+      true
     );
     await settled(view.page);
     assert.deepEqual(await view.asked('timeline.cancel'), []);
