@@ -7,6 +7,7 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one step after the other */
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { settled } from './support/pressAsItComes.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ATTIC = '!attic:example.org';
@@ -380,6 +381,9 @@ await mainViewSuite((check) => {
       });
       await view.world('hold', 'timeline.retry');
       const act = (name) => rowOf(view, 'fails').getByRole('button', { name, exact: true });
+      await act('Delete').waitFor();
+      // Nobody answers to what has just come. From then on every press counts, however quick.
+      await settled(page);
       await act('Retry').click();
       await act('Retry').click();
       await act('Delete').click();
