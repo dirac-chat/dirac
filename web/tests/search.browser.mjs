@@ -24,6 +24,8 @@ const PATIENCE = { timeout: 60_000 };
 
 const errors = [];
 const consoleLines = [];
+/** What was asked of the homeserver's pictures, and what came of it. */
+const pictures = [];
 /** @type {import('playwright-core').Page | undefined} */
 let page;
 
@@ -144,6 +146,15 @@ const run = async () => {
   await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  const began = Date.now();
+  const told = (request, what) => {
+    const { pathname, search: query } = new URL(request.url());
+    if (!pathname.startsWith('/_matrix/client/v1/media/')) return;
+    pictures.push(`${Date.now() - began} ms ${what} ${pathname.split('/').at(-1)}${query}`);
+  };
+  page.on('request', (request) => told(request, 'asked'));
+  page.on('response', (response) => told(response.request(), response.status()));
+  page.on('requestfailed', (request) => told(request, request.failure()?.errorText));
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -373,6 +384,17 @@ const run = async () => {
     avatar_url: await friend.upload(png(96, [90, 120, 165])),
   });
   const renamed = results.filter({ hasText: 'The lantern is in the shed' });
+  const portrait = renamed.locator('img[alt="Marta North"][data-image-loaded]');
+  const pictured = () =>
+    portrait.waitFor(PATIENCE).catch(async (error) => {
+      const row = await renamed.evaluate((one) => one.outerHTML).catch(String);
+      console.error(['ROW', row.slice(0, 3000)].join(': '));
+      console.error(['PICTURES', ...pictures.slice(-20)].join('\n  '));
+      throw error;
+    });
+  // Both come by themselves to the results on the screen.
+  await renamed.getByText('Marta North', { exact: true }).waitFor(PATIENCE);
+  await pictured();
   await eventually(async () => {
     await page.locator('input[name="searchInput"]').press('Enter');
     return renamed
@@ -383,7 +405,7 @@ const run = async () => {
         () => false
       );
   }, PATIENCE);
-  await renamed.locator('img[alt="Marta North"][data-image-loaded]').waitFor(PATIENCE);
+  await pictured();
 
   // The count is the rows loaded, with a plus while more can load: it never
   // goes down as pages load, and once the last page is in it is the number
