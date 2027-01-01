@@ -321,6 +321,10 @@ impl Waits {
                             .or(stored),
                     });
                 }
+                // Not one that was sent again or deleted without a notice
+                // of it: the others would wait for it for good.
+                let held_by = &queue.held_by;
+                (queue.order).retain(|one| held_by.iter().any(|held| held.message == *one));
             });
         }
     }
@@ -3169,6 +3173,28 @@ mod tests {
         assert!(waits.held_by(&room(), "m4".into()));
         waits.hold_only(HeldByRoom::new());
         assert!(waits.follow().borrow().is_empty(), "nothing left shown");
+    }
+
+    /// The first of what was taken over was deleted, and the notice of it was
+    /// missed: once the queue is read, the next one is the first.
+    #[test]
+    fn one_deleted_without_a_notice_is_not_waited_for() {
+        let waits = Waits::default();
+        let held = |messages: &[&str]| {
+            let messages = messages.iter().map(|id| ((*id).into(), 5, None));
+            HeldByRoom::from([(room(), messages.collect())])
+        };
+        let state = || {
+            let error = Box::new(super::super::unsent::taken_over());
+            failed(matrix_sdk::Error::SendQueueWedgeError(error), false)
+        };
+        waits.hold_only(held(&["m1", "m2", "m3"]));
+        waits.arrange(&room(), ["m1", "m2", "m3"].map(Into::into).to_vec());
+        let waiting = |id: &str| waits_for(&shows(&waits, id, &state()), &SendWaitReason::Earlier);
+        assert_eq!(["m1", "m2", "m3"].map(waiting), [false, true, true]);
+        waits.hold_only(held(&["m2", "m3"]));
+        assert_eq!(["m2", "m3"].map(waiting), [false, true]);
+        assert_eq!(waits.behind(&room(), "m2".into()), ["m3"]);
     }
 
     /// A timeline opened after the failure has only the queue's record of it,

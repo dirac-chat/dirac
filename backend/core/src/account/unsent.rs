@@ -76,7 +76,7 @@ const READY: usize = 10;
 /// What a reaction taken over waits for before it goes.
 const LOOKED_FOR: &str = "not yet known whether it was sent before";
 
-fn taken_over() -> QueueWedgeError {
+pub(super) fn taken_over() -> QueueWedgeError {
     QueueWedgeError::GenericApiError {
         msg: TAKEN_OVER.to_owned(),
     }
@@ -916,13 +916,14 @@ async fn hold(client: &Client, room: &TakenRoom) -> Result<()> {
 const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 const ASK_AGAIN_LONGEST: Duration = Duration::from_secs(300);
 
-/// How often it is asked before a reaction is given up: nothing else of its
-/// room goes until then.
+/// How often it is asked before a reaction goes without an answer: nothing
+/// else of its room does until then.
 const ASKED_AT_MOST: usize = 3;
 
 /// Asks the homeserver about every reaction taken over, and lets go those it
-/// does not have. The user is told of those it does not answer about, which
-/// are not sent. Ends when none is left.
+/// does not have. Those it does not answer about go as well: the send queue
+/// tries them until they get through, and lets the others of the room go
+/// first. Ends when none is left.
 pub(super) async fn look_for_reactions(active: Arc<Active>) {
     let mut wait = ASK_AGAIN;
     for asked in 1.. {
@@ -955,7 +956,7 @@ enum Asked {
 }
 
 /// Looks for each reaction once. Asked for the `last` time, one without an
-/// answer is dropped.
+/// answer goes.
 async fn look(active: &Active, last: bool) -> Result<Asked> {
     let reading = "reading the send queue";
     let store = active.client.state_store();
@@ -979,12 +980,14 @@ async fn look(active: &Active, last: bool) -> Result<Asked> {
                 continue;
             };
             let sent = match is_there(&room, &event_id, &key).await {
-                Ok(sent) => Some(sent),
+                Ok(sent) => sent,
                 // It has no such message, or does not say: it decides.
-                Err(error) if answered(&error) => Some(false),
+                Err(error) if answered(&error) => false,
+                // A homeserver that takes it twice shows it twice, which is
+                // better than not at all.
                 Err(error) if last => {
-                    tracing::warn!(%error, "gave up on a reaction nobody answers about");
-                    None
+                    tracing::warn!(%error, "a reaction goes, maybe for the second time");
+                    false
                 }
                 Err(error) => {
                     tracing::debug!(%error, "could not ask for a reaction");
@@ -1008,18 +1011,12 @@ async fn look(active: &Active, last: bool) -> Result<Asked> {
             };
             let handle = send_queue::send_handle(echo);
             let going = "letting a reaction go";
-            if sent == Some(false) {
+            if sent {
+                let gone = handle.abort().await;
+                gone.map_err(|error| store_error(going, error))?;
+            } else {
                 let goes = handle.unwedge().await;
                 goes.map_err(|error| store_error(going, error))?;
-                continue;
-            }
-            let gone = handle.abort().await;
-            let gone = gone.map_err(|error| store_error(going, error))?;
-            if gone
-                && sent.is_none()
-                && let Some(lost) = send_queue::Lost::of(&room_id, echo, true)
-            {
-                send_queue::tell_dropped(active, lost);
             }
         }
     }
@@ -1093,13 +1090,10 @@ pub(super) mod hooks {
 mod tests {
     use std::{
         path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    use dirac_protocol::{
-        session::DroppedSendKind,
-        timeline::{SendState, SendWaitReason},
-    };
+    use dirac_protocol::timeline::{SendState, SendWaitReason};
     use matrix_sdk::{
         ruma::{
             MilliSecondsSinceUnixEpoch, OwnedMxcUri, events::AnyMessageLikeEventContent, serde::Raw,
@@ -1118,13 +1112,14 @@ mod tests {
         account::{
             AccountBackend, Phase,
             auth::{
-                RETIRED_KEYS_KEPT, retired_keys,
+                RETIRED_KEYS_KEPT, erase, retired_keys,
                 tests::{
                     carried, replace_login, replaced_days_ago, signed_in, start_on, unread_for_days,
                 },
             },
             fake,
         },
+        app::Cleanup,
         host::native::DirHost,
         store_conversion::{encrypt_folder, open_database},
         store_key::StoreKey,
@@ -1956,6 +1951,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&replaced.dir);
     }
 
+    /// Stores that stay whole for what was not sent go with the account.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stores_that_stay_go_when_the_account_is_removed() {
+        let replaced = Replaced::new().await;
+        let state = replaced.old.join("matrix-sdk-state.sqlite3");
+        std::fs::write(&state, "nothing that can be read").unwrap();
+        let (account, active) = replaced.started().await;
+        assert!(replaced.whole(), "{:?}", list(&replaced.old));
+        drop(active);
+        account.shutdown().await;
+        drop(account);
+
+        let host = replaced.host.as_ref();
+        erase(host, "slot", &Cleanup::removal(), false)
+            .await
+            .unwrap();
+        assert!(!replaced.old.exists(), "{:?}", list(&replaced.old));
+        let me = "@me:example.org";
+        let keys = retired_keys(host, "slot", me, "https://example.org", None).await;
+        assert!(keys.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&replaced.dir);
+    }
+
     /// Stores that cannot be read at all are looked at by every start, and go
     /// 30 days after the first that could not read them: not because the app
     /// was closed that long.
@@ -2092,33 +2110,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&replaced.dir);
     }
 
-    /// A reaction the homeserver does not answer about is not asked about for
-    /// ever, as what is written after it waits for it: it is not sent, and
-    /// the user is told.
+    /// The homeserver does not answer about a reaction, nor take it: it is
+    /// not asked for ever, and what the user sends again goes meanwhile. Once
+    /// the homeserver is there again, the reaction arrives.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_reaction_nobody_answers_about_is_given_up() {
+    async fn a_reaction_nobody_answers_about_arrives_later() {
+        arrives_later(|path| path.contains("/relations/") || path.contains("/m.reaction/")).await;
+    }
+
+    /// The same while the homeserver does not answer anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reaction_arrives_when_the_homeserver_was_away() {
+        arrives_later(|_| true).await;
+    }
+
+    /// Signs in again while the homeserver fails at the requests `away` tells
+    /// by their path, and then no longer.
+    async fn arrives_later(away: fn(&str) -> bool) {
         let asked = Arc::new(AtomicUsize::new(0));
+        let back = Arc::new(AtomicBool::new(false));
+        let taken = Arc::new(AtomicUsize::new(0));
         let replaced = Replaced::on({
-            let asked = asked.clone();
+            let (asked, back, taken) = (asked.clone(), back.clone(), taken.clone());
             move |received| {
-                if received.path.contains("/relations/") {
+                let path = received.path.as_str();
+                // Until the login is replaced, everything is answered.
+                if path.contains("/relations/") {
                     asked.fetch_add(1, Ordering::SeqCst);
+                }
+                let fails = asked.load(Ordering::SeqCst) > 0 && !back.load(Ordering::SeqCst);
+                if fails && away(path) {
                     return Some((502, json!({})));
+                }
+                if path.contains("/m.reaction/") {
+                    taken.fetch_add(1, Ordering::SeqCst);
                 }
                 answer(received)
             }
         })
         .await;
+        let all_away = away("/sync");
         let (account, active) = replaced.started().await;
-        let mut ahead = replaced.wait_sent(3).await;
-        ahead.sort();
-        assert_eq!(ahead, ["deletion", "vote"]);
-        assert!(asked.load(Ordering::SeqCst) >= ASKED_AT_MOST);
+        let wait = async |what: &str, done: &dyn Fn() -> bool| {
+            for _ in 0..1600 {
+                if done() {
+                    return;
+                }
+                matrix_sdk::sleep::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            panic!("{what}: {:?}", replaced.sent());
+        };
+        let tried = |id: &str| replaced.sent().iter().filter(|sent| *sent == id).count();
+        if all_away {
+            // The homeserver is asked again once sync has an answer.
+            wait("nothing was tried again", &|| tried("deletion") > 2).await;
+            assert!(asked.load(Ordering::SeqCst) > 0);
+        } else {
+            wait("the reaction never went", &|| tried("reaction") > 0).await;
+            assert!(asked.load(Ordering::SeqCst) >= ASKED_AT_MOST);
+            retry(&active, HALL, "first").await;
+            wait("the reaction held up its room", &|| tried("second") > 0).await;
+        }
+        assert_eq!(taken.load(Ordering::SeqCst), 0);
+        back.store(true, Ordering::SeqCst);
+        wait("the reaction did not arrive", &|| {
+            taken.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(taken.load(Ordering::SeqCst), 1, "it went twice");
         let told = active.dropped.get();
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert_eq!(told[0].what, DroppedSendKind::Reaction);
-        retry(&active, HALL, "first").await;
-        assert_eq!(replaced.wait_sent(4).await[2..], ["first", "second"]);
+        assert!(told.is_empty(), "{told:?}");
         drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&replaced.dir);

@@ -3749,11 +3749,11 @@ impl Active {
             .retry_send(&item.identifier(), unsent_of(&item))
             .await
             .context("retrying")?;
-        super::send_queue::retry_taken_over(timeline.room(), &along).await?;
+        let gone_along = super::send_queue::retry_taken_over(timeline.room(), &along).await;
         // A recoverable failure stopped the room's queue rather than the
         // request; retrying starts the queue at once.
         super::send_queue::resume(&self.queue_gate, timeline.room());
-        Ok(())
+        gone_along
     }
 
     /// Takes back what has not gone out. A message whose request is on its
