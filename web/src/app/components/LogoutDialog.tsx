@@ -34,21 +34,23 @@ const FIRST: Partial<Record<RecoveryState, { title: string; description: string 
   },
 };
 
-function KeysAtRisk() {
+const useKeysAtRisk = () => {
   const account = useAccount();
   useRetainStream('rooms', {}, account);
   const anyEncrypted = useEncryptedRooms().size > 0;
   const recovery = useStreamValue('session', {}, account)?.recovery;
-  const first = recovery && FIRST[recovery];
-  return anyEncrypted && first ? <InfoCard variant="Critical" {...first} /> : null;
-}
+  return anyEncrypted && recovery ? FIRST[recovery] : undefined;
+};
 
 /** The buttons, and why the last try failed. */
 function Answers({
+  over,
   signIn,
   deletionAcknowledged,
   onClose,
 }: {
+  /** What stands over them: they move as it comes, and a press was for what stood there. */
+  over: string;
   signIn: string | undefined;
   /** The question says that nobody knows whether the account was deleted. */
   deletionAcknowledged: boolean;
@@ -84,7 +86,7 @@ function Answers({
         </Text>
       )}
       <Box direction="Column" gap="200">
-        <MeantPresses opens>
+        <MeantPresses opens offered={over}>
           <Button
             variant="Critical"
             disabled={busy}
@@ -129,6 +131,7 @@ export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
   }, [isListed, handleClose]);
   const notKnown = unresolvedDeletion(deletion);
 
+  const atRisk = useKeysAtRisk();
   let question: ReactNode = <Text priority="400">Log out of this account?</Text>;
   if (notKnown) {
     question = (
@@ -148,9 +151,14 @@ export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
         <Text size="H4">Log Out</Text>
       </Header>
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
-        <KeysAtRisk />
+        {atRisk && <InfoCard variant="Critical" {...atRisk} />}
         {question}
-        <Answers signIn={signIn} deletionAcknowledged={notKnown} onClose={handleClose} />
+        <Answers
+          over={`${atRisk?.title ?? ''} ${notKnown}`}
+          signIn={signIn}
+          deletionAcknowledged={notKnown}
+          onClose={handleClose}
+        />
       </Box>
     </Dialog>
   );

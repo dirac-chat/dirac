@@ -1124,6 +1124,36 @@ check('Account: logging out warns of messages that would be lost', async (view) 
   await done();
 });
 
+check('Account: a press made as the warning comes does not log out', async (view) => {
+  const at = await open(view, { at: 'settings=account' });
+  const { page, row, done } = at;
+  await inWorld(page, `world.backend.handle('accounts.remove', () => new Promise(() => {}))`);
+  await row('logOut').getByRole('button', { name: 'Log out' }).click();
+  const leaving = page.getByTestId('logout-dialog');
+  const logOut = leaving.getByRole('button', { name: 'Log Out', exact: true });
+  await logOut.waitFor();
+  await page.waitForTimeout(400);
+  // In a window the warning moves "Log Out" to where "Cancel" was.
+  const moved = await logOut.evaluate(async (button) => {
+    const { top } = button.getBoundingClientRect();
+    window.preferences.world.session({ recovery: 'incomplete' });
+    while (!document.body.innerText.includes('Unverified Device')) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        requestAnimationFrame(resolve);
+      });
+    }
+    if (button instanceof HTMLButtonElement) button.click();
+    return button.getBoundingClientRect().top - top;
+  });
+  if (view !== 'phone') assert.ok(moved > 0, `${moved} px`);
+  await page.waitForTimeout(400);
+  assert.deepEqual(await asked(page, 'accounts.remove'), []);
+  await logOut.click();
+  await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
+  await done();
+});
+
 check('Account: logging out that fails says why and can be tried again', async (view) => {
   const at = await open(view, { at: 'settings=account' });
   const { page, row, done } = at;
