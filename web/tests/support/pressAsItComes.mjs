@@ -5,20 +5,30 @@ import { readFileSync } from 'node:fs';
  * button of this name in the very moment it can be pressed: as somebody does
  * whose press was meant for what stood there. With `once` the button may be
  * there before, and is pressed as soon as the page, or its open menu, shows
- * that text.
+ * that text; with `true`, as soon as it stands in another place than before.
  */
 export const pressAsItComes = (page, name, change, once) =>
   page.evaluate(
     async ([words, act, text]) => {
-      // eslint-disable-next-line no-new-func
-      new Function(act)();
-      const find = () =>
-        (!text ||
-          (document.querySelector('[role="menu"]') ?? document.body).innerText.includes(text)) &&
+      const named = () =>
         [...document.querySelectorAll('button')].find(
           (one) =>
             one.textContent?.trim() === words && !one.disabled && one.getClientRects().length > 0
         );
+      const place = () => {
+        const { left, top } = named()?.getBoundingClientRect() ?? {};
+        return `${left} ${top}`;
+      };
+      const before = place();
+      // eslint-disable-next-line no-new-func
+      new Function(act)();
+      const has = () => {
+        if (!text) return true;
+        if (text === true) return place() !== before;
+        const shown = document.querySelector('[role="menu"]') ?? document.body;
+        return shown.innerText.includes(text);
+      };
+      const find = () => has() && named();
       for (let frames = 0; frames < 600; frames += 1) {
         const button = find();
         if (button) {
