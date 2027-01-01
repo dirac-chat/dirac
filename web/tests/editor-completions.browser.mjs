@@ -555,6 +555,8 @@ await textEditorSuite((check) => {
       ]) {
         await editor.type(sign);
         await editor.offers(heading);
+        // Whom or what there is to offer is known.
+        await eventually(async () => (await editor.names()).length > 1, true, 'all are offered');
         // Each key goes down before the one before it is let go.
         for (const letter of letters) await keyboard.down(letter);
         await keyboard.down('Tab');
