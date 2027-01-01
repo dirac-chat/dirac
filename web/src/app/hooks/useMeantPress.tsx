@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { isSecondPress, madeAt, typedSince } from '../utils/presses';
+import { isSecondPress, madeAt, pressRefused, typedSince } from '../utils/presses';
 
 /** Nobody answers to what has just come into sight faster than this. */
 const REACTS_MS = 250;
@@ -18,6 +18,13 @@ const PROMPT_MS = 50;
 
 /** Marks a button that acts for good, or what is around it, for `useMeantPress`. */
 export const ACT = { 'data-act': '' };
+
+/** Nothing hears of the press. A button that sends its form does so by itself. */
+const refuse = (evt: MouseEvent) => {
+  evt.stopPropagation();
+  evt.preventDefault();
+  pressRefused(madeAt(evt.nativeEvent), evt.detail === 0);
+};
 
 /**
  * For the frame around buttons that act for good at once (`ACT`): a press made
@@ -80,14 +87,13 @@ export const useMeantPress = (what: string | readonly string[], opens = false) =
       // Whoever has typed in a dialog knows of it, however late it is drawn.
       const known =
         at >= meantFrom.current || (opening.current && (drawn || typedSince(came.current)));
-      if (known && !isSecondPress(at, evt.detail === 0, opens ? meantFrom.current : undefined)) {
+      const until = opens ? meantFrom.current : undefined;
+      if (known && !isSecondPress(at, evt.detail === 0, until, meantFrom.current)) {
         // The one that opened it is over.
         if (opens) meantFrom.current = -Infinity;
         return;
       }
-      evt.stopPropagation();
-      // A button that sends its form does so by itself.
-      evt.preventDefault();
+      refuse(evt);
     },
     [opens]
   );
@@ -186,8 +192,7 @@ export function MeantPresses({
       evt.target instanceof Element &&
       evt.target.closest('[data-act]')
     ) {
-      evt.stopPropagation();
-      evt.preventDefault();
+      refuse(evt);
       return;
     }
     onlyMeant(evt);

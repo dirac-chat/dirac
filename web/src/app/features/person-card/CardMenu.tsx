@@ -126,8 +126,9 @@ export function MoreMenu({
       )}
     >
       {(choose) => (
-        // What is known of a person can come, or change, while it is open.
-        <MeantPresses offered={groups.flat()}>
+        // What is known of a person can come, or change, while it is open. Also what comes
+        // last moves the rest, in a sheet or at the edge of the window.
+        <MeantPresses offered={groups.flat().join(' ')}>
           {groups.map((group, index) => (
             <React.Fragment key={group[0]}>
               {index > 0 && <Line variant="Surface" size="300" />}
