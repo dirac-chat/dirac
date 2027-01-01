@@ -648,6 +648,37 @@ await mainViewSuite((check) => {
     );
     await settled(view.page);
     assert.deepEqual(await view.asked('timeline.cancel'), []);
+    // Nor in the moment in which the browser tells of the move.
+    await view.button('Delete').evaluate((button, room) => {
+      const { left, top, right, bottom } = button.getBoundingClientRect();
+      const { clientWidth, clientHeight } = document.documentElement;
+      const gaps = [top, clientWidth - right, clientHeight - bottom, left];
+      const rootMargin = gaps.map((gap) => `${4 - gap}px`).join(' ');
+      return new Promise((resolve) => {
+        let told = 0;
+        const observer = new IntersectionObserver(
+          () => {
+            told += 1;
+            if (told === 1) {
+              window.world.push(room, {
+                id: 'three',
+                eventId: '$three',
+                sender: '@ada:example.org',
+                text: 'And another',
+              });
+              return;
+            }
+            observer.disconnect();
+            button.click();
+            resolve();
+          },
+          { rootMargin, threshold: 1 }
+        );
+        observer.observe(button);
+      });
+    }, HARBOR);
+    await settled(view.page);
+    assert.deepEqual(await view.asked('timeline.cancel'), []);
     await pressSettled(view.button('Delete'));
     await view.message('Never left').waitFor({ state: 'detached' });
   });
