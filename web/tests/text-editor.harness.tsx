@@ -53,7 +53,7 @@ import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../src/app/state/room/roomInputDrafts';
 import { escapeTaken } from '../src/app/utils/escapeTaken';
 import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
-import { useSignIn } from '../src/backend/hooks';
+import { useAccount, useRetainStream, useSignIn } from '../src/backend/hooks';
 import type { EventItem, Member, TimelineItem, UserRecency } from '../src/backend/protocol.gen';
 import {
   MockBackend,
@@ -427,6 +427,8 @@ function Room() {
 /** The box in which a message is edited where it stands. */
 function EditBox() {
   const [editing, setEditing] = useState(true);
+  // The composer beside it has the people of the room there by the first `@`.
+  useRetainStream('members', { roomId }, useAccount());
   return editing ? (
     <MessageEditor
       roomId={roomId}
