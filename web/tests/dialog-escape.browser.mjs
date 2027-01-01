@@ -332,7 +332,9 @@ try {
   // An Escape that cancels an input method's composition belongs to it too.
   await openRoom();
   await cases.Report();
-  const reason = page.locator('#portalContainer input[name="reasonInput"]');
+  const reason = page
+    .locator('#portalContainer')
+    .getByRole('textbox', { name: 'Reason', exact: true });
   await reason.waitFor(PATIENCE);
   await reason.fill('Spam with a long reason');
   await reason.evaluate((field) => {

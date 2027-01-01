@@ -109,7 +109,7 @@ try {
       assert.doesNotMatch(shown, /"eventId"/);
     }
     if (action === 'Report') {
-      await page.locator('input[name="reasonInput"]').fill('Test reason');
+      await page.getByRole('textbox', { name: 'Reason', exact: true }).fill('Test reason');
       await page.getByRole('button', { name: 'Report', exact: true }).click();
       await page.getByText('Report sent.').waitFor();
       assert.deepEqual(await page.evaluate(() => window.mobileSurfaceTests.reports), [
