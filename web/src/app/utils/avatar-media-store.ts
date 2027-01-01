@@ -85,21 +85,35 @@ const readKept = async (key: string): Promise<{ blob?: Blob; epoch?: number }> =
   }
 };
 
+/** When the store last answered a read: they go one after the other, and one may stand in line. */
+let answeredAt = 0;
 /** A read the store has not answered in time: until it does, no other waits for it. */
 let unanswered: Promise<unknown> | undefined;
 
 /** The saved picture, if any, and the epoch to save one under; neither where the store is silent. */
 export const readAvatarMedia = async (key: string): Promise<{ blob?: Blob; epoch?: number }> => {
   if (unanswered) return {};
-  const read = readKept(key);
+  const asked = performance.now();
+  const read = readKept(key).then((answer) => {
+    answeredAt = performance.now();
+    return answer;
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const silence = new Promise<Record<string, never>>((resolve) => {
-    timer = setTimeout(() => {
-      unanswered = read.then(() => {
-        unanswered = undefined;
-      });
-      resolve({});
-    }, READ_WAIT_MS);
+    const wait = (ms: number) => {
+      timer = setTimeout(() => {
+        const left = Math.max(asked, answeredAt) + READ_WAIT_MS - performance.now();
+        if (left > 0) {
+          wait(left);
+          return;
+        }
+        unanswered = read.then(() => {
+          unanswered = undefined;
+        });
+        resolve({});
+      }, ms);
+    };
+    wait(READ_WAIT_MS);
   });
   const answer = await Promise.race([read, silence]);
   clearTimeout(timer);

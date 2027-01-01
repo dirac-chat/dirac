@@ -247,3 +247,30 @@ test('client identity and clear generation reject old callers', () => {
   assert.equal(avatarSessionActive(a, avatarGeneration()), false);
   assert.equal(avatarSessionActive(b, avatarGeneration()), true);
 });
+
+test('a saved picture that stands in line for the store is waited for', async (t) => {
+  // Each read takes longer than the one before, and all together longer than one may.
+  const { transaction } = IDBDatabase.prototype;
+  let reads = 0;
+  IDBDatabase.prototype.transaction = function slow(this: IDBDatabase, ...given) {
+    const tx = transaction.apply(this, given);
+    if (!given[0].includes('used') || given[1] !== 'readwrite') return tx;
+    reads += 1;
+    const turn = reads;
+    Object.defineProperty(tx, 'oncomplete', {
+      set: (done: () => void) => {
+        tx.addEventListener('complete', () => setTimeout(done, turn * 1_200));
+      },
+    });
+    return tx;
+  };
+  t.after(() => {
+    IDBDatabase.prototype.transaction = transaction;
+  });
+  const answers = await Promise.all(['a', 'b', 'c', 'd'].map((key) => readAvatarMedia(key)));
+  assert.deepEqual(
+    answers.map(({ epoch }) => typeof epoch),
+    ['number', 'number', 'number', 'number'],
+    'every one was answered by the store'
+  );
+});
