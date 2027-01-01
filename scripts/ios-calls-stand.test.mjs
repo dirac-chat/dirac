@@ -14,6 +14,7 @@ import { closings } from '../web/tests/support/mediaLog.mjs';
 import { leastLate, playedLate, playsInTime } from '../web/tests/support/playedLate.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { hasVoice, lastSound, packetsIn, soundPackets } from '../web/tests/support/soundPackets.mjs';
+import { processesBelow } from '../web/tests/support/stillProcesses.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
 import { busiest, callService, orders } from './ios-calls-stand.mjs';
 import { crashIn } from './ios-crashes.mjs';
@@ -510,4 +511,16 @@ test('the last of a voice that came to the media server is told by the size of i
   assert.equal(lastSound(good.map((one) => ({ ...one, bytes: Math.max(one.bytes, 162) })), press).proof, false);
   assert.equal(lastSound(good.filter(({ at }) => at < press + 40), press).proof, false);
   assert.equal(lastSound([], press).proof, false);
+});
+
+test('of the processes only a test\'s own browsers stand still, with all that is theirs', () => {
+  const listed = `    1     0 /sbin/launchd
+  700     1 node
+  710   700 /Users/one/Library/Caches/chromium_headless_shell-1/chrome headless shell
+  711   710 /Users/one/Library/Caches/chromium_headless_shell-1/chrome headless shell
+  720   700 xcrun
+  800     1 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+`;
+  assert.deepEqual(processesBelow(listed, 700, /chrom/i), [710, 711]);
+  assert.deepEqual(processesBelow(listed, 720, /chrom/i), []);
 });

@@ -24,8 +24,8 @@
 // In the folder SHOTS it keeps what both servers wrote, and how busy the machine
 // was, without a person, room, device, address, key or token (serverLog.mjs).
 // With PACKETS=1 it has tcpdump write down when each packet of sound came to the media server and left
-// it, into the file SOUND_LOG (soundPackets.mjs), which is kept in SHOTS, too. It needs to be root, or
-// sudo without a password.
+// it, into the file SOUND_LOG (soundPackets.mjs), which is kept in SHOTS, too; with PACKETS=pictures when
+// each of a picture came. It needs to be root, or sudo without a password.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { execFile, spawn, spawnSync } from 'node:child_process';
@@ -38,7 +38,7 @@ import { loadavg, networkInterfaces } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
-import { soundFilter, soundPackets } from '../web/tests/support/soundPackets.mjs';
+import { pictureFilter, soundFilter, soundPackets } from '../web/tests/support/soundPackets.mjs';
 import { homeserverLine, mediaLine, newLines } from '../web/tests/support/serverLog.mjs';
 import { badMediaServer } from './bad-media-server.mjs';
 
@@ -229,11 +229,11 @@ const keepLogs = (data, to, names) => {
 };
 
 /** Has tcpdump tell of the sound to and from `port` in the file `to`. Gives back what ends it. */
-export const followSound = (port, to) => {
+export const followSound = (port, to, filter = soundFilter) => {
   const root = process.getuid?.() === 0 ? [] : ['sudo', '-n'];
   const loopback = process.platform === 'darwin' ? 'lo0' : 'lo';
   const [program, ...args] = [
-    ...root, 'tcpdump', '-i', loopback, '-n', '-U', '-s', '96', '-B', '16384', '-w', '-', soundFilter(port),
+    ...root, 'tcpdump', '-i', loopback, '-n', '-U', '-s', '96', '-B', '16384', '-w', '-', filter(port),
   ];
   const dump = spawn(program, args, { stdio: ['ignore', 'pipe', 'inherit'] });
   dump.on('error', (error) => console.error(`no packets are seen: ${error.code}`));
@@ -290,7 +290,9 @@ const run = async ([folder, separator, ...command]) => {
     `${basename(data).replace(/[^A-Za-z0-9]+/g, '-')}-sound.log`
   );
   rmSync(soundLog, { force: true });
-  const endSound = process.env.PACKETS ? followSound(LIVEKIT + 2, soundLog) : () => {};
+  const endSound = process.env.PACKETS
+    ? followSound(LIVEKIT + 2, soundLog, process.env.PACKETS === 'pictures' ? pictureFilter : soundFilter)
+    : () => {};
   const running = [];
   const start = (name, program, args) => {
     // A server that starts anew writes on.

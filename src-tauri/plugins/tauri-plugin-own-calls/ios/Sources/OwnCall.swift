@@ -87,6 +87,8 @@ final class OwnCall {
     private var awake = UIBackgroundTaskIdentifier.invalid
     var isOver: Bool { over }
     private var told = ""
+    /// What the page was last told of the others' cameras, for the app's log.
+    private var cameras: [String: String] = [:]
     /// What the system asks the user for right now.
     private var asking: Set<CallDevices.Device> = []
     private var interruptions: NSObjectProtocol?
@@ -149,8 +151,11 @@ final class OwnCall {
             let of = try read(Peers.self)
             peers[of.server] = Set(of.identities)
             media[of.server]?.setPeers(Set(of.identities))
+            // What they have on is told with it, and not a second later.
+            if !TestSignals.untold { changed() }
         case "people":
             people = try read([Person].self)
+            log("people in the call: \(people.count)")
             let there = Set(people.map(\.id))
             last = last.filter { there.contains($0.key) }
             pictures?.follow()
@@ -348,10 +353,24 @@ final class OwnCall {
     private func tellState() {
         guard !over else { return }
         let state = state()
+        noteCameras()
         let text = String(describing: (try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) })
         guard text != told else { return }
         told = text
         tell("state", state)
+    }
+
+    /// Logs what the page is told of each of the others' cameras as it changes, and
+    /// why one counts as off. Names nobody.
+    private func noteCameras() {
+        var now: [String: String] = [:]
+        for person in people where !person.own {
+            let all = media.values.map { $0.lacks(person.names) }
+            let why = all.contains(nil) ? "a picture is there" : all.first { $0 != "not here" } ?? "not here"
+            now[person.id] = "\(last[person.id]?.camera == true ? "on" : "off"), \(why ?? "")"
+        }
+        for (id, what) in now where cameras[id] != what { log("the page is told of a camera: \(what)") }
+        cameras = now
     }
 
     /// All of the call as it is now (`EngineState` in `engine.ts`).

@@ -47,6 +47,7 @@ final class CallPictures: NSObject {
     private var tiles: [Tile] = []
     private var stage: CGRect?
     private var told: Set<String> = []
+    private var noted = ""
     private var before: (opaque: Bool, page: UIColor?, scroll: UIColor?)?
 
     weak var source: Source? {
@@ -110,14 +111,23 @@ final class CallPictures: NSObject {
         if let stage {
             let scale = layer.traitCollection.displayScale
             let seen = tiles.filter {
-                !away && $0.w > 0 && $0.h > 0 && stage.intersects(CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h))
+                // A stage without room shows none of them, and they stay for when it has some again.
+                !away && !stage.isEmpty && $0.w > 0 && $0.h > 0 && stage.intersects(CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h))
             }
+            note("\(tiles.count), \(seen.count) of them seen", stage.height)
             source.seen(Dictionary(
                 seen.map { ($0.id, Dimensions(width: Int32($0.w * scale), height: Int32($0.h * scale))) },
                 uniquingKeysWith: { first, _ in first }
             ))
         }
         tell()
+    }
+
+    /// Logs how many pictures the page has placed as that changes, and how high it shows them.
+    private func note(_ placed: String, _ height: CGFloat) {
+        guard placed != noted else { return }
+        noted = placed
+        log("pictures the page placed: \(placed), in \(Int(height)) points")
     }
 
     private func drop() {
@@ -140,7 +150,10 @@ final class CallPictures: NSObject {
     /// ground back.
     func clear() {
         tiles = []
-        if stage != nil { source?.seen([:]) }
+        if stage != nil {
+            note("none", 0)
+            source?.seen([:])
+        }
         stage = nil
         drop()
         layer.removeFromSuperview()

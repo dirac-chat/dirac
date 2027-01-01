@@ -11,6 +11,12 @@ export const soundFilter = (port) =>
     (type) => `udp[9] & 0x7f = ${type}`
   ).join(' or ')})`;
 
+/** All else that goes to it but what is no media at all (RTCP): the pictures. */
+export const pictureFilter = (port) =>
+  `udp dst port ${port} and udp[8] & 0xc0 = 0x80 and not (${SOUND.map(
+    (type) => `udp[9] & 0x7f = ${type}`
+  ).join(' or ')}) and not (udp[9] >= 192 and udp[9] <= 223)`;
+
 /**
  * Takes what `tcpdump -w -` writes, piece by piece, and gives `told` a line for each packet: when, by
  * the machine's clock in ms, `in` or `out` of the server, its stream, its number, the time in the

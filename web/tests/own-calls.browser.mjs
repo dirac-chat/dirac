@@ -67,6 +67,8 @@ class OwnCallView {
             const { left, top, width, height } = tile.getBoundingClientRect();
             return { who: tile.dataset.callTile.split('|')[0], left, top, width, height };
           })
+            // While there is no room for the stage it is hidden, with all that is on it.
+            .filter(({ width, height }) => width > 0 && height > 0)
             .sort((a, b) => Math.round(a.top - b.top) || a.left - b.left)
             .map((tile) => tile)
         : []
@@ -415,7 +417,8 @@ await ownSuite((check) => {
 
       await keyboard(350);
       await eventually(buttonsAlone, true, 'the buttons over a high keyboard');
-      await eventually(() => own.shell.read('placed').then(({ tiles }) => tiles.length), 0);
+      const { stage } = await own.shell.read('placed');
+      assert.deepEqual([stage.w, stage.h], [0, 0], 'the picture is not shown');
       await keyboard(0);
       await eventually(whole, EVERYBODY.length, 'everybody without the keyboard');
       await own.follow([`camera:${ADA}`], 'with the picture');
@@ -427,6 +430,34 @@ await ownSuite((check) => {
       (height) => document.documentElement.style.setProperty('--keyboard-cover', height),
       `${px}px`
     );
+  check(
+    'the pictures are still there as the people give way for a moment',
+    { ...upright, screen: { viewport: TABLET, screen: TABLET } },
+    async (own, view) => {
+      const keyboard = (px) => cover(view, px);
+      const placed = () =>
+        own.shell.read('placed').then(({ tiles }) => tiles.map(({ id }) => id.split('|')[0]));
+      await own.join(['me', ADA], { [ADA]: { camera: true } });
+      await view.button('Turn On Camera').first().click();
+      await view.button('Open Chat').first().click();
+      await own.follow([`camera:${ADA}`, 'me'], 'both pictures');
+      await own.mark();
+      const begun = await own.shell.read('begun');
+      for (const px of [350, 0, 350]) {
+        await keyboard(px);
+        await eventually(() => own.tiles().then((all) => all.length), px ? 0 : 2);
+        assert.deepEqual(await placed(), [`camera:${ADA}`, 'me'], `${px}: both are kept`);
+      }
+      // Who turns the camera off meanwhile has no picture any more.
+      await own.shell.does('does', ADA, { camera: false });
+      await eventually(placed, ['me'], 'the camera is off');
+      assert.equal(await own.shell.read('begun'), begun, 'no picture was begun anew');
+      await keyboard(0);
+      await eventually(() => own.tiles().then((all) => all.length), 2);
+      assert.deepEqual(await own.unmarked(), [], 'the same tiles');
+    }
+  );
+
   const writeLong = async (view) => {
     await view.composer.click();
     await view.page.keyboard.type('one');

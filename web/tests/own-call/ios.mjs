@@ -22,6 +22,12 @@
 //                           does not take;
 //                           above, only on the simulator's own Mac: a call above its chat, on an iPad with
 //                           large letters and the keyboard up, held as for a phone call;
+//                           typing, as `above`: the picture of somebody who sends nothing just then stays
+//                           as the keyboard comes up. With LETS_GO=1 the page lets it go as it once did,
+//                           which has to be seen;
+//                           returns, as `above`: whoever drops out of the call and comes back while their
+//                           media connection stays is shown with their picture again. With UNTOLD=1 the
+//                           app does not tell its page at once that they count again;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn and pressed (what is pressed
 //                           while the line is torn), which need LINE_PORTS
@@ -42,7 +48,7 @@
 //   LIVEKIT                 the media server's address, key and secret, separated by commas
 //   MEDIA_LOG               the media server's log, for why somebody was let go
 //   SOUND_LOG               when each packet of sound came to the media server and left it, for the case
-//                           `outside` (`soundPackets.mjs`)
+//                           `outside` (`soundPackets.mjs`); of pictures, for the case `returns`
 //   SHOTS                   a folder for pictures of the simulator's screen
 
 import { execFile, execFileSync } from 'node:child_process';
@@ -60,6 +66,7 @@ import { roomToken } from '../support/mediaToken.mjs';
 import { tokenGate } from '../support/tokenGate.mjs';
 import { decodePng } from '../support/png.mjs';
 import { hasVoice, lastSound, packetsIn } from '../support/soundPackets.mjs';
+import { standStill } from '../support/stillProcesses.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
 import { SIGNALS, testSignals } from './signals.mjs';
@@ -147,6 +154,7 @@ const it = await iosApp({
   env: {
     DIRAC_CALL_SIGNALS: process.env.UNENCRYPTED ? 'plain' : '1',
     ...(cases.includes('late') ? { DIRAC_CALL_ANSWERS_LATE: '8' } : {}),
+    ...(process.env.UNTOLD ? { DIRAC_TEST_PEERS: 'untold' } : {}),
     ...(cases.includes('renewal')
       ? { DIRAC_TEST_RENEWALS: process.env.UNHELD ? 'unheld' : 'held' }
       : {}),
@@ -275,7 +283,8 @@ const lastArrived = async (by, of, press) => {
 const tileColors = async () => {
   const [tiles, width] = await it.js(`return [
     [...document.querySelectorAll('[data-call-tile]')].map((one) => one.getBoundingClientRect())
-      .map(({ x, y, width, height }) => ({ x, y, width, height })), window.innerWidth]`);
+      .filter(({ width }) => width > 0)
+    .map(({ x, y, width, height }) => ({ x, y, width, height })), window.innerWidth]`);
   const { width: wide, channels, data } = decodePng(Buffer.from(await it.screenshot()));
   const scale = wide / width;
   return tiles
@@ -805,10 +814,8 @@ try {
     await note('look', Object.values(seen).flat().length === 0, seen);
     await out();
   }
-  if (cases.includes('above')) {
-    // The call above its chat with the keyboard up, held as for a phone call: what is left of it is
-    // whole and pressed with a finger. The letters are large, so that the notice leaves the people no
-    // room.
+  /** Large letters, and the iPad on its side. */
+  const large = async () => {
     await it.js(`const kept = JSON.parse(window.localStorage.getItem('settings') ?? '{}');
       window.localStorage.setItem('settings', JSON.stringify({ ...kept, pageZoom: 150 }));
       window.location.reload();`);
@@ -821,50 +828,56 @@ try {
     );
     await it.turn('LANDSCAPE');
     await pause(2_500);
+  };
+  /** Where a finger can press; what is under the keyboard counts as not there. */
+  const look = () =>
+    it.js(`const px = (name) => parseFloat(document.documentElement.style.getPropertyValue(name)) || 0;
+      const shown = window.innerHeight - px('--keyboard-cover');
+      const part = (one) => {
+        if (!one) return null;
+        const { left, top, width, height } = one.getBoundingClientRect();
+        const whole = height > 0 && [[0.1, 0.2], [0.5, 0.5], [0.9, 0.8]].every(([x, y]) => {
+          const at = top + height * y;
+          const hit = document.elementFromPoint(left + width * x, at);
+          return at < shown && !!hit && one.contains(hit);
+        });
+        return { x: left + width / 2, y: top + height / 2, top, end: top + height, whole };
+      };
+      const button = (name) => part([...document.querySelectorAll('button')].find((one) =>
+        one.getBoundingClientRect().width > 0 &&
+        (one.getAttribute('aria-label') ?? one.innerText.trim()) === name));
+      return {
+        shown,
+        keyboard: px('--keyboard-cover'),
+        people: [...document.querySelectorAll('[data-call-tile]')].filter((one) => one.getClientRects().length > 0).length,
+        notice: part(document.querySelector('[data-testid="held-call"]')),
+        composer: part(document.querySelector('[data-testid="room-composer"]')),
+        resume: button('Resume'),
+        mute: button('Mute Microphone') ?? button('Unmute Microphone'),
+        end: button('End'),
+      };`);
+  const settles = async (is) => {
+    const now = await eventually(async () => is(await look()), {
+      timeout: 15_000 * SLOW,
+      interval: 500,
+    }).catch(() => false);
+    // Nothing slides any more.
+    await pause(1_500);
+    return { now: !!now, ...(await look()) };
+  };
+  const tap = async ({ x, y }) => {
+    await it.outside(async () => {
+      const [page] = await it.session.find('XCUIElementTypeWebView', 'class name');
+      await it.native('tap', { elementId: page, x, y });
+    });
+    await it.toPage();
+  };
+  if (cases.includes('above')) {
+    // The call above its chat with the keyboard up, held as for a phone call: what is left of it is
+    // whole and pressed with a finger. The letters are large, so that the notice leaves the people no
+    // room.
+    await large();
     const met = await inTwo();
-    /** Where a finger can press; what is under the keyboard counts as not there. */
-    const look = () =>
-      it.js(`const px = (name) => parseFloat(document.documentElement.style.getPropertyValue(name)) || 0;
-        const shown = window.innerHeight - px('--keyboard-cover');
-        const part = (one) => {
-          if (!one) return null;
-          const { left, top, width, height } = one.getBoundingClientRect();
-          const whole = height > 0 && [[0.1, 0.2], [0.5, 0.5], [0.9, 0.8]].every(([x, y]) => {
-            const at = top + height * y;
-            const hit = document.elementFromPoint(left + width * x, at);
-            return at < shown && !!hit && one.contains(hit);
-          });
-          return { x: left + width / 2, y: top + height / 2, top, end: top + height, whole };
-        };
-        const button = (name) => part([...document.querySelectorAll('button')].find((one) =>
-          one.getBoundingClientRect().width > 0 &&
-          (one.getAttribute('aria-label') ?? one.innerText.trim()) === name));
-        return {
-          shown,
-          keyboard: px('--keyboard-cover'),
-          people: document.querySelectorAll('[data-call-tile]').length,
-          notice: part(document.querySelector('[data-testid="held-call"]')),
-          composer: part(document.querySelector('[data-testid="room-composer"]')),
-          resume: button('Resume'),
-          mute: button('Mute Microphone') ?? button('Unmute Microphone'),
-          end: button('End'),
-        };`);
-    const settles = async (is) => {
-      const now = await eventually(async () => is(await look()), {
-        timeout: 15_000 * SLOW,
-        interval: 500,
-      }).catch(() => false);
-      // Nothing slides any more.
-      await pause(1_500);
-      return { now: !!now, ...(await look()) };
-    };
-    const tap = async ({ x, y }) => {
-      await it.outside(async () => {
-        const [page] = await it.session.find('XCUIElementTypeWebView', 'class name');
-        await it.native('tap', { elementId: page, x, y });
-      });
-      await it.toPage();
-    };
     const seen = { met: met.worst };
     await press('Open Chat');
     await pause(2_000);
@@ -873,13 +886,15 @@ try {
     const writes = (text) =>
       it.js(`document.execCommand('insertText', false, arguments[0]);`, text);
     const holds = () =>
-      execFileSync('xcrun', ['simctl', 'spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.hold']);
+      promisify(execFile)('xcrun', [
+        ...['simctl', 'spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.hold'],
+      ]);
     // A line is written: the people are there until the hold.
     await writes('See you there. ');
     seen.short = await settles(({ people }) => people > 0);
     await shot('above-chat');
     seen.before = await tileColors();
-    holds();
+    await holds();
     seen.held = await settles(({ notice, people }) => !!notice && people === 0);
     await shot('above-held');
     seen.silent = await stillDecoded([first], app, Date.now());
@@ -893,7 +908,7 @@ try {
     await tap(seen.back.composer);
     await settles(({ keyboard }) => keyboard > 200);
     await writes('See you there. '.repeat(40));
-    holds();
+    await holds();
     seen.heldLong = await settles(({ notice, people }) => !!notice && people === 0);
     await shot('above-held-long');
     if (seen.heldLong.resume) await tap(seen.heldLong.resume);
@@ -937,6 +952,260 @@ try {
     );
     if (!(await first.gaveUp())) await first.leave();
     if (!seen.over) await leave();
+    await it.turn('PORTRAIT');
+    await pause(2_000);
+  }
+  /** The app's log since `from` of it, each line with its time. */
+  const logged = (from) =>
+    appLog()
+      .slice(from)
+      .split('\n')
+      .map((line) => ({ at: Date.parse(line.slice(0, line.indexOf(' '))), line }))
+      .filter(({ at }) => at > 0);
+  const at = (lines, what, from = 0) =>
+    lines.find((one) => one.at >= from && one.line.includes(what))?.at;
+  const isRed = async () => allOf('red')((await tileColors())[0]);
+  if (cases.includes('typing')) {
+    // The on-screen keyboard takes the room of the people for a moment. The picture that is there then
+    // stays, also of somebody who sends no other one just then: their browser stands still.
+    await large();
+    const met = await inTwo();
+    await press('Open Chat');
+    await pause(2_000);
+    // As it was before the stage kept its size: then the picture must go, or this shows nothing.
+    const letsGo = !!process.env.LETS_GO;
+    if (letsGo) {
+      await it.js(`const { getClientRects } = Element.prototype;
+        Element.prototype.getClientRects = function () {
+          return this.dataset?.testid === 'call-stage' ? [0] : getClientRects.call(this);
+        };
+        return true;`);
+    }
+    for (let run = 1; run <= 3; run += 1) {
+      await it.js('document.activeElement?.blur(); return true;');
+      await settles(({ keyboard }) => keyboard <= 200);
+      const before = await eventually(isRed, { timeout: 30_000 * SLOW, interval: 500 }).catch(
+        () => false
+      );
+      const { composer } = await look();
+      const since = appLog().length;
+      const still = Date.now();
+      const goOn = standStill();
+      let up;
+      let colors;
+      try {
+        await tap(composer);
+        up = await eventually(async () => (await look()).keyboard > 200, {
+          timeout: 10_000,
+          interval: 250,
+        }).catch(() => false);
+        // The page has made room, and nothing slides any more.
+        await pause(1_000);
+        colors = await tileColors();
+        await shot(`typing-${run}`);
+      } finally {
+        goOn();
+      }
+      const lines = logged(since);
+      const gone = at(lines, 'names that count in the call: 0');
+      const seen = {
+        before,
+        up,
+        colors,
+        stoodMs: Date.now() - still,
+        said: lines
+          .filter(({ line }) =>
+            /a picture of somebody is|told of a camera|pictures the page placed/.test(line)
+          )
+          .map((one) => `${one.at - still} ${one.line.slice(one.line.indexOf('own call: ') + 10)}`),
+      };
+      if (!before || !up || gone) {
+        unproven = true;
+        step(`void typing ${run} ${JSON.stringify({ ...seen, gone: gone && gone - still })}`);
+      } else {
+        const name = `typing ${run}${letsGo ? ', let go' : ''}`;
+        await note(name, allOf('red')(colors[0]) !== letsGo, { met: met.worst, ...seen });
+      }
+      // They are back before the next one.
+      await everyoneDecodes(pair, Date.now());
+    }
+    await out();
+    await it.turn('PORTRAIT');
+    await pause(2_000);
+  }
+  if (cases.includes('returns')) {
+    // Who drops out of the call and comes back while their media connection stays is shown with their
+    // picture soon after they count again. Away they are in two ways: their browser stands still until
+    // the homeserver takes them for gone; or it sends on, and only their membership is taken away.
+    await large();
+    const met = await inTwo();
+    await press('Open Chat');
+    await pause(2_000);
+    const browserStreams = async () => (await first.outgoing()).flatMap(({ streams }) => streams);
+    const settled = (ms) => ({ timeout: ms * SLOW, interval: 500 });
+    const round = async ({ way, typing }) => {
+      const now = await look();
+      if (typing && now.keyboard <= 200) await tap(now.composer);
+      if (!typing) await it.js('document.activeElement?.blur(); return true;');
+      const begun = await settles(({ keyboard }) => keyboard > 200 === typing);
+      const before = await eventually(isRed, settled(30_000)).catch(() => false);
+      const since = appLog().length;
+      const streams = await browserStreams();
+      const gone = () => at(logged(since), 'names that count in the call: 0');
+      /** When they count again after that. */
+      const back = () => gone() && at(logged(since), 'names that count in the call: 1', gone());
+      const went = Date.now();
+      let restored;
+      if (way === 'still') {
+        const goOn = standStill();
+        try {
+          await eventually(gone, settled(120_000)).catch(() => {});
+        } finally {
+          goOn();
+        }
+      } else {
+        const mine = (await users[1].latest(room, 100)).find(
+          ({ type, sender, content }) =>
+            type === MEMBER && sender === users[1].userId && Object.keys(content).length > 0
+        );
+        // It puts it back by itself at once: that waits until the app knows that they are gone.
+        const context = first.page.context();
+        const puts = (url) => decodeURIComponent(url.pathname).includes(`/state/${MEMBER}/`);
+        let letThrough;
+        const through = new Promise((resolve) => {
+          letThrough = resolve;
+        });
+        await context.route(puts, async (route) => {
+          await through;
+          await route.continue();
+        });
+        await users[1].setState(room, MEMBER, mine.state_key, {});
+        await eventually(gone, settled(30_000)).catch(() => {});
+        await pause(3_000);
+        letThrough();
+        const itself = await eventually(back, settled(15_000)).catch(() => undefined);
+        await context.unroute(puts);
+        if (!itself) {
+          await users[1].setState(room, MEMBER, mine.state_key, mine.content);
+          restored = true;
+        }
+      }
+      const counts = await eventually(back, settled(60_000)).catch(() => undefined);
+      // The tile, as it is seen, until it has the picture.
+      const tiles = [];
+      while (counts && !tiles.at(-1)?.red && Date.now() - counts < 30_000) {
+        const seenAt = Date.now() - counts;
+        tiles.push({ at: seenAt, red: await isRed() });
+      }
+      await pause(5_000);
+      // It is still there.
+      const stays = await isRed();
+      const name = `returns-${way}${typing ? '-typing' : ''}`;
+      await shot(name);
+      const after = await browserStreams();
+      const lines = logged(since);
+      const words = (from, to) =>
+        lines.filter(
+          (one) =>
+            one.at >= from &&
+            one.at <= to &&
+            /a picture of somebody is|told of a camera|pictures the page placed|on its way to the server|names that count|people in the call|media \d+ (was|is |can|joins)/.test(
+              one.line
+            )
+        );
+      const asks = lines.filter(({ line }) => line.includes('a picture of somebody is '));
+      /** What was last said of `what` by `time`. */
+      const lastOf = (what, time) => lines.findLast((one) => one.at <= time && what.test(one.line));
+      const LINE = /(can|cannot) be told things|cannot be told anything/;
+      const up = (time) => !lastOf(LINE, time)?.line.includes('cannot');
+      // The app can ask from then on: they count, the line is there, and so is their picture.
+      const lineBack = counts && (up(counts) ? counts : at(lines, 'can be told things', counts));
+      const isThere = /told of a camera: .*a picture is there/;
+      const there =
+        counts &&
+        (isThere.test(lastOf(/told of a camera/, counts)?.line ?? '')
+          ? counts
+          : lines.find((one) => one.at >= counts && isThere.test(one.line))?.at);
+      const can = lineBack && there && Math.max(lineBack, there);
+      // One that never was let go, nor is then, is still asked for.
+      const wanted = lastOf(/a picture of somebody is /, can ?? 0)?.line.includes('asked for');
+      const letGo = can && at(asks, 'is not wanted', can);
+      const asked =
+        wanted && !(letGo <= can + 5_000)
+          ? can
+          : at(asks, 'is asked for', letGo ?? can ?? Infinity);
+      const torn =
+        can &&
+        lines.find(
+          (one) =>
+            one.at > can &&
+            one.at < Math.min(asked ?? Infinity, can + 5_000) &&
+            /cannot be told|was torn|joins anew/.test(one.line)
+        );
+      const sent = process.env.SOUND_LOG
+        ? packetsIn(readFileSync(process.env.SOUND_LOG, 'utf8')).filter(
+            ({ way: to, source, at: when }) =>
+              to === 'in' && when > went && [...streams, ...after].includes(source)
+          )
+        : [];
+      const since0 = (time) => (time === undefined ? undefined : Math.round(time - counts));
+      const came = sent.find(({ at: when }) => when >= (asked ?? counts))?.at;
+      const red = tiles.find((one) => one.red)?.at;
+      const askedAfter = asked && asked - can;
+      // Theirs is the fault only where nothing was there to ask for, or nothing came of it.
+      const nothing = [
+        ...(counts ? [] : ['they did not go and come back']),
+        ...(counts && !lineBack ? ['the line to the server did not come back'] : []),
+        ...(torn ? ['the line to the server was away'] : []),
+        ...(counts && !there && !came ? ['they sent no picture'] : []),
+        ...(askedAfter <= 5_000 && red === undefined && !came ? ['no picture came'] : []),
+      ];
+      // And the app's, whatever else was: it could ask and did not, or does not see what is there.
+      const wrong = [
+        ...(before && begun.now ? [] : ['it did not begin as it should']),
+        ...(can && !torn && !(askedAfter <= 5_000) ? ['the app did not ask in time'] : []),
+        ...(counts && lineBack && !there && came ? ['the app does not see their picture'] : []),
+      ];
+      // All times but `askedAfter` are from when they count again.
+      return {
+        name,
+        gone: gone() && gone() - went,
+        away: counts && counts - gone(),
+        restored,
+        askedAfter,
+        asked: since0(asked),
+        line: since0(lineBack),
+        there: since0(there),
+        letGo: since0(letGo),
+        red,
+        stays,
+        looked: tiles.length,
+        // The last one before it was asked for, and the first one from then on.
+        pictures: {
+          last: since0(sent.findLast(({ at: when }) => when < (asked ?? counts))?.at),
+          first: since0(came),
+        },
+        ...(await first.gaveUp().then((gaveUp) => (gaveUp ? { gaveUp } : {}))),
+        ...(wrong.length > 0 ? { wrong } : {}),
+        ...(nothing.length > 0 && wrong.length === 0 ? { void: nothing } : {}),
+        said: words(gone() ?? went, counts ? counts + 30_000 : Infinity).map(
+          (one) => `${since0(one.at)} ${one.line.slice(one.line.indexOf('own call: ') + 10)}`
+        ),
+      };
+    };
+    for (const typing of [true, false])
+      for (const way of ['still', 'unlisted']) {
+        const { name, said, ...seen } = await round({ way, typing });
+        said.forEach((one) => console.log(`  ${name}: ${one}`));
+        const good =
+          !seen.wrong && seen.askedAfter <= 5_000 && seen.red !== undefined && seen.stays;
+        if (seen.void && !good) {
+          unproven = true;
+          step(`void ${name} ${JSON.stringify(seen)}`);
+        } else await note(name, good, { met: met.worst, ...seen });
+        if (seen.gaveUp) await everyoneDecodes(pair, await first.join());
+      }
+    await out();
     await it.turn('PORTRAIT');
     await pause(2_000);
   }

@@ -72,7 +72,10 @@ export const useSideways = (width: number, height: number): boolean => {
   return next.sideways;
 };
 
-/** How large an element is inside. */
+/**
+ * How large an element is inside. One that is hidden has no size and keeps the one it had: who is
+ * on the stage and their pictures are still there as it is shown again, however short that was.
+ */
 export const useSize = () => {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -81,6 +84,7 @@ export const useSize = () => {
     if (!element) return undefined;
     const measure = () => {
       const { clientWidth: width, clientHeight: height } = element;
+      if (element.getClientRects().length === 0) return;
       setSize((before) =>
         before.width === width && before.height === height ? before : { width, height }
       );

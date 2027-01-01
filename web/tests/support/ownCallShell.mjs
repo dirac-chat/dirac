@@ -15,6 +15,8 @@ export const playOwnShell = () => {
     /** What the page last said of its pictures, and how often. */
     placed: undefined,
     places: 0,
+    /** How many pictures were begun: one that was let go is black until the next comes. */
+    begun: 0,
     /** How often it said that there are none any more. */
     ends: 0,
     /** How each try goes until one is taken out: `{ code, message }`, or `'silent'`. */
@@ -204,6 +206,7 @@ export const playOwnShell = () => {
       ...seen.map((tile) => {
         const had = layer.querySelector(`[data-id="${tile.id}"]`);
         const one = had ?? document.createElement('div');
+        if (!had) shell.begun += 1;
         one.dataset.id = tile.id;
         Object.assign(one.style, {
           position: 'absolute',

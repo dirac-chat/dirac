@@ -478,6 +478,18 @@ final class CallMedia: NSObject {
         )
     }
 
+    /// For the app's log: why somebody is shown without a picture, and nil where
+    /// there is no reason here.
+    func lacks(_ names: [String]) -> String? {
+        let here = room.remoteParticipants.values.filter { names.contains($0.identity?.stringValue ?? "") }
+        guard !here.isEmpty else { return "not here" }
+        guard let who = here.first(where: { isCounted($0.identity?.stringValue ?? "") }) else { return "does not count" }
+        let cameras = who.trackPublications.values.filter { $0.source == .camera }
+        guard !cameras.isEmpty else { return "none published" }
+        guard cameras.contains(where: { !$0.isMuted }) else { return "muted" }
+        return cameras.contains { $0.track is RemoteVideoTrack } ? nil : "no track"
+    }
+
     private func isCounted(_ identity: String) -> Bool { peers?.contains(identity) == true }
 
     /// Who the backend counts in the call: nobody else is heard or seen.
@@ -520,6 +532,11 @@ final class CallMedia: NSObject {
             wanted[one] = size != nil
             state("a picture of somebody is \(size == nil ? "not wanted" : "asked for")")
         }
+        let slow = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled { self?.state("a word of a picture is on its way to the server for 2 s") }
+        }
+        defer { slow.cancel() }
         do {
             if let size { try await publication.set(preferredDimensions: size) }
             try await publication.set(enabled: size != nil)
