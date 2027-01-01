@@ -312,9 +312,14 @@ const run = async (way) => {
       { notDeleted: true, notSaved: true, wordsKept: true, notReacted: true }
     );
 
-    // The messages are there: the words still are, and all of it works.
+    // The messages are there: the words still are, and all of it works, also
+    // in a window that was open all along.
+    await menuOf('To delete', 'Delete');
+    await question.waitFor(SOON);
     await page.evaluate(() => /** @type {any} */ (window).numbersTest.letGo());
     await page.waitForTimeout(1_000);
+    await confirm.click();
+    await question.waitFor({ state: 'hidden', ...SOON });
     // The edit waits for its room to be opened again.
     await page.goto(`${base}/#/home/`);
     await openRoom();
@@ -323,10 +328,6 @@ const run = async (way) => {
     await timeline.getByText('Save', { exact: true }).click();
     await message('To edit and more').waitFor(SOON);
     await chip.click();
-    await menuOf('To delete', 'Delete');
-    await question.waitFor(SOON);
-    await confirm.click();
-    await question.waitFor({ state: 'hidden', ...SOON });
     const all = ['deleted: To delete', 'edited: To edit', 'reacted: To react to'];
     await eventually(async () => (await done()).length >= all.length, SOON);
     assert.deepEqual(await done(), all);
