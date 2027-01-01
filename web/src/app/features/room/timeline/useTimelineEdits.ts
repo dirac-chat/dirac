@@ -10,6 +10,7 @@ import {
   roomIdToMsgDraftAtomFamily,
 } from '../../../state/room/roomInputDrafts';
 import {
+  caretIsOfEdit,
   CHANGED_MEANWHILE,
   changesMessage,
   focusOpenEdit,
@@ -253,7 +254,7 @@ export const useKeptEdit = (props: KeptEditProps) => {
     }
   }, [editDraftsAtom, editor, openKeptEdit, showEvent, store, visit, itemsRef]);
 
-  return { store, editDraftsAtom, deletedUntoldRef, giveUpEdit, continueEdit };
+  return { store, editDraftsAtom, deletedUntoldRef, giveUpEdit, continueEdit, editShownRef };
 };
 
 type DeletedEditProps = {
@@ -263,15 +264,19 @@ type DeletedEditProps = {
   onEdit: (item?: EventItem, byItself?: boolean) => void;
   onEditedItem: (item: EventItem) => void;
   deletedUntoldRef: RefObject<boolean>;
+  openedItselfRef: RefObject<boolean>;
+  editShownRef: RefObject<string | undefined>;
 };
 export const useDeletedEdit = (props: DeletedEditProps) => {
   const { pushNotice, items, editId, onEdit, onEditedItem, deletedUntoldRef } = props;
+  const { openedItselfRef, editShownRef } = props;
   // A message deleted while it is being edited can no longer be changed: the
   // edit ends, and the user is told why: above, if there are words to keep.
   // The message is followed by its event ID too: the timeline may give the
-  // removed message a new item.
+  // removed message a new item, and a backend that started anew gives all of
+  // them new ones. Before the browser draws: the edit stays in sight.
   const editEventIdRef = useRef<string | undefined>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editId) {
       editEventIdRef.current = undefined;
       if (deletedUntoldRef.current) pushNotice('The message was deleted.');
@@ -288,10 +293,25 @@ export const useDeletedEdit = (props: DeletedEditProps) => {
         : undefined);
     if (edited?.kind !== 'event') return;
     if (edited.body.t !== 'redacted') {
+      // Under another name it is still the same edit: it is not gone to, and
+      // has the caret only if it had it and nothing else took it since.
+      if (edited.id !== editId) {
+        editShownRef.current = edited.id;
+        openedItselfRef.current = !caretIsOfEdit(edited.eventId);
+      }
       onEditedItem(edited);
       return;
     }
     deletedUntoldRef.current = true;
     onEdit(undefined);
-  }, [editId, items, onEdit, onEditedItem, pushNotice, deletedUntoldRef]);
+  }, [
+    editId,
+    items,
+    onEdit,
+    onEditedItem,
+    pushNotice,
+    deletedUntoldRef,
+    openedItselfRef,
+    editShownRef,
+  ]);
 };

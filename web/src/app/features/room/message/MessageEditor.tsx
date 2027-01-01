@@ -27,7 +27,7 @@ import { draftKey } from '../../../state/room/roomInputDrafts';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 import { useSuggestionQuery } from '../useSuggestionQuery';
-import { openEditIn } from './keptEdit';
+import { editBoxGoes, openEditIn } from './keptEdit';
 import { getMessageEditInitialValue } from './messageEdit';
 import { useBoxSave } from './useBoxSave';
 import * as css from './MessageEditor.css';
@@ -93,7 +93,7 @@ type MessageEditorProps = {
   focus: Focus;
   showHidden: boolean;
   item: EventItem;
-  /** Whether words that were left here before may take the keyboard. */
+  /** Whether the edit may take the keyboard: not if nobody asked for it just now. */
   mayTakeFocus?: () => boolean;
   /** Called once the edit is over: saved, canceled or without a change. */
   onCancel: () => void;
@@ -143,19 +143,22 @@ const EditBox = as<'div', MessageEditorProps>(
     // The words are there before anything is drawn, and are not read again:
     // whatever becomes of the message, what is written here stays.
     const [start] = useState(() => {
-      const kept = keptText(item);
-      startEditorWith(editor, kept ?? getMessageEditInitialValue(item, isMarkdown));
-      return { kept: !!kept, children: editor.children };
+      startEditorWith(editor, keptText(item) ?? getMessageEditInitialValue(item, isMarkdown));
+      return editor.children;
     });
 
     // Before the first paint, so that no key pressed right after goes elsewhere.
-    const opening = useRef({ kept: start.kept, mayTakeFocus });
+    const opening = useRef(mayTakeFocus);
     useLayoutEffect(() => {
-      const { kept, mayTakeFocus: mayTake } = opening.current;
-      if (mobileOrTablet() || (kept && mayTake?.() === false)) return;
+      if (mobileOrTablet() || opening.current?.() === false) return;
       ReactEditor.focus(editor);
     }, [editor]);
     useLayoutEffect(() => openEditIn(editor), [editor]);
+    const eventId = useRef(item.eventId);
+    useLayoutEffect(() => {
+      eventId.current = item.eventId;
+    });
+    useLayoutEffect(() => () => editBoxGoes(editor, eventId.current), [editor]);
 
     const { query, close, onPress, onBeforeWrite, onWritten, onTextChange, onRelease } =
       useSuggestionQuery(editor);
@@ -232,7 +235,7 @@ const EditBox = as<'div', MessageEditorProps>(
         )}
         <CustomEditor
           editor={editor}
-          initialValue={start.children}
+          initialValue={start}
           placeholder={NAME}
           readOnly={saving}
           onKeyDown={handleKeyDown}
