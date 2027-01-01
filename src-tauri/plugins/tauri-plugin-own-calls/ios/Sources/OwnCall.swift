@@ -381,7 +381,7 @@ final class OwnCall {
             "joined": joined,
             "ringing": rings,
             "reconnecting": joined && publisher?.connected != true,
-            "keptBack": keptBack.on,
+            "keptBack": keptBack.on || publisher?.isStuck == true,
             "arrived": arrival.yes,
             "microphone": devices.on(.microphone),
             "camera": devices.on(.camera),

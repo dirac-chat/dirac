@@ -669,6 +669,56 @@ try {
         await pause(2_000);
       }
     }
+    // Who joins with nothing on is there with the connection. Turned on while the way out does not
+    // stand, it has its time, and is then told of as kept back until it gets out.
+    const prefer = (on) =>
+      it.js(
+        `const [key, newValue] = arguments; window.localStorage.setItem(key, newValue);
+         window.dispatchEvent(new StorageEvent('storage', { key, newValue, storageArea: window.localStorage }));`,
+        `callPreferences${users[0].userId}`,
+        JSON.stringify({ microphone: on, video: on, sound: true })
+      );
+    const heardBy = (by, after) =>
+      eventually(async () => (await firstAfter(by, app, after)).sound, PATIENCE).then(
+        (at) => at - after,
+        () => undefined
+      );
+    await prefer(false);
+    await toMedia('late');
+    const before = appLog().length;
+    const from = await enter();
+    const since = async (what) =>
+      (
+        await eventually(() => logged(before).find(({ line }) => line.includes(what)), {
+          ...PATIENCE,
+          what,
+        })
+      ).at - from;
+    const arrived = await since('there is a way for sound');
+    const on = (await press('Unmute Microphone')) - from;
+    const out = await since('own sound encryption: ok');
+    const heard = await heardBy(first, from);
+    await pause(3_000);
+    const said = (await it.js('return window.__said;'))
+      .filter(({ at }) => at > from)
+      .map(({ at, now }) => [at - from, now]);
+    const [came, went, ...more] = said;
+    await shot('arrives-muted');
+    await note(
+      'arrives, unmuted while there is no way out',
+      // Five looks a second apart, and a second that the page waits.
+      came?.[1] === AGAIN &&
+        came[0] > on + 5_000 &&
+        came[0] < on + 8_000 + 1_000 * SLOW &&
+        went?.[1] === '' &&
+        Math.abs(went[0] - out) < 1_000 * SLOW &&
+        more.length === 0 &&
+        heard !== undefined,
+      { said, arrived, on, out, heard }
+    );
+    await prefer(true);
+    await toMedia('prompt');
+    await leave();
     if (!(await first.gaveUp())) await first.leave();
   }
   if (cases.includes('join')) {

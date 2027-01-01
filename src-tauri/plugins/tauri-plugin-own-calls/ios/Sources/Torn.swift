@@ -83,3 +83,20 @@ struct Arrival {
         if connected, !on || out { yes = true }
     }
 }
+
+/// Whether something has been on for too long without getting out on this connection,
+/// though the line is there: somebody turned it on while the way out did not stand.
+struct Stuck {
+    private var times: [Gate.Kind: Int] = [:]
+    var on: Bool { times.values.contains { $0 > Self.times } }
+
+    /// Once a second: what is on, gives something and has never got out.
+    mutating func look(_ waiting: Set<Gate.Kind>) {
+        times = Dictionary(uniqueKeysWithValues: waiting.map { ($0, times[$0, default: 0] + 1) })
+    }
+
+    /// It got out, or was turned off: on again it has its time again.
+    mutating func ends(_ kind: Gate.Kind) { times[kind] = nil }
+
+    static let times = 5
+}

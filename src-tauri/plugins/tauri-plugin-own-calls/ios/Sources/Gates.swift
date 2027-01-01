@@ -55,6 +55,12 @@ final class PictureGate: NSObject, VideoProcessor, @unchecked Sendable {
     /// When one of any connection last went on as it was, and not black.
     static var lastPicture: TimeInterval? { went.withLock { $0 } }
 
+    /// Whether a camera that is on gave anything in the last seconds.
+    static func gave(within seconds: TimeInterval) -> Bool {
+        guard let last = lastPicture else { return false }
+        return ProcessInfo.processInfo.systemUptime - last < seconds
+    }
+
     private static let place = malloc(1)!
     private let gate: Gate
     private let lock = NSLock()

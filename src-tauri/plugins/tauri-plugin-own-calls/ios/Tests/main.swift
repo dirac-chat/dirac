@@ -220,6 +220,67 @@ do {
     check("who has nothing on needs the connection alone", silent.yes)
 }
 
+/// A call over a whole line whose way out does not stand, a second at a time, as `CallMedia` and
+/// `OwnCall` look: whether its page is told that it has arrived, and that something is kept back.
+struct WayOut {
+    var arrival = Arrival()
+    var kept = KeptBack()
+    var stuck = Stuck()
+    var out: Set<Gate.Kind> = []
+
+    mutating func goes(seconds: Int = 1, on: Set<Gate.Kind>, giving: Set<Gate.Kind>? = nil) {
+        for kind in Gate.Kind.allCases where !on.contains(kind) || out.contains(kind) { stuck.ends(kind) }
+        for _ in 0 ..< seconds {
+            stuck.look(on.subtracting(out).intersection(giving ?? on))
+            kept.look(whole: true, out: on.isSubset(of: out))
+            arrival.look(connected: true, on: !on.isEmpty, out: !on.isDisjoint(with: out))
+        }
+    }
+
+    var tells: Bool { arrival.yes && (kept.on || stuck.on) }
+}
+
+do {
+    var muted = WayOut()
+    muted.goes(seconds: 30, on: [])
+    check("who joins with nothing on is told nothing", !muted.tells)
+    muted.goes(seconds: 5, on: [.voice])
+    check("nor at once as they unmute", !muted.tells)
+    muted.goes(on: [.voice])
+    check("but when that has not got out for a while", muted.tells)
+    muted.out = [.voice]
+    muted.goes(on: [.voice])
+    check("until it does", !muted.tells)
+    muted.goes(seconds: 6, on: [.voice, .picture])
+    check("so it is with the camera while the voice gets out", muted.tells)
+    muted.goes(on: [.voice])
+    check("until that is off", !muted.tells)
+
+    var again = WayOut()
+    again.goes(seconds: 3, on: [.voice])
+    check("the first wait is none of it", !again.arrival.yes)
+    again.goes(on: [])
+    again.goes(seconds: 5, on: [.voice])
+    check("who mutes and unmutes in it has their time again", again.arrival.yes && !again.tells)
+    again.goes(on: [.voice])
+    check("and is told then", again.tells)
+
+    // While iOS asks, the microphone counts as off.
+    var asked = WayOut()
+    asked.goes(seconds: 8, on: [])
+    asked.goes(seconds: 5, on: [.voice])
+    check("so has who answers iOS after the connection", !asked.tells)
+    asked.goes(on: [.voice])
+    check("and is told then, too", asked.tells)
+
+    var silent = WayOut()
+    silent.goes(on: [])
+    silent.goes(seconds: 30, on: [.voice], giving: [])
+    check("a microphone that gives nothing is no fault of the way out", !silent.tells)
+    silent.goes(seconds: 6, on: [.voice])
+    check("its time begins as it gives something", silent.tells)
+}
+
 do {
     var one = HalfBack()
     check("all is published", (0 ..< 100).allSatisfy { _ in !one.look(signals: true, missing: 0) })

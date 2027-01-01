@@ -91,6 +91,7 @@ final class CallMedia: NSObject {
     /// How often in a row the microphone gave nothing at all.
     private var silences = 0
     private var halfBack = HalfBack()
+    private var stuck = Stuck()
     private var watching: Task<Void, Never>?
     /// What was published before LiveKit joins anew being taken back.
     private var withdrawing: Task<Void, Never>?
@@ -178,6 +179,13 @@ final class CallMedia: NSObject {
         let dark = picture.map { $0.isMuted || $0.capturer.captureState == .stopped } ?? false
         if isPublished(voice), voice?.isMuted == sendsVoice { change.yield() }
         if sendsPicture && dark || !sendsPicture && isPublished(picture) && !dark { change.yield() }
+        // One that gives nothing is no fault of the way out.
+        var waiting: Set<Gate.Kind> = []
+        if sendsVoice, !out.contains(.voice), VoiceGate.shared.gave(within: 10) { waiting.insert(.voice) }
+        if sendsPicture, !out.contains(.picture), PictureGate.gave(within: 10) { waiting.insert(.picture) }
+        let before = isStuck
+        stuck.look(waiting)
+        if isStuck != before { state(isStuck ? "does not get out what is on" : "gets out what is on, or it is off") }
         hears?.changed()
         if room.isSignalled != signals {
             signals.toggle()
@@ -204,6 +212,9 @@ final class CallMedia: NSObject {
     /// Whether anything that the user has on has got out since LiveKit last joined. It
     /// is encrypted, and so counts, only once the way out stands.
     var getsSomethingOut: Bool { sendsVoice && out.contains(.voice) || sendsPicture && out.contains(.picture) }
+
+    /// Whether something has been on for a while without ever getting out on this connection.
+    var isStuck: Bool { stuck.on }
 
     private func getsOut(_ kind: Gate.Kind, _ on: Bool, _ track: Track?) -> Bool {
         !on || isPublished(track) && track?.isMuted == false && out.contains(kind)
@@ -248,6 +259,7 @@ final class CallMedia: NSObject {
         guard !closed else { return }
         sent = true
         out.insert(kind)
+        stuck.ends(kind)
         hears?.gotOut()
         hears?.changed()
     }
@@ -262,9 +274,13 @@ final class CallMedia: NSObject {
         // At once, whatever `send` is busy with.
         gate.turn(.voice, microphone)
         gate.turn(.picture, camera)
-        if !microphone { silences = 0 }
+        if !microphone {
+            silences = 0
+            stuck.ends(.voice)
+        }
         if !camera {
             cameraFailures = 0
+            stuck.ends(.picture)
             darken()
         }
         if plays != self.plays {
