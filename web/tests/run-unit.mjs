@@ -45,6 +45,7 @@ const ISOLATE_NAME = [
   'nameColorGuards.test.mjs',
   'signIns',
   'sessionLeft',
+  'sessionRefusal',
   'diagnostics',
   'accountDataMirror',
   'backendAccountDataSource',
