@@ -646,7 +646,7 @@ await mainViewSuite((check) => {
       `window.world.push('${HARBOR}', { id: 'two', eventId: '$two', sender: '@ada:example.org', text: 'Just in' })`,
       'Just in'
     );
-    await view.page.waitForTimeout(400);
+    await settled(view.page);
     assert.deepEqual(await view.asked('timeline.cancel'), []);
     await pressSettled(view.button('Delete'));
     await view.message('Never left').waitFor({ state: 'detached' });

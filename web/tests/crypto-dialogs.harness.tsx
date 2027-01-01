@@ -115,6 +115,7 @@ const hold = (method: string): Promise<never> => {
 backend.handle('devices.linkSupport', () => null);
 backend.handle('verification.accept', () => hold('verification.accept'));
 backend.handle('verification.cancel', () => hold('verification.cancel'));
+backend.handle('verification.confirm', () => hold('verification.confirm'));
 backend.handle('verification.scan', () => hold('verification.scan'));
 backend.handle('verification.request', () => hold('verification.request'));
 backend.handle('crypto.requestDeviceVerification', (params) => {

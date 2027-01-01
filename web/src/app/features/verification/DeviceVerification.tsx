@@ -4,6 +4,7 @@ import { Box, Button, Icons, Spinner, Text, color, config, toRem } from 'folds';
 import { deviceVerification, verificationCheckDescription } from '../recovery/recoveryNeed';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { ACT, MeantPresses } from '../../hooks/useMeantPress';
 import {
   AccountProvider,
   useAccount,
@@ -379,6 +380,28 @@ export function AccountVerification({ named }: { named: boolean }) {
       </Button>
     </Actions>
   );
+  // Asked as soon as the other side has answered, in place of other buttons.
+  const answers = (yes: string, no: string) => (
+    <MeantPresses comes offered={`${flowId} ${yes}`}>
+      <Actions>
+        <Button variant="Primary" disabled={busy} onClick={() => run('confirm')} {...ACT}>
+          <Text size="B400">{yes}</Text>
+        </Button>
+        <Button
+          variant="Critical"
+          fill="Soft"
+          disabled={busy}
+          onClick={() => run('mismatch')}
+          {...ACT}
+        >
+          <Text size="B400">{no}</Text>
+        </Button>
+        <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel} {...ACT}>
+          <Text size="B400">Cancel</Text>
+        </Button>
+      </Actions>
+    </MeantPresses>
+  );
 
   const error = failed ? state.error : undefined;
   const unreached =
@@ -596,17 +619,7 @@ export function AccountVerification({ named }: { named: boolean }) {
           <Text size="T300">
             Does <b>{other}</b> {otherUser ? 'see' : 'show'} that the scan worked?
           </Text>
-          <Actions>
-            <Button variant="Primary" disabled={busy} onClick={() => run('confirm')}>
-              <Text size="B400">Yes</Text>
-            </Button>
-            <Button variant="Critical" fill="Soft" disabled={busy} onClick={() => run('mismatch')}>
-              <Text size="B400">No</Text>
-            </Button>
-            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
-              <Text size="B400">Cancel</Text>
-            </Button>
-          </Actions>
+          {answers('Yes', 'No')}
         </>
       )}
       {phase === 'confirmed' && scannedCode === 'ours' && waiting(`Finishing with ${other}...`)}
@@ -641,22 +654,7 @@ export function AccountVerification({ named }: { named: boolean }) {
           </Text>
           <Emojis verification={verification} />
           {phase === 'compare' ? (
-            <Actions>
-              <Button variant="Primary" disabled={busy} onClick={() => run('confirm')}>
-                <Text size="B400">They Match</Text>
-              </Button>
-              <Button
-                variant="Critical"
-                fill="Soft"
-                disabled={busy}
-                onClick={() => run('mismatch')}
-              >
-                <Text size="B400">They Do Not Match</Text>
-              </Button>
-              <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
-                <Text size="B400">Cancel</Text>
-              </Button>
-            </Actions>
+            answers('They Match', 'They Do Not Match')
           ) : (
             <>
               {waiting(

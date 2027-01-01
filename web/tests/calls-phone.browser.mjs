@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { ADA, ADA_CHAT, DECK, HARBOR, callSuite, eventually } from './support/callView.mjs';
 import { onScreen } from './support/callCovers.mjs';
+import { settled } from './support/pressAsItComes.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
@@ -340,6 +341,7 @@ await callSuite((check) => {
     const box = await call.ring.boundingBox();
     const { width } = view.page.viewportSize();
     assert.ok(box.x >= 0 && box.x + box.width <= width, 'the card is on the page');
+    await settled(view.page);
     await call.ring.getByRole('button', { name: 'Voice' }).tap();
     await call.joined();
     await call.sees(true);

@@ -17,7 +17,7 @@ import {
 import { onScreen } from './support/callCovers.mjs';
 import { NOW } from './support/mainView.mjs';
 import { message } from './support/mediaFiles.mjs';
-import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const ME = '@robin:example.org';
 const NOTICES = '!notices:example.org';
@@ -999,7 +999,7 @@ await callSuite((check) => {
       'Join Anyway',
       `[...document.querySelectorAll('button')].find((one) => (one.getAttribute('aria-label') ?? one.textContent.trim()) === 'Start Call').click()`
     );
-    await view.page.waitForTimeout(400);
+    await settled(view.page);
     assert.deepEqual(await view.asked('user.giveUpVerification'), [], 'not as it comes');
     await call.calls('refuse');
     await pressSettled(question.getByRole('button', { name: 'Join Anyway', exact: true }));
@@ -1035,7 +1035,7 @@ await callSuite((check) => {
       await eventually(() => line.count(), 1);
       await view.sees(line);
       // A press as it comes was not meant for it.
-      await view.page.waitForTimeout(400);
+      await settled(view.page);
       await line.getByRole('button', { name: 'Share Anyway', exact: true }).click();
       await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
       await line.waitFor({ state: 'detached' });

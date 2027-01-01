@@ -16,6 +16,7 @@ import {
   eventually,
 } from './support/callView.mjs';
 import { CALL_WINDOWS, END, MUTE, callCovers, onScreen, reached } from './support/callCovers.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const PIER = 'See you at the pier';
 const RAIN = 'Rain is due tonight';
@@ -500,7 +501,7 @@ await callSuite((check) => {
     await same('it rings');
     assert.equal(await call.ring.getByRole('button', { name: 'Voice' }).isDisabled(), true);
     await view.sees(call.ring.getByText('End the current call to answer.'));
-    await call.ring.getByRole('button', { name: 'Decline' }).click();
+    await pressSettled(call.ring.getByRole('button', { name: 'Decline' }));
     await call.ring.waitFor({ state: 'detached' });
     await same('declined');
   });

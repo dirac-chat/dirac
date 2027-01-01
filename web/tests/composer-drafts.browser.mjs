@@ -19,7 +19,7 @@ import {
   words,
 } from './support/composer.mjs';
 import { inMacApp } from './support/mainView.mjs';
-import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const quote = (view) => view.button('Cancel reply');
 /** The other account of the same person, which is in the same rooms. */
@@ -515,7 +515,7 @@ composerSuite((check) => {
           'Restart anyway',
           `[...document.querySelectorAll('button')].find((one) => one.textContent.trim() === 'Restart').click()`
         );
-        await view.page.waitForTimeout(400);
+        await settled(view.page);
         assert.equal(await question.count(), 1);
         await pressSettled(question.getByRole('button', { name: 'Restart anyway' }));
         await restarted(view);

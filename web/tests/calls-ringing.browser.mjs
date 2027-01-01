@@ -12,6 +12,7 @@ import {
   callSuite,
   eventually,
 } from './support/callView.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const PIER = 'See you at the pier';
 // Another account on this device, and who writes with it.
@@ -61,7 +62,7 @@ await callSuite((check) => {
     await sounds(call);
     assert.deepEqual(await call.notified(), [], 'the user is looking at it');
     await view.sees(view.message(PIER), 'nothing else moved');
-    await action(call, 'Decline').click();
+    await pressSettled(action(call, 'Decline'));
     await call.ring.waitFor({ state: 'detached' });
     await silent(call, 'silent once declined');
     await view.askedFor('call.decline', {
@@ -74,6 +75,56 @@ await callSuite((check) => {
     assert.deepEqual(await call.calls('starts'), []);
   });
 
+  check('a press made as a ring comes is not for it', inHarbor, async (view, call) => {
+    const { page } = view;
+    const rings = (id, from, by) => `window.calls.ring('${from}', '${by}', { id: '${id}' })`;
+    await pressAsItComes(page, 'Voice', rings('ring-1', ADA_CHAT, ADA));
+    await sounds(call, 'the tone waits for nothing');
+    await settled(page);
+    assert.deepEqual(await call.calls('starts'), []);
+    await call.calls('ringsEnd');
+    await call.ring.waitFor({ state: 'detached' });
+    await pressAsItComes(page, 'Decline', rings('ring-2', ADA_CHAT, ADA));
+    await settled(page);
+    assert.deepEqual(await view.asked('call.decline'), []);
+    await view.sees(call.ring);
+    // One that stands there takes a press by key as it takes any other.
+    await action(call, 'Decline').focus();
+    await page.keyboard.press('Enter');
+    await call.ring.waitFor({ state: 'detached' });
+    assert.equal((await view.asked('call.decline')).length, 1);
+  });
+
+  check('a press made as a ring above ends is not for the next', inHarbor, async (view, call) => {
+    await adaRings(call);
+    await call.calls('ring', DOV_CHAT, DOV, { id: 'ring-2' });
+    await eventually(() => call.ring.count(), 2);
+    await settled(view.page);
+    const moved = await view.page.evaluate(async () => {
+      const cards = () => [...document.querySelectorAll('[role="alertdialog"]')];
+      const place = (card) => card.getBoundingClientRect().top;
+      const last = cards()[1];
+      const before = place(last);
+      const buttons = [...cards()[0].querySelectorAll('button')];
+      buttons.find((one) => one.textContent.trim() === 'Decline').click();
+      while (cards().length > 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          requestAnimationFrame(resolve);
+        });
+      }
+      [...last.querySelectorAll('button')]
+        .find((one) => one.textContent.trim() === 'Decline')
+        .click();
+      return place(last) - before;
+    });
+    assert.ok(moved < 0, `${moved} px`);
+    await settled(view.page);
+    assert.equal((await view.asked('call.decline')).length, 1);
+    await pressSettled(action(call, 'Decline'));
+    await call.ring.waitFor({ state: 'detached' });
+  });
+
   check('a caller whose name another has is told by the ID too', inHarbor, async (view, call) => {
     await view.world('setMembers', ADA_CHAT, [
       { userId: '@robin:example.org' },
@@ -83,12 +134,12 @@ await callSuite((check) => {
     await view.sees(call.ring);
     await eventually(() => call.ring.locator(`[data-id-beside="${ADA}"]`).count(), 1);
     assert.equal(await call.ring.getAttribute('aria-label'), `Call from Ada Quill (${ADA})`);
-    await action(call, 'Decline').click();
+    await pressSettled(action(call, 'Decline'));
   });
 
   check('a ring is answered with voice', inHarbor, async (view, call) => {
     await adaRings(call);
-    await action(call, 'Voice').click();
+    await pressSettled(action(call, 'Voice'));
     await call.joined();
     await view.sees(call.bar.getByRole('button', { name: 'Ada Quill' }));
     await eventually(() => view.title.innerText(), 'Ada Quill', 'the chat opened');
@@ -104,7 +155,7 @@ await callSuite((check) => {
     await view.row('Voice Deck').click();
     await view.button('Mute Microphone').click();
     await adaRings(call);
-    await action(call, 'Video').click();
+    await pressSettled(action(call, 'Video'));
     await call.joined();
     await call.devicesAre(false, true, true, 'with the camera, muted');
   });
@@ -197,18 +248,18 @@ await callSuite((check) => {
   check('a decline that fails says so and can be tried again', inHarbor, async (view, call) => {
     await call.calls('refuseDecline', 'Not connected');
     await adaRings(call);
-    await action(call, 'Decline').click();
+    await pressSettled(action(call, 'Decline'));
     await view.sees(call.ring.getByText('Could not decline: Not connected'));
     await sounds(call, 'it goes on ringing');
     await call.calls('refuseDecline');
-    await action(call, 'Decline').click();
+    await pressSettled(action(call, 'Decline'));
     await call.ring.waitFor({ state: 'detached' });
   });
 
   check('an answer that comes too late says so', inHarbor, async (view, call) => {
     await adaRings(call);
     await call.calls('refuse', 'bad_request', 'This call has ended');
-    await action(call, 'Voice').click();
+    await pressSettled(action(call, 'Voice'));
     await view.sees(view.message('Hello Robin'), 'the chat opened');
     await view.sees(view.page.getByText('This call has ended.'));
     await call.over();
@@ -220,17 +271,15 @@ await callSuite((check) => {
     await adaRings(call);
     await call.calls('ring', DOV_CHAT, DOV, { id: 'ring-2' });
     await eventually(() => call.ring.count(), 2);
-    await view.page
-      .getByRole('alertdialog', { name: 'Call from Dov Ashby' })
-      .getByRole('button', { name: 'Voice', exact: true })
-      .click();
+    const dovs = view.page.getByRole('alertdialog', { name: 'Call from Dov Ashby' });
+    await pressSettled(dovs.getByRole('button', { name: 'Voice', exact: true }));
     await call.joined();
     await view.sees(call.bar.getByRole('button', { name: 'Dov Ashby' }));
     await eventually(() => call.ring.count(), 1, 'the other still rings');
     await view.sees(call.ring.getByText('End the current call to answer.'));
     await call.bar.getByText('End', { exact: true }).click();
     await call.over();
-    await action(call, 'Voice').click();
+    await pressSettled(action(call, 'Voice'));
     await call.joined();
     assert.deepEqual(
       (await call.calls('starts')).map(({ roomId, answering }) => [roomId, answering]),
@@ -251,7 +300,7 @@ await callSuite((check) => {
     await view.sees(call.bar.getByText(/^Call failed after 3 attempts/));
     await view.sees(call.ring);
     await sounds(call);
-    await action(call, 'Voice').click();
+    await pressSettled(action(call, 'Voice'));
     await call.joined();
     await call.ring.waitFor({ state: 'detached' });
     await silent(call);
@@ -274,7 +323,7 @@ await callSuite((check) => {
     assert.equal(await call.ring.getAttribute('aria-label'), 'Call from Cleo Marsh');
     await sounds(call);
     assert.deepEqual(await call.notified(), [], 'the user is looking at it');
-    await action(call, 'Decline').click();
+    await pressSettled(action(call, 'Decline'));
     await call.ring.waitFor({ state: 'detached' });
     await silent(call);
     await view.askedFor('call.decline', {
@@ -317,7 +366,7 @@ await callSuite((check) => {
 
   check('an answer for another account goes there', inHarbor, async (view, call) => {
     await cleoRings(view, call);
-    await action(call, 'Voice').click();
+    await pressSettled(action(call, 'Voice'));
     await call.joined();
     await eventually(() => view.title.innerText(), 'Cleo Marsh', 'its chat opened');
     await view.sees(call.bar.getByRole('button', { name: 'Cleo Marsh' }));
@@ -335,7 +384,7 @@ await callSuite((check) => {
     const cleos = view.page.getByRole('alertdialog', { name: 'Call from Cleo Marsh' });
     const adas = view.page.getByRole('alertdialog', { name: 'Call from Ada Quill' });
     await call.calls('slowToOpen', WREN, true);
-    await cleos.getByRole('button', { name: 'Voice', exact: true }).click();
+    await pressSettled(cleos.getByRole('button', { name: 'Voice', exact: true }));
     for (const card of [cleos, adas]) {
       for (const name of ['Voice', 'Video']) {
         await eventually(() => card.getByRole('button', { name, exact: true }).isDisabled(), true);
@@ -370,13 +419,13 @@ await callSuite((check) => {
     await eventually(async () => (await call.tones()).started, 2);
     const cleos = view.page.getByRole('alertdialog', { name: 'Call from Cleo Marsh' });
     const adas = view.page.getByRole('alertdialog', { name: 'Call from Ada Quill' });
-    await adas.getByRole('button', { name: 'Voice', exact: true }).click();
+    await pressSettled(adas.getByRole('button', { name: 'Voice', exact: true }));
     await call.joined();
     await eventually(() => call.ring.count(), 1, 'the other still rings');
     await view.sees(cleos.getByText('End the current call to answer.'));
     await call.bar.getByText('End', { exact: true }).click();
     await call.over();
-    await cleos.getByRole('button', { name: 'Video', exact: true }).click();
+    await pressSettled(cleos.getByRole('button', { name: 'Video', exact: true }));
     await call.joined();
     await eventually(() => view.title.innerText(), 'Cleo Marsh');
   });

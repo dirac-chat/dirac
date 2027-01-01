@@ -7,7 +7,7 @@ import { drawnPicture } from './support/drawnPicture.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { unevenButtons } from './support/unevenButtons.mjs';
-import { pressAsItComes } from './support/pressAsItComes.mjs';
+import { pressAsItComes, settled } from './support/pressAsItComes.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -71,7 +71,7 @@ const pick = async (view, name, item) => {
 };
 const question = (view) => view.page.getByTestId('profile-question');
 /** Until a press on what just came counts: one before was meant for what stood there. */
-const settle = (view) => view.page.waitForTimeout(600);
+const settle = (view) => settled(view.page);
 /** Presses a button that does something about the person at once. */
 const act = async (view, name) => {
   await inCard(view, name).waitFor();
@@ -357,7 +357,7 @@ await mainViewSuite((check) => {
       `window.world.setVouch('${BRAM}', { hasIdentity: true, verified: false })`,
       'Verify…'
     );
-    await view.page.waitForTimeout(400);
+    await settled(view.page);
     assert.deepEqual(await view.asked('user.ignore'), []);
     await view.page.getByRole('menuitem', { name: 'Block', exact: true }).click();
     await view.askedFor('user.ignore', { userIds: [BRAM] });

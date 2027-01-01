@@ -328,7 +328,7 @@ export function RoomOutboxTray({
     onCardsChanged?.();
   }, [onCardsChanged, visibleCardIds]);
 
-  // "Delete" comes where "Remove" was, and the cards below one that goes move up.
+  // "Delete" can come where "Remove" was, and the cards move as one goes.
   const onlyMeant = useMeantPress(visibleEntries.map(({ entry }) => `${entry.id} ${entry.status}`));
 
   return (

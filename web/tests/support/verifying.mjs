@@ -2,6 +2,7 @@
 // as devices with known IDs, and the steps of the verification's dialog.
 
 import { eventually, keepLinkPreviewsOff, signInPrompt } from './homeserver.mjs';
+import { pressSettled } from './pressAsItComes.mjs';
 
 export const PATIENCE = { timeout: 60_000 };
 
@@ -67,7 +68,7 @@ export const inPhase = (page, phase) =>
   page.locator(`[data-testid="verification-dialog"][data-phase="${phase}"]`);
 // The last of them: "Close" is also the name of the dialog's own cross.
 export const press = (page, name) =>
-  dialogOf(page).getByRole('button', { name, exact: true }).last().click(PATIENCE);
+  pressSettled(dialogOf(page).getByRole('button', { name, exact: true }).last(), PATIENCE);
 export const emojis = (page) => page.getByTestId('verification-emojis').innerText(PATIENCE);
 
 /** The new device asks from its sign-in's prompt, and the first accepts. */

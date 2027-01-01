@@ -4,7 +4,7 @@
 // pictures of it.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { pressSettled } from './support/pressAsItComes.mjs';
+import { pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
@@ -66,10 +66,7 @@ const fits = async (view, place) => {
 
 /** As a person does, who saw it come: a press right then was not meant for it. */
 const sendAnyway = async (place) => {
-  const button = place.getByRole('button', { name: 'Send Anyway', exact: true });
-  await button.waitFor();
-  await button.page().waitForTimeout(600);
-  await button.click();
+  await pressSettled(place.getByRole('button', { name: 'Send Anyway', exact: true }));
 };
 /**
  * Presses, in the first frame that has it, the Send Anyway that comes where `place` begins.
@@ -313,13 +310,13 @@ await mainViewSuite((check) => {
     await send(view, TEXT);
     const button = held(view).getByRole('button', { name: 'Send Anyway', exact: true });
     await button.waitFor();
-    await view.page.waitForTimeout(600);
+    await settled(view.page);
     // The page is told of the press before it draws anything.
     await button.evaluate((one) => {
       one.closest('[data-send-state]').style.marginLeft = '40px';
       one.click();
     });
-    await view.page.waitForTimeout(600);
+    await settled(view.page);
     assert.deepEqual(await view.asked('user.giveUpVerification'), []);
     // Nor right after a move that the page has drawn.
     await button.evaluate(
@@ -332,13 +329,13 @@ await mainViewSuite((check) => {
           }, 120);
         })
     );
-    await view.page.waitForTimeout(600);
+    await settled(view.page);
     assert.deepEqual(await view.asked('user.giveUpVerification'), []);
     // Once it has stood there for a while, the first press counts.
     await button.evaluate((one) => {
       one.closest('[data-send-state]').style.marginLeft = '40px';
     });
-    await view.page.waitForTimeout(600);
+    await settled(view.page);
     await button.click();
     await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
   });
@@ -348,7 +345,7 @@ await mainViewSuite((check) => {
     await send(view, TEXT);
     const button = held(view).getByRole('button', { name: 'Send Anyway', exact: true });
     await button.waitFor();
-    await view.page.waitForTimeout(600);
+    await settled(view.page);
     const moved = button.evaluate(
       (one) =>
         new Promise((resolve) => {
@@ -367,7 +364,7 @@ await mainViewSuite((check) => {
     );
     await view.world('setReplaced', HARBOR, [CLEO]);
     assert.deepEqual(await moved, [0, 0], 'the button stays where it was');
-    await view.page.waitForTimeout(600);
+    await settled(view.page);
     assert.deepEqual(await view.asked('user.giveUpVerification'), []);
     await button.click();
     await view.askedFor('user.giveUpVerification', { userIds: [CLEO] });

@@ -13,7 +13,7 @@ import {
   picture,
   words,
 } from './support/composer.mjs';
-import { pressSettled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 import { pressTwice } from './support/pressTwice.mjs';
 
 const ADA = '@ada:example.org';
@@ -500,14 +500,29 @@ composerSuite((check) => {
   check('a press made for what stood there deletes none', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('refuse', 'timeline.send', 'The room is closed');
-    await composer.write('The first');
-    await composer.send();
-    await view.button('Remove').waitFor();
-    await composer.write('The second');
-    // "Delete" comes where "Remove" is.
-    await pressTwice(view.page, view.button('Remove'));
-    const waits = [['The first', WAITS, 'Put back', 'Delete']];
-    await eventually(() => composer.waiting(), waits);
+    const refused = async (text, next) => {
+      await composer.write(text);
+      await composer.send();
+      await view.button('Remove').waitFor();
+      await composer.write(next);
+    };
+    const waits = (text) => [text, WAITS, 'Put back', 'Delete'];
+    await refused('The first', 'In the box');
+    // By the length of the reason, "Delete" comes where "Remove" is.
+    await pressAsItComes(
+      view.page,
+      'Delete',
+      `[...document.querySelectorAll('button')].find((one) => one.textContent === 'Remove').click()`
+    );
+    await settled(view.page);
+    assert.deepEqual(await composer.waiting(), [waits('The first')]);
+    await refused('The second', 'In the box');
+    await view.button('Remove').click();
+    await eventually(() => composer.waiting(), [waits('The first'), waits('The second')]);
+    // The one above comes down where the last one was.
+    await settled(view.page);
+    await pressTwice(view.page, view.button('Delete').last());
+    await eventually(() => composer.waiting(), [waits('The first')]);
     await pressSettled(view.button('Delete'));
     await eventually(() => composer.waiting(), []);
   });
