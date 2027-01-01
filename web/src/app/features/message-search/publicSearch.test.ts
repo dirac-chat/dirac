@@ -309,6 +309,12 @@ test('changes after a position are named, or all when some were missed', () => {
   assert.equal(changesSince(snapshot, 1), 'all');
   assert.equal(changesSince({ ...snapshot, missed: 6 }, 5), 'all');
   assert.deepEqual(changesSince(undefined, 3), new Set());
+  // Another backend counts from a number of its own, above or below.
+  [900, 1].forEach((first) => {
+    const anew = { seq: first, missed: first, recent: [] };
+    assert.equal(changesSince(anew, 5), 'all');
+    assert.deepEqual(changesSince(anew, first), new Set());
+  });
 });
 
 test('an edited text matches as near as the homeserver search would', () => {

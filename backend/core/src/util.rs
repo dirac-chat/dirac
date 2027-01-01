@@ -99,6 +99,19 @@ pub fn random_id() -> String {
         .to_ascii_lowercase()
 }
 
+/// A number for a backend to count from that no other one counts near: 48
+/// random bits. Two backends that count ten thousand each meet once in more
+/// than ten billion times. JavaScript holds it exactly (below 2^53), however
+/// far it is counted up.
+pub(crate) fn own_number() -> u64 {
+    let mut bytes = [0; 8];
+    match getrandom::fill(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes) >> 16,
+        // A later start counts from further on.
+        Err(_) => now_ms() << 8,
+    }
+}
+
 /// Turns successive full states of a keyed collection into the operations
 /// that lead from one to the next.
 pub struct KeyedDiffer<T> {
@@ -187,6 +200,14 @@ pub(crate) async fn execute_logged(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_of_its_own_is_exact_in_javascript_and_no_other_ones() {
+        let numbers: std::collections::HashSet<u64> = (0..1000).map(|_| own_number()).collect();
+        assert_eq!(numbers.len(), 1000);
+        // With room above to count in: JavaScript's numbers are exact below 2^53.
+        assert!(numbers.iter().all(|number| *number < 1 << 48));
+    }
 
     #[test]
     fn differ_reports_only_what_changed() {

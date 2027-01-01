@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import { atom } from 'jotai';
-import { EventItem, Focus, TimelineParams } from '../../../../backend/protocol.gen';
+import { EventItem, Focus, TimelineItem, TimelineParams } from '../../../../backend/protocol.gen';
 import { MessageEmoji } from './messageEmojis';
 
 // A single "secondary" viewer (reactions / read receipts) opened from a message
@@ -20,12 +20,25 @@ export type MessageViewerState =
   // Delete (redact) confirmation. Routed through here — instead of an inline
   // Overlay in the menu — so on mobile it replaces the menu drawer rather than
   // opening a modal stuck behind it.
-  | { kind: 'delete'; roomId: string; focus: Focus; showHidden: boolean; itemId: string }
+  | { kind: 'delete'; roomId: string; focus: Focus; showHidden: boolean; item: EventItem }
   | null;
 
 export const createMessageViewerAtom = () => atom<MessageViewerState>(null);
 export const MessageViewerContext = createContext(createMessageViewerAtom());
 export const useMessageViewerAtom = () => useContext(MessageViewerContext);
+
+/**
+ * The message a window was opened for, among `items`: by its event ID, as a
+ * backend that started anew gives it another item.
+ */
+export const sameMessage = (
+  items: ReadonlyArray<TimelineItem>,
+  { id, eventId }: EventItem
+): EventItem | undefined =>
+  items.find(
+    (entry): entry is TimelineItem & EventItem =>
+      entry.kind === 'event' && (eventId ? entry.eventId === eventId : entry.id === id)
+  );
 
 /** The timeline whose messages the viewer is opened from. */
 export const ViewedTimelineContext = createContext<TimelineParams | null>(null);

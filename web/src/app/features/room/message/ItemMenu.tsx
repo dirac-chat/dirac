@@ -242,9 +242,7 @@ export function ItemMenu({ offers, latest, onClose, onAddReaction, ...place }: I
                 <Item
                   icon={Icons.Delete}
                   variant="Critical"
-                  onClick={() =>
-                    open({ kind: 'delete', roomId, focus, showHidden, itemId: item.id })
-                  }
+                  onClick={() => open({ kind: 'delete', roomId, focus, showHidden, item })}
                 >
                   Delete
                 </Item>
