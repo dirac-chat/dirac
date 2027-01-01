@@ -19,6 +19,7 @@ export const judgeStart = ({ log, presses, still, limit, shownBy, wanted = 2 }) 
   const missing = [];
   if (offs.some(({ none }) => none))
     over.push('NO SOUND WENT THROUGH THE GATE: nothing guards the microphone');
+  /** @type {{ device: string, afterPress?: number }[]} */
   const timed = offTimes(
     offs,
     presses.map(({ at }) => ({ device: 'microphone', at }))

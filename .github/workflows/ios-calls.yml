@@ -102,9 +102,12 @@ jobs:
             try PARTS=mutes,call || code=1
           else
             # A network that keeps its devices apart is said at once, and nothing is tried.
-            if try PARTS=mutes APART=1; then echo "RESULT apart: NOT FOUND"; code=1; else echo "RESULT apart: said, or no try"; fi
+            found() { if grep -q "$2" "$RUNNER_TEMP/$1.txt"; then echo "RESULT $1: found"; else echo "RESULT $1: NOT FOUND, or no try"; code=1; fi; }
+            try PARTS=mutes APART=1 2>&1 | tee "$RUNNER_TEMP/apart.txt" || true
+            found apart '^FAIL  NO DIRECT WAY between'
             # An app that is late has to be found.
-            if try PARTS=mutes STARTS=2 BUSY=1; then echo "RESULT busy: NOT FOUND"; code=1; else echo "RESULT busy: found, or no try"; fi
+            try PARTS=mutes STARTS=2 BUSY=1 2>&1 | tee "$RUNNER_TEMP/busy.txt" || true
+            found busy '^WRONG  start 2: '
           fi
           if [ "$(pgrep -f elsewhere/kit | wc -l)" -gt 0 ]; then echo "RESULT servers: STILL THERE"; code=1; else echo "RESULT servers: gone"; fi
           if pgrep -q cloudflared; then echo "RESULT tunnel: STILL THERE"; pkill -9 cloudflared; code=1; else echo "RESULT tunnel: gone"; fi

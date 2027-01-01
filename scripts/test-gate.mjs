@@ -4,7 +4,12 @@
 
 import http from 'node:http';
 
-const LONGEST = 4_096;
+/**
+ * How long a path may be, and an address with all that is asked: LiveKit's clients for telephones put
+ * their whole offer into the address they join by.
+ */
+const LONGEST_PATH = 2_048;
+const LONGEST = 24_576;
 /** As much as a test sends in one request, and the time it may take for it. */
 const LARGEST = 8 << 20;
 const PATIENCE = 120_000;
@@ -40,17 +45,19 @@ const CLIENT = {
     logout: 'POST',
     notifications: 'GET',
     presence: 'GET PUT',
-    profile: 'GET PUT',
+    profile: 'GET PUT DELETE',
     pushrules: 'GET PUT',
     refresh: 'POST',
     room_keys: 'GET POST PUT DELETE',
     rooms: 'GET POST PUT DELETE',
     sendToDevice: 'PUT',
     sync: 'GET',
+    thirdparty: 'GET',
     user: 'GET POST PUT DELETE',
     voip: 'GET',
   },
   unstable: {
+    'io.element.msc4195': 'POST',
     'org.matrix.msc2965': 'GET',
     'org.matrix.msc3814.v1': 'GET POST PUT DELETE',
     'org.matrix.msc4140': 'GET POST PUT',
@@ -72,6 +79,7 @@ const own = (all, name) => (Object.hasOwn(all, name) ? all[name] : undefined);
 export const behindGate = (method, asked) => {
   if (!method || !asked || asked.length > LONGEST) return undefined;
   const [path] = asked.split('?', 1);
+  if (path.length > LONGEST_PATH) return undefined;
   let tidy;
   try {
     tidy = new URL(asked, 'http://gate');
@@ -109,7 +117,7 @@ export const testGate = ({ ports, open = () => true, refused = () => {} }) => {
     return server;
   };
   const server = http.createServer(
-    { maxHeaderSize: 16_384, headersTimeout: 20_000, requestTimeout: PATIENCE },
+    { maxHeaderSize: 32_768, headersTimeout: 20_000, requestTimeout: PATIENCE },
     (asked, answer) => {
       const shut = (status) => {
         if (!answer.headersSent) answer.writeHead(status, { connection: 'close' });

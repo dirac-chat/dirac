@@ -440,6 +440,7 @@ try {
         over: [],
         missing: [`the log: ${error.message}`],
         rows: [],
+        last: undefined,
       }));
       // The app writes a second after each: later, if it is late, which is to be found.
       for (let i = 0; i < 10 && told.missing.length > 0 && presses.length > 0; i += 1) {
@@ -674,6 +675,7 @@ try {
 } catch (error) {
   results.push({ name: 'all', right: false });
   console.log(`FAIL  ${error.message}`);
+  if (shots) writeFileSync(join(shots, 'app-last.log'), await appLog().catch(() => ''));
 } finally {
   await page?.close();
   await browser?.close();

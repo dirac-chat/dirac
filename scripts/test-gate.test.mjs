@@ -35,7 +35,7 @@ const behind = async (t, { agrees = true, open } = {}) => {
   const refused = [];
   const seen = [];
   const make = async (name) => {
-    const server = http.createServer((asked, answer) => {
+    const server = http.createServer({ maxHeaderSize: 65_536 }, (asked, answer) => {
       seen.push(`${name} ${asked.method} ${asked.url}`);
       let size = 0;
       asked.on('data', (part) => { size += part.length; });
@@ -75,6 +75,8 @@ test('what a call needs is let through, and by the methods it needs it', () => {
     ['POST', '/get_token', 'service'],
     ['GET', '/rtc?access_token=t', 'media'],
     ['GET', '/rtc/v1/validate', 'media'],
+    // A telephone's offer is in it.
+    ['GET', `/rtc/v1?join_request=${'a'.repeat(20_000)}`, 'media'],
   ]) assert.equal(behindGate(method, path), server, `${method} ${path}`);
 });
 
@@ -93,7 +95,7 @@ test('all else is not, whatever it would become once it is tidied up or decoded'
     '/_matrix/client/v3/%2e%2e/register', '/_matrix/client/v3/rooms/%2e%2e/%2E%2E/register',
     '/_matrix/client/v3/rooms/a%2F..%2F..%2Fregister', '/_matrix/client/v3/rooms/a%252Fb', '/_matrix/client/v3/rooms//state',
     '/twirp/livekit.RoomService/ListRooms/../../../rtc', '/_matrix/client/versions#x', '/_matrix/client/versions\t',
-    `/_matrix/client/v3/rooms/${'a'.repeat(4_200)}`,
+    `/_matrix/client/v3/rooms/${'a'.repeat(2_100)}`, `/rtc/v1?join_request=${'a'.repeat(30_000)}`,
   ]) assert.equal(behindGate('GET', path), undefined, path);
   for (const [method, path] of [
     ['CONNECT', '/rtc'], ['TRACE', '/_matrix/client/versions'], ['PATCH', '/_matrix/client/v3/login'],
@@ -121,7 +123,7 @@ test('no request ends it, however it is made', async (t) => {
   const bad = [
     line('GET', '//'), line('GET', 'http://['), line('GET', '//', UPGRADE), line('GET', 'http://[', UPGRADE), line('OPTIONS', '*'),
     line('CONNECT', 'x:80'), 'GET\r\n\r\n', '\0\0\0', line('GET', '/rtc', `${UPGRADE}Content-Length: -1\r\n`), `GET /rtc HTTP/9\r\n\r\n`,
-    line('GET', '/rtc', `X: ${'a'.repeat(20_000)}\r\n`), line('POST', '/sfu/get', 'Transfer-Encoding: chunked\r\n') + 'zz\r\n',
+    line('GET', '/rtc', `X: ${'a'.repeat(40_000)}\r\n`), line('POST', '/sfu/get', 'Transfer-Encoding: chunked\r\n') + 'zz\r\n',
     line('POST', '/sfu/get', 'Content-Length: 5\r\nTransfer-Encoding: chunked\r\n') + '0\r\n\r\n',
   ];
   await Promise.all(bad.map((text) => say(port, text)));
@@ -144,6 +146,9 @@ test('a socket stays only to the media server, and only once that agrees', async
   const { seen, port } = await behind(t);
   assert.match(await say(port, line('GET', '/rtc?access_token=t', UPGRADE), 'hello'), /^HTTP\/1\.1 101 [^]*hello$/);
   assert.deepEqual(seen.splice(0), ['media upgrade /rtc?access_token=t']);
+  const long = `/rtc/v1?join_request=${'a'.repeat(20_000)}`;
+  assert.match(await say(port, line('GET', long, UPGRADE), 'hello'), /^HTTP\/1\.1 101 [^]*hello$/);
+  assert.deepEqual(seen.splice(0), [`media upgrade ${long}`]);
   for (const path of ['/_matrix/client/versions', '/_matrix/client/v3/sync', '/sfu/get', '/rtc/../rtc', '/twirp/x']) {
     assert.equal(await say(port, line('GET', path, UPGRADE) + line('POST', '/_matrix/client/v3/register')), '', path);
   }

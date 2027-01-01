@@ -302,12 +302,16 @@ const run = async ([folder, separator, ...command]) => {
           refused: (asked) => {
             // Anybody may ask for anything over a tunnel: that is counted, and not repeated. Else it is
             // the app, and what it asks for shows whether the list lacks something; without an ID.
-            const [, what] = asked.match(/^([A-Z]+ \/_matrix\/client\/\w+\/[\w.-]+)/) ?? [];
-            const name = (!program && what) || 'something else';
+            const [what] = asked.match(/^[A-Z]+ (\/_matrix\/client\/\w+\/[\w.-]+|(\/[\w.-]+){1,3})/) ?? [];
+            const long = asked.length > 2_000 ? `, ${Math.round(asked.length / 1_000)}000 characters` : '';
+            const name = !program && what ? `${what}${long}` : 'something else';
             refused.set(name, (refused.get(name) ?? 0) + 1);
           },
         })
       : undefined;
+  // How near they come to what the gate takes.
+  let longest = 0;
+  way?.on('upgrade', ({ url }) => { longest = Math.max(longest, url.length); });
   if (way) {
     await new Promise((done, failed) => {
       way.once('error', failed);
@@ -513,7 +517,7 @@ const run = async ([folder, separator, ...command]) => {
     }
     if (way) {
       const all = [...refused].map(([name, times]) => `${name} (${times})`);
-      console.log(`the gate refused: ${all.join(', ') || 'nothing'}`);
+      console.log(`the gate refused: ${all.join(', ') || 'nothing'}; the longest address to join by: ${longest} characters`);
     }
     clearInterval(watch);
     endSound();
