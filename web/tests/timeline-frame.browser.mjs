@@ -17,6 +17,7 @@ import {
 const HARBOR = '!harbor:example.org';
 const TRAIL = '!trail:example.org';
 const LONG = '!long:example.org';
+const ATTIC = '!attic:example.org';
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
 const at = `/home/${HARBOR}`;
@@ -520,6 +521,7 @@ await mainViewSuite((check) => {
   });
 
   check('a thread leads nowhere once another room is chosen', { at }, async (view) => {
+    const { page } = view;
     await view.message(PIER).waitFor();
     await view.world(
       'push',
@@ -528,17 +530,31 @@ await mainViewSuite((check) => {
         threadRoot: '$lost',
       })
     );
+    // A room in two spaces: which one it opens in is looked up until `releaseRoom`.
+    const children = [{ roomId: ATTIC, via: [], suggested: false, ts: 1 }];
+    await view.world('setSpaces', [
+      { roomId: '!guild:example.org', children },
+      { roomId: '!crafts:example.org', children },
+    ]);
+    await page.locator(`[data-room-id="${ATTIC}"]`).waitFor({ state: 'detached' });
+    await view.world('holdRoom', ATTIC);
     await goTo(view, `/home/${HARBOR}?thread=$lost`);
     await view.message('As the survey says').waitFor();
     await rowOf(view, 'oak').getByText('The dock survey is back').click();
-    // It keeps the page until the other room has something to show.
-    await view.world('holdTimelines');
-    await view.row('Trail Notes').click();
-    await view.page.waitForTimeout(3500);
-    assert.doesNotMatch(await address(view), /survey/);
-    await view.world('releaseTimelines');
-    await view.sees(view.message('Trail note 260'));
-    assert.match(await address(view), /!trail/);
+    const pressed = Date.now();
+    await page.waitForTimeout(1500);
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByPlaceholder('Search rooms, direct chats and spaces by name');
+    await box.fill('attic');
+    await page.locator(`button[data-room-id="${ATTIC}"]`).waitFor();
+    await page.keyboard.press('Enter');
+    await box.waitFor({ state: 'detached' });
+    assert.ok(Date.now() - pressed < 2900, 'chosen while the thread still waits');
+    // It waits for 3 seconds, and is on the page still.
+    await page.waitForTimeout(Math.max(0, pressed + 3400 - Date.now()));
+    assert.match(await address(view), /thread=\$lost/);
+    await view.world('releaseRoom', ATTIC);
+    await view.message('Boxes are upstairs').waitFor();
     assert.doesNotMatch(await address(view), /survey/);
   });
 
