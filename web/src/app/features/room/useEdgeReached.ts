@@ -44,7 +44,8 @@ export const reachesStill = (
  *
  * The answer holds for as long as the message is here that it ends with. A
  * backend that had to start anew gives the newest ones only: then there is
- * more to ask for again.
+ * more to ask for again, to the last answer, also once that message is back:
+ * with it comes what stands before the first message of a room.
  */
 export const useEdgeReached = <P>(
   params: P,
@@ -75,6 +76,12 @@ export const useEdgeReached = <P>(
     const timer = window.setTimeout(() => setAnswer({ ...current, waited: true }), wait);
     return () => window.clearTimeout(timer);
   }, [current, wait]);
+
+  useEffect(() => {
+    if (holds) return;
+    answeredRef.current = undefined;
+    setAnswer((now) => (now === given ? undefined : now));
+  }, [holds, given]);
 
   const joined = !!current && (current.waited || current.edge !== outermostEvent(items, step));
   useEffect(() => {
