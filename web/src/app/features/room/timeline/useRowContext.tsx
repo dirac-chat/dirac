@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { useAccount } from '../../../../backend/hooks';
 import type { RoomDetails, RoomSummary, UserRef } from '../../../../backend/protocol.gen';
 import { EventPreviewList } from '../../../components/message';
+import { useMadeFor } from '../../../hooks/useMadeFor';
 import {
   nameWithId,
   senderNameOf,
@@ -24,6 +25,16 @@ import type { TimelineParams } from './shared';
 const PICTURE = { width: 300, height: 400 };
 /** More pixels than this for one of them are not seen in a picture so small. */
 const MOST_RATIO = 2;
+
+/** The copy of a picture that fits the timeline on the screen as it is now. */
+const smallCopy = (): TimelineRowContext['thumbnailPreference'] => {
+  const ratio = Math.min(window.devicePixelRatio || 1, MOST_RATIO);
+  return {
+    width: Math.round(PICTURE.width * ratio),
+    height: Math.round(PICTURE.height * ratio),
+    resizeMethod: 'scale',
+  };
+};
 
 /** What people are called in a room, for what does not follow each of them by itself. */
 export const useNamesIn = (roomId: string) => {
@@ -133,17 +144,10 @@ export const useRowContext = (options: RowContextOptions): TimelineRowContext =>
     [sayName, rooms, powerTags, roomId, onOpenReply]
   );
 
-  const ratio = Math.min(window.devicePixelRatio || 1, MOST_RATIO);
-  const thumbnailPreference = useMemo(
-    (): TimelineRowContext['thumbnailPreference'] =>
-      pictureThumbnails
-        ? {
-            width: Math.round(PICTURE.width * ratio),
-            height: Math.round(PICTURE.height * ratio),
-            resizeMethod: 'scale',
-          }
-        : undefined,
-    [pictureThumbnails, ratio]
+  // Of one size as long as the timeline is open: with another, every picture
+  // in it would be fetched again as the page is zoomed.
+  const [thumbnailPreference] = useMadeFor(`${pictureThumbnails}`, () =>
+    pictureThumbnails ? smallCopy() : undefined
   );
 
   return useMemo(
