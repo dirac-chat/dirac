@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { mediaServer, mxc, picture } from './support/mediaFiles.mjs';
 import { fingerOn, inChromium, touchesIn } from './support/touch.mjs';
+import { settled } from './support/pressAsItComes.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -527,6 +528,9 @@ await mainViewSuite((check) => {
     // Banned, her row is gone: the one after her has its place.
     await keyboard.press('Enter');
     await over.getByRole('button', { name: 'More about Cleo Marsh' }).press('Enter');
+    // No person gets there without another key: two of one key at once are a double press.
+    await page.getByRole('menuitem', { name: 'Ban…' }).waitFor();
+    await settled(page);
     await page.getByRole('menuitem', { name: 'Ban…' }).press('Enter');
     await over.getByRole('textbox', { name: 'Reason' }).waitFor();
     await page.waitForTimeout(700);
