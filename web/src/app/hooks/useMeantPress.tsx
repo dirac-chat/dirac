@@ -117,10 +117,13 @@ const PARTS = Array.from({ length: 21 }, (_, i) => i / 20);
  *
  * Nothing runs while it stands still: the browser tells once it is no longer whole within its place,
  * once more or less of it is in sight, and once the window has another size, by which that place is
- * counted. All that is a frame late, so whoever is told of a press looks, too.
+ * counted. All that is a frame late, and what it changes is drawn later still: whoever is told of a
+ * press looks, too, and hears of a move until then.
  */
 const useArrivals = (frame: RefObject<HTMLElement | null>, watched: boolean) => {
   const [arrivals, setArrivals] = useState(0);
+  /** As counted, which `arrivals` follows once it is drawn. */
+  const counted = useRef(0);
   const stood = useRef<{ places: DOMRect[]; width: number; height: number } | undefined>(undefined);
   const observers = useRef<IntersectionObserver[]>([]);
   const look = useCallback((): boolean => {
@@ -147,9 +150,17 @@ const useArrivals = (frame: RefObject<HTMLElement | null>, watched: boolean) => 
         return observer;
       });
     });
-    if (moved) setArrivals((times) => times + 1);
+    if (moved) {
+      counted.current += 1;
+      setArrivals(counted.current);
+    }
     return moved;
   }, [frame]);
+  const drawn = useRef(0);
+  useLayoutEffect(() => {
+    drawn.current = arrivals;
+  }, [arrivals]);
+  const hasMoved = useCallback(() => look() || counted.current !== drawn.current, [look]);
   // Before it is drawn.
   useLayoutEffect(() => {
     if (!watched) return undefined;
@@ -161,7 +172,7 @@ const useArrivals = (frame: RefObject<HTMLElement | null>, watched: boolean) => 
       stood.current = undefined;
     };
   }, [look, watched]);
-  return [watched ? arrivals : 0, look] as const;
+  return [watched ? arrivals : 0, hasMoved] as const;
 };
 
 /**
