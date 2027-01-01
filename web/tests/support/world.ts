@@ -2631,6 +2631,30 @@ export class World {
       });
   }
 
+  /**
+   * The backend starts anew, as after its worker went: of a room's timelines it
+   * has the newest messages again, and the rest once it is asked for them.
+   */
+  startAnew(roomId: string, left: number) {
+    const room = this.room(roomId);
+    this.interrupt(roomId);
+    room.loaded = Math.min(room.loaded, left);
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach((open) => {
+        /* eslint-disable no-param-reassign */
+        if (open.params.focus.t === 'thread') open.loaded = left;
+        if (open.params.focus.t === 'event') {
+          const { eventId } = open.params.focus;
+          const at = room.events.findIndex((event) => event.eventId === eventId);
+          open.from = Math.max(0, at - left / 2);
+        }
+        /* eslint-enable no-param-reassign */
+      });
+    this.showRows(roomId);
+    this.resume(roomId);
+  }
+
   /** How many timelines of a room the app follows now. */
   followed(roomId: string): number {
     return this.timelines
@@ -2754,6 +2778,7 @@ export type WorldControl = Pick<
   | 'interrupt'
   | 'cutOff'
   | 'followed'
+  | 'startAnew'
   | 'withhold'
   | 'withholdReaders'
   | 'openIndex'
@@ -2859,6 +2884,7 @@ export const controlOf = (world: World): WorldControl => ({
   interrupt: world.interrupt.bind(world),
   cutOff: world.cutOff.bind(world),
   followed: world.followed.bind(world),
+  startAnew: world.startAnew.bind(world),
   withhold: world.withhold.bind(world),
   withholdReaders: world.withholdReaders.bind(world),
   openIndex: world.openIndex.bind(world),
