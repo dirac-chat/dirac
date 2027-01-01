@@ -141,16 +141,19 @@ const passedThrough = async (t, prepare) => {
   prepare(bad);
   const port = await listen(bad.server);
   t.after(() => [behind, bad.server].forEach((one) => { one.closeAllConnections(); one.close(); }));
-  const socket = net.connect(port, '127.0.0.1');
-  t.after(() => socket.destroy());
-  socket.write('GET /rtc HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
-  await new Promise((next) => { socket.once('data', next); });
   // As a client sends them, masked with nothing but zeros.
   const masked = (number) => {
     const data = wrap(number, text(1, 'x'));
     return Buffer.concat([bytes(0x82, 0x80 | data.length, 0, 0, 0, 0), data]);
   };
-  return { passed, says: (...numbers) => socket.write(Buffer.concat(numbers.map(masked))) };
+  const joins = async () => {
+    const socket = net.connect(port, '127.0.0.1');
+    t.after(() => socket.destroy());
+    socket.write('GET /rtc HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    await new Promise((next) => { socket.once('data', next); });
+    return (...numbers) => socket.write(Buffer.concat(numbers.map(masked)));
+  };
+  return { passed, joins, says: await joins() };
 };
 
 test('from the track that is named on, no offer gets through to be answered', async (t) => {
@@ -159,6 +162,16 @@ test('from the track that is named on, no offer gets through to be answered', as
   while (passed.length < 5) await new Promise((next) => { setTimeout(next, 10); });
   await new Promise((next) => { setTimeout(next, 100); });
   assert.deepEqual(passed, [1, 4, 1, 4, 3]);
+});
+
+test('only as many connections go unanswered as it is told', async (t) => {
+  const { passed, says, joins } = await passedThrough(t, (bad) => bad.ignore(1, 1));
+  says(4, 1, 3);
+  while (passed.length < 2) await new Promise((next) => { setTimeout(next, 10); });
+  assert.deepEqual(passed.splice(0), [4, 3]);
+  (await joins())(4, 1, 3);
+  while (passed.length < 3) await new Promise((next) => { setTimeout(next, 10); });
+  assert.deepEqual(passed, [4, 1, 3]);
 });
 
 test('an offer alone gets through later where that is asked for', async (t) => {

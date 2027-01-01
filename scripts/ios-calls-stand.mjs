@@ -419,8 +419,21 @@ const run = async ([folder, separator, ...command]) => {
         bad.late(7_500);
         return 0;
       },
+      // What the app publishes gets no answer, on its next connection or on any, until it is told
+      // `prompt`.
+      silentOnce: () => {
+        bad.hold(0);
+        bad.ignore(1, 1);
+        return 0;
+      },
+      silent: () => {
+        bad.hold(0);
+        bad.ignore(1);
+        return 0;
+      },
       prompt: () => {
         bad.hold(0);
+        bad.ignore(0);
         bad.late(0);
         return 0;
       },

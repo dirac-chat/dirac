@@ -275,6 +275,7 @@ jobs:
           }
           if [ "$WITH" = screen ]; then
             calls CASES=arrives BAD_MEDIA=1 RUNS=2 || code=$?
+            calls CASES=unanswered BAD_MEDIA=1 || code=$?
             calls CASES=join RUNS=1 || code=$?
           else
             calls CASES=freeze RUNS=1 || code=$?

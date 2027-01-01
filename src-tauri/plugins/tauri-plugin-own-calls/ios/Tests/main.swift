@@ -227,13 +227,18 @@ struct WayOut {
     var kept = KeptBack()
     var stuck = Stuck()
     var out: Set<Gate.Kind> = []
+    var another = Another()
+    var connections = 1
+    var now: TimeInterval = 1000
 
-    mutating func goes(seconds: Int = 1, on: Set<Gate.Kind>, giving: Set<Gate.Kind>? = nil) {
+    mutating func goes(seconds: Int = 1, on: Set<Gate.Kind>, giving: Set<Gate.Kind>? = nil, whole: Bool = true) {
         for kind in Gate.Kind.allCases where !on.contains(kind) || out.contains(kind) { stuck.ends(kind) }
         for _ in 0 ..< seconds {
-            stuck.look(on.subtracting(out).intersection(giving ?? on))
-            kept.look(whole: true, out: on.isSubset(of: out))
-            arrival.look(connected: true, on: !on.isEmpty, out: !on.isDisjoint(with: out))
+            stuck.look(on.subtracting(out).intersection(giving ?? on), whole: whole)
+            if stuck.isForGood { if another.isDue(now) { connections += 1; stuck = Stuck() } else { stuck.isKept() } }
+            now += 1
+            kept.look(whole: whole, out: on.isSubset(of: out))
+            arrival.look(connected: whole, on: !on.isEmpty, out: !on.isDisjoint(with: out))
         }
     }
 
@@ -279,6 +284,48 @@ do {
     check("a microphone that gives nothing is no fault of the way out", !silent.tells)
     silent.goes(seconds: 6, on: [.voice])
     check("its time begins as it gives something", silent.tells)
+    check("nor does it cost a connection", silent.connections == 1)
+
+    var never = WayOut()
+    never.goes(seconds: 19, on: [.voice])
+    check("what does not get out is given its time", never.connections == 1)
+    never.goes(on: [.voice])
+    check("and then another connection", never.connections == 2)
+    never.goes(seconds: 40, on: [.voice])
+    check("and two more", never.connections == 4)
+    never.goes(seconds: 119, on: [.voice])
+    check("of which the last is kept for two minutes", never.connections == 4)
+    check("and still told of", never.stuck.on)
+    never.goes(on: [.voice])
+    check("then there is one more", never.connections == 5)
+    never.goes(seconds: 119, on: [.voice])
+    check("and no more than that", never.connections == 5)
+    never.goes(seconds: 1, on: [.voice])
+    check("every two minutes", never.connections == 6)
+    // The server answers again: without a press.
+    never.out = [.voice]
+    never.another.anew()
+    never.goes(on: [.voice])
+    check("until it gets out by itself", !never.stuck.on && never.connections == 6)
+    never.out = []
+    never.goes(seconds: 60, on: [.voice])
+    check("after which it has all three again", never.connections == 9)
+
+    var away = WayOut()
+    away.goes(seconds: 15, on: [.voice])
+    away.goes(seconds: 15, on: [.voice], whole: false)
+    away.goes(seconds: 19, on: [.voice])
+    check("a line that comes back is given its time again", away.connections == 1)
+    away.goes(on: [.voice])
+    check("once", away.connections == 2)
+
+    var late = WayOut()
+    late.out = [.voice]
+    late.goes(seconds: 60, on: [.voice])
+    late.goes(seconds: 19, on: [.voice, .picture])
+    check("a camera turned on later has its own", late.connections == 1)
+    late.goes(on: [.voice, .picture])
+    check("also beside a voice that gets out", late.connections == 2)
 }
 
 do {

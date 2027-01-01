@@ -29,6 +29,8 @@
 //                           media connection stays is shown with their picture again, only with PEER=element;
 //                           arrives, which needs BAD_MEDIA=1: a way out that stands later than the way in, of
 //                           which the app's page has to tell, and nothing where there is no wait;
+//                           unanswered, which needs BAD_MEDIA=1: what the app publishes is never answered, for one
+//                           connection or for all: it takes another, three times in a row, and then keeps the last for two minutes;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn and pressed (what is pressed
 //                           while the line is torn), which need LINE_PORTS
@@ -674,7 +676,7 @@ try {
     const prefer = (on) =>
       it.js(
         `const [key, newValue] = arguments; window.localStorage.setItem(key, newValue);
-         window.dispatchEvent(new StorageEvent('storage', { key, newValue, storageArea: window.localStorage }));`,
+         window.dispatchEvent(new StorageEvent('storage', { key, newValue }));`,
         `callPreferences${users[0].userId}`,
         JSON.stringify({ microphone: on, video: on, sound: true })
       );
@@ -719,6 +721,67 @@ try {
     await prefer(true);
     await toMedia('prompt');
     await leave();
+    if (!(await first.gaveUp())) await first.leave();
+  }
+  if (cases.includes('unanswered')) {
+    const GIVEN_UP = 'is given up: what is on never got out';
+    const KEPT = 'is kept for now, though what is on does not get out';
+    /** A connection is given about 20 s, and a new one some to be there; at a look once a second. */
+    const EACH = 18_000;
+    const LONG = { timeout: 60_000 * SLOW, interval: 500 };
+    for (const forGood of [false, true]) {
+      if (!forGood || (await first.gaveUp())) await first.join();
+      await toMedia(forGood ? 'silent' : 'silentOnce');
+      const before = appLog().length;
+      const from = await enter();
+      const times = (what) =>
+        logged(before)
+          .filter(({ line }) => line.includes(what))
+          .map(({ at }) => at - from);
+      const until = (what, many) =>
+        eventually(() => times(what).length >= many, { ...LONG, what }).then(
+          () => true,
+          () => false
+        );
+      const gone = [];
+      let back;
+      let heard = true;
+      if (forGood) {
+        for (let nth = 1; nth <= 3; nth += 1) await until(GIVEN_UP, nth);
+        await until(KEPT, 1);
+        // And it stays, and the others are heard on it.
+        await pause(30_000);
+        heard = (await firstAfter(app, first, Date.now() - 5_000)).sound !== undefined;
+      } else {
+        await until(GIVEN_UP, 1);
+        back = await orAgain(await everyoneDecodes(pair, Date.now()));
+        await pause(3_000);
+      }
+      gone.push(...times(GIVEN_UP));
+      const connecting = times(' is .connecting');
+      const kept = times(KEPT);
+      const shown = await it.js(
+        `return ['Still connecting to the call…', 'Reconnecting to the call…'].filter((text) =>
+           !!document.evaluate("//*[text()='" + text + "']", document, null, 9, null).singleNodeValue);`
+      );
+      const wanted = forGood ? 3 : 1;
+      await shot(`unanswered-${forGood ? 'for-good' : 'once'}`);
+      await note(
+        `unanswered ${forGood ? 'for good' : 'once'}`,
+        gone.length === wanted &&
+          gone.every((at, nth) => at - connecting[nth] > EACH) &&
+          // Nothing took a connection away for another reason.
+          connecting.length === wanted + 1 &&
+          heard &&
+          (forGood
+            ? kept.length > 0 && shown.includes('Still connecting to the call…')
+            : back.worst < Infinity && shown.length === 0),
+        { gone, connecting, kept, shown, heard, back: back?.times }
+      );
+      await toMedia('prompt');
+      await leave();
+      await pause(2_000);
+    }
     if (!(await first.gaveUp())) await first.leave();
   }
   if (cases.includes('join')) {

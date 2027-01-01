@@ -64,6 +64,7 @@ final class OwnCall {
     private var publisher: CallMedia?
     private var torn = Torn()
     private var quarrel = Torn()
+    private var another = Another()
     private var keptBack = KeptBack()
     private var arrival = Arrival()
     private var tracks = Given<Track>()
@@ -314,6 +315,7 @@ final class OwnCall {
 
     private func applyAll() {
         quarrel.anew()
+        another.anew()
         media.values.forEach(apply)
         changed()
     }
@@ -497,6 +499,8 @@ extension OwnCall: CallMedia.Hears {
     func gotOut() { torn.anew() }
     func givesUp() -> Bool { torn.givesUp() }
     func quarrels() -> Bool { quarrel.givesUp() }
+    func allGotOut() { another.anew() }
+    func leavesStuck() -> Bool { another.isDue(ProcessInfo.processInfo.systemUptime) }
 
     func video(_ server: UInt32, _ id: String, _ track: Track?) {
         if tracks.give(id, by: server, track) { pictures?.follow() }

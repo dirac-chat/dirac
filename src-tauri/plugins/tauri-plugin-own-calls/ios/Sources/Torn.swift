@@ -1,3 +1,5 @@
+import Foundation
+
 /// How often in a row a call gives a connection up for one reason. Each time the
 /// others fall silent here for a moment, so where a new one does not help
 /// either, the last is kept while LiveKit tries by itself: who cannot be heard
@@ -84,19 +86,51 @@ struct Arrival {
     }
 }
 
+/// Whether a call takes another connection because what is on does not get out. Each
+/// time the others fall silent here for a moment. So after three in a row it does
+/// only now and then: LiveKit asks a server that never answered nothing more on the
+/// same one, and a server that was ill can be well again.
+struct Another {
+    private var times = 0
+    private var last: TimeInterval = 0
+
+    /// `now`: the system's uptime.
+    mutating func isDue(_ now: TimeInterval) -> Bool {
+        guard times < Torn.times || now - last >= Self.rest else { return false }
+        times += 1
+        last = now
+        return true
+    }
+
+    /// All that is on got out, or the user did something else.
+    mutating func anew() { times = 0 }
+
+    static let rest: TimeInterval = 120
+}
+
 /// Whether something has been on for too long without getting out on this connection,
 /// though the line is there: somebody turned it on while the way out did not stand.
 struct Stuck {
     private var times: [Gate.Kind: Int] = [:]
+    /// Looks in a row at which the line was whole.
+    private var whole = 0
     var on: Bool { times.values.contains { $0 > Self.times } }
+    /// Whether it is time for another connection: on this one it may never get out.
+    var isForGood: Bool { min(whole, times.values.max() ?? 0) >= Self.long }
 
-    /// Once a second: what is on, gives something and has never got out.
-    mutating func look(_ waiting: Set<Gate.Kind>) {
+    /// Once a second: what is on, gives something and has never got out, and
+    /// whether the line is there and LiveKit not at it.
+    mutating func look(_ waiting: Set<Gate.Kind>, whole: Bool) {
         times = Dictionary(uniqueKeysWithValues: waiting.map { ($0, times[$0, default: 0] + 1) })
+        self.whole = whole ? self.whole + 1 : 0
     }
+
+    /// This connection is kept for now: it has as long again.
+    mutating func isKept() { whole = 0 }
 
     /// It got out, or was turned off: on again it has its time again.
     mutating func ends(_ kind: Gate.Kind) { times[kind] = nil }
 
     static let times = 5
+    static let long = 20
 }

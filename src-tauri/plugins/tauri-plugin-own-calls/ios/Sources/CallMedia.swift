@@ -32,6 +32,10 @@ final class CallMedia: NSObject {
         func givesUp() -> Bool
         /// Whether one is given up whose server has something otherwise than the user.
         func quarrels() -> Bool
+        /// All that is on has got out.
+        func allGotOut()
+        /// Whether one is given up on which something that is on never got out.
+        func leavesStuck() -> Bool
     }
 
     /// What somebody has on.
@@ -184,7 +188,8 @@ final class CallMedia: NSObject {
         if sendsVoice, !out.contains(.voice), VoiceGate.shared.gave(within: 10) { waiting.insert(.voice) }
         if sendsPicture, !out.contains(.picture), PictureGate.gave(within: 10) { waiting.insert(.picture) }
         let before = isStuck
-        stuck.look(waiting)
+        stuck.look(waiting, whole: ready)
+        if (sendsVoice || sendsPicture) && getsOut { hears?.allGotOut() }
         if isStuck != before { state(isStuck ? "does not get out what is on" : "gets out what is on, or it is off") }
         hears?.changed()
         if room.isSignalled != signals {
@@ -197,8 +202,16 @@ final class CallMedia: NSObject {
         // One that gives no sound says nothing of the connection.
         let missing = (sendsVoice && !isPublished(voice) && VoiceGate.shared.gave(within: 10) ? 1 : 0)
             + (sendsPicture && !isPublished(picture) ? 1 : 0)
-        guard halfBack.look(signals: signals, missing: missing) else { return }
-        state("is given up: it came back only in part")
+        let inPart = halfBack.look(signals: signals, missing: missing)
+        guard inPart || stuck.isForGood else { return }
+        // Where a new one helped no more than the last, that is kept for a while: the others are
+        // heard on it.
+        if signals, hears?.leavesStuck() != true {
+            state("is kept for now, though what is on does not get out")
+            halfBack.anew()
+            return stuck.isKept()
+        }
+        state(inPart ? "is given up: it came back only in part" : "is given up: what is on never got out")
         hears?.lost(server)
     }
 

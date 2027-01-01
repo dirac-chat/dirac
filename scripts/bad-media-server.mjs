@@ -13,7 +13,8 @@
 //     published last, once;
 //   - with `plain` it says that a track it was given encrypted is not, and with
 //     `disguised` that a microphone is an unencrypted screen as well;
-//   - from the track on that `ignore(which)` names, it never answers what is offered;
+//   - from the track on that `ignore(which)` names, it never answers what is offered, on every
+//     connection or on as many of the next ones as it says;
 //   - with `late(ms)` it gets each offer that much later, so that the way out stands later than the way in.
 //
 // Whoever listens at the server without the key must hear and see nothing of it.
@@ -66,6 +67,8 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disgu
   let known = false;
   let republished = 0;
   let ignored = 0;
+  let ignoring = Infinity;
+  let opened = 0;
   let waits = 0;
   const server = http.createServer((request, response) => {
     const { method, url: path, headers } = request;
@@ -118,11 +121,13 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disgu
     const readable = lines.filter((line) => !/^sec-websocket-extensions:/i.test(line));
     target.write(`${request.method} ${request.url} HTTP/1.1\r\n${readable.join('\r\n')}\r\n\r\n`);
     let tracks = 0;
+    opened += 1;
+    const nth = opened;
     const resumes = /[?&]reconnect=(1|true)/.test(request.url ?? '');
     const hears = asked((whole, data) => {
       const said = data && fields(data);
       if (said?.has(ADD_TRACK)) tracks += 1;
-      if (said?.has(OFFER) && ignored > 0 && (resumes || tracks >= ignored)) return;
+      if (said?.has(OFFER) && ignored > 0 && nth <= ignoring && (resumes || tracks >= ignored)) return;
       const passes = () => target.writable && target.write(whole);
       // What belongs to an offer may come before it: LiveKit's server keeps that for it.
       if (said?.has(OFFER) && waits > 0) later(passes, waits);
@@ -190,9 +195,14 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disgu
       hold = ms;
       known = which.known ?? false;
     },
-    /** @param {number} which the how manieth track of a connection is the first whose offer gets no answer, nor does any once it is resumed; 0 for none */
-    ignore: (which) => {
+    /**
+     * @param {number} which the how manieth track of a connection is the first whose offer gets no answer, nor does any once it is resumed; 0 for none
+     * @param {number} [many] on how many of the connections that come from now on
+     */
+    ignore: (which, many = Infinity) => {
       ignored = which;
+      ignoring = many;
+      opened = 0;
     },
     /** @param {number} ms by which each offer comes later from now on */
     late: (ms) => {
