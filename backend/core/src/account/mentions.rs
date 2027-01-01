@@ -624,7 +624,14 @@ impl Active {
         /// How many of the latest changes are kept.
         const KEPT: usize = 256;
         let room = self.room(&params.room_id)?;
-        let mut changes = EventChanges::default();
+        // From this backend's own number, as missed up to there: whoever
+        // followed an earlier backend's changes reads everything again.
+        let first = self.timelines.numbers.first();
+        let mut changes = EventChanges {
+            seq: first,
+            recent: Vec::new(),
+            missed: first,
+        };
         let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
             emitter.snap(&changes);
             return future::pending().await;

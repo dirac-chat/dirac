@@ -213,6 +213,38 @@ impl Subscriptions for matrix_sdk_ui::sync_service::SyncService {
     }
 }
 
+/// Numbers the timelines a backend builds, from a number of its own on
+/// (`util::own_number`). A page outlives its backend (a worker the browser
+/// ended, a newer build's, a server started again) and names a message by the
+/// ID the last one gave it, as in a question about it that is still open:
+/// here that ID must be no other message's.
+pub(super) struct Numbers {
+    first: u64,
+    next: AtomicU64,
+}
+
+impl Default for Numbers {
+    fn default() -> Self {
+        let first = crate::util::own_number();
+        Self {
+            first,
+            next: AtomicU64::new(first),
+        }
+    }
+}
+
+impl Numbers {
+    /// Where everything counts from that a page may compare with what it
+    /// heard of an earlier backend.
+    pub(super) fn first(&self) -> u64 {
+        self.first
+    }
+
+    fn next(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Timelines {
     /// The timelines built, least recently used first.
@@ -224,7 +256,7 @@ pub(crate) struct Timelines {
     /// [`Timelines::subscribe_also`].
     also: Mutex<Vec<OwnedRoomId>>,
     /// Distinguishes item IDs from different builds of a timeline.
-    next_instance: AtomicU64,
+    pub(super) numbers: Numbers,
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
     sent: Mutex<VecDeque<(String, Value)>>,
@@ -2150,7 +2182,7 @@ impl Active {
         };
         // The SDK starts its item counter over for every timeline. A command
         // with an item ID from a dropped timeline must never hit another row.
-        let instance = self.timelines.next_instance.fetch_add(1, Ordering::Relaxed);
+        let instance = self.timelines.numbers.next();
         let mut builder = TimelineBuilder::new(&room)
             .with_focus(sdk_focus)
             .with_internal_id_prefix(format!("{instance}:"))
@@ -5055,6 +5087,15 @@ fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_backends_give_no_timeline_the_same_number() {
+        let (one, other) = (Timelines::default(), Timelines::default());
+        let first = one.numbers.first();
+        let given: Vec<u64> = (0..3).map(|_| one.numbers.next()).collect();
+        assert_eq!(given, [first, first + 1, first + 2]);
+        assert!(!given.contains(&other.numbers.next()));
+    }
 
     mod kept {
         use matrix_sdk::{
