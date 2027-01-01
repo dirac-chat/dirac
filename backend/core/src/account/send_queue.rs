@@ -620,7 +620,7 @@ fn held_since(echo: &LocalEcho) -> u64 {
 
 /// Whether what failed with `error` is tried again without the user, now or
 /// once the reason is gone.
-fn goes_by_itself(error: Option<&QueueWedgeError>) -> bool {
+pub(super) fn goes_by_itself(error: Option<&QueueWedgeError>) -> bool {
     match error {
         None => true,
         Some(QueueWedgeError::GenericApiError { msg }) => {
@@ -635,9 +635,11 @@ fn goes_by_itself(error: Option<&QueueWedgeError>) -> bool {
 }
 
 /// Whether what failed with `error` holds back what was queued after it: not
-/// what an older version held back, which is tried again by itself.
+/// what an older version held back, which is tried again by itself, nor a
+/// reaction that is looked for first (`unsent`).
 fn holds_room(error: &QueueWedgeError) -> bool {
     !matches!(error, QueueWedgeError::EncryptionHeld { hold } if hold.is_recoverable())
+        && !super::unsent::is_looked_for(error)
 }
 
 /// Whether what failed with `error` waits for a new sign-in, for the room's
@@ -667,6 +669,7 @@ pub(super) fn waits_for_identity(error: &matrix_sdk::Error) -> bool {
 /// or let the user answer.
 fn waits_unseen(error: Option<&QueueWedgeError>) -> bool {
     waits_for_user(error) && !matches!(error, Some(QueueWedgeError::IdentityViolations { .. }))
+        || error.is_some_and(super::unsent::is_looked_for)
 }
 
 /// What the queue holds from an earlier run: the content of each local echo
@@ -1445,14 +1448,33 @@ fn without_message(echo: &LocalEcho) -> Option<DroppedSendKind> {
         LocalEchoContent::React { .. } => Some(DroppedSendKind::Reaction),
         LocalEchoContent::Event {
             serialized_event, ..
-        } => match serialized_event.clone().into_raw().1.as_str() {
-            "m.reaction" => Some(DroppedSendKind::Reaction),
-            "m.room.redaction" => Some(DroppedSendKind::Deletion),
-            "m.poll.response" | "org.matrix.msc3381.poll.response" => Some(DroppedSendKind::Vote),
-            "m.poll.end" | "org.matrix.msc3381.poll.end" => Some(DroppedSendKind::PollEnd),
-            _ => None,
-        },
+        } => kind_without_message(serialized_event.raw().1),
     }
+}
+
+/// What an event of this type is, if it shows no message of its own.
+pub(super) fn kind_without_message(event_type: &str) -> Option<DroppedSendKind> {
+    match event_type {
+        "m.reaction" => Some(DroppedSendKind::Reaction),
+        "m.room.redaction" => Some(DroppedSendKind::Deletion),
+        "m.poll.response" | "org.matrix.msc3381.poll.response" => Some(DroppedSendKind::Vote),
+        "m.poll.end" | "org.matrix.msc3381.poll.end" => Some(DroppedSendKind::PollEnd),
+        _ => None,
+    }
+}
+
+pub(super) fn shows_message(echo: &LocalEcho) -> bool {
+    without_message(echo).is_none()
+}
+
+/// Whether what was queued at `created_at` is too old to go by itself.
+pub(super) fn too_old(created_at: MilliSecondsSinceUnixEpoch) -> bool {
+    stale(created_at, MilliSecondsSinceUnixEpoch::now())
+}
+
+/// Whether a request was given up on for its age.
+pub(super) fn given_up(error: Option<&QueueWedgeError>) -> bool {
+    matches!(error, Some(QueueWedgeError::GenericApiError { msg }) if msg == GIVEN_UP)
 }
 
 /// Something without a message of its own that is not sent any more.
@@ -1911,22 +1933,23 @@ pub(super) async fn purge(client: &Client, gate: &Gate) {
     }
 }
 
+/// Holds the queue of an account that has just started, so that a test can
+/// write what an earlier run left: the start releases the queue by itself,
+/// and would send it. To be called before the room is known.
+#[cfg(test)]
+pub(super) async fn hold_queue(active: &Active) {
+    let gate = &active.queue_gate;
+    gate.released().await.expect("released");
+    // The release holds this until the queue is on.
+    drop(gate.queueing.write().await);
+    active.client.send_queue().set_enabled(false).await;
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::{OwnedUserId, UInt};
 
     use super::*;
-
-    /// Holds the queue of an account that has just started, so that a test can
-    /// write what an earlier run left: the start releases the queue by itself,
-    /// and would send it. To be called before the room is known.
-    async fn hold_queue(active: &Active) {
-        let gate = &active.queue_gate;
-        gate.released().await.expect("released");
-        // The release holds this until the queue is on.
-        drop(gate.queueing.write().await);
-        active.client.send_queue().set_enabled(false).await;
-    }
 
     /// A send queue whose redactions cannot be read at the start is read
     /// again: until it is, search is opening and names no room; then the

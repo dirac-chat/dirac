@@ -1298,6 +1298,10 @@ pub(crate) struct Retired {
     /// Where the carry of its keys to the new device is (`carry`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry: Option<super::carry::Journal>,
+    /// When a start first could not read what it had not sent, in
+    /// milliseconds since the Unix epoch; None once one could.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_since: Option<u64>,
 }
 
 /// The replaced logins of a slot whose stores are still on this device,
@@ -1344,6 +1348,7 @@ async fn retired_logins(
                         retired_at,
                         keeps: RetiredKeeps::All,
                         carry: None,
+                        unread_since: None,
                     })
                     .collect()
             })
@@ -1536,18 +1541,18 @@ pub(crate) async fn open_retired_keys(
 /// their keys after `RETIRED_KEYS_KEPT`, beyond `RETIRED_KEYS_MOST` or when
 /// they are another user's. The account's search index stays where it is.
 /// What cannot be deleted now is tried again at the next start.
-async fn settle_retired(host: &dyn Host, slot: &str, stored: &StoredSession) -> Result<()> {
-    settle_retired_with(host, slot, stored, false).await
-}
-
-/// `settle_retired`; with `only_expired`, only what is no longer kept goes,
+///
+/// Before that, a start takes over what the replaced logins had not sent
+/// (`unsent`), and the stores of those it is still in (`left`) stay whole.
+/// Stores that no start could read for `RETIRED_KEYS_KEPT` are given up.
+/// Without `left`, while the account runs, only what is no longer kept goes,
 /// and the stores of a login just replaced are left whole until the next
 /// start, as its client may still hold them.
-async fn settle_retired_with(
+async fn settle_retired(
     host: &dyn Host,
     slot: &str,
     stored: &StoredSession,
-    only_expired: bool,
+    left: Option<&super::unsent::Left>,
 ) -> Result<()> {
     let user_id = stored.auth.meta().user_id.as_str();
     let Some(mut retired) = retired_logins(host, slot, Some(user_id)).await? else {
@@ -1575,10 +1580,21 @@ async fn settle_retired_with(
         let expired = login.user_id != user_id
             || now.saturating_sub(login.retired_at) >= kept_for
             || with_keys >= RETIRED_KEYS_MOST;
+        if let Some(left) = left {
+            login.unread_since = left
+                .is_unread(&login.stores)
+                .then(|| login.unread_since.unwrap_or(now));
+        }
+        let given_up = login
+            .unread_since
+            .is_some_and(|since| now.saturating_sub(since) >= kept_for);
+        let whole = login.keeps == RetiredKeeps::All
+            && login.user_id == user_id
+            && left.is_none_or(|left| left.holds(&login.stores, given_up));
         let keeps = match login.keeps {
             RetiredKeeps::Search => RetiredKeeps::Search,
+            keeps if whole => keeps,
             _ if expired => RetiredKeeps::Search,
-            keeps if only_expired => keeps,
             _ => RetiredKeeps::Keys,
         };
         // Only a name a login makes is used to delete: a damaged record
@@ -1603,7 +1619,7 @@ async fn settle_retired_with(
                 Err(error) => failed = Some(error),
             }
         }
-        if login.keeps != RetiredKeeps::Search {
+        if login.keeps != RetiredKeeps::Search && !whole {
             with_keys += 1;
         }
         // A login with only the search index left is listed while the
@@ -1613,7 +1629,7 @@ async fn settle_retired_with(
         }
     }
     retired.logins = settled;
-    if only_expired && failed.is_none() && retired.logins.len() == before.logins.len() {
+    if left.is_none() && failed.is_none() && retired.logins.len() == before.logins.len() {
         let mut unchanged = before.logins.clone();
         unchanged.sort_by_key(|login| std::cmp::Reverse(login.retired_at));
         if unchanged == retired.logins {
@@ -1662,7 +1678,7 @@ pub(super) async fn retired_expiry_task(host: Arc<dyn Host>, slot: String, sign_
             }) else {
                 return;
             };
-            let settled = settle_retired_with(host.as_ref(), &slot, &stored, true).await;
+            let settled = settle_retired(host.as_ref(), &slot, &stored, None).await;
             if let Err(error) = &settled {
                 tracing::warn!(%error, "could not delete what replaced logins no longer keep");
             }
@@ -1679,7 +1695,8 @@ pub(super) async fn retired_expiry_task(host: Arc<dyn Host>, slot: String, sign_
                 Ok(retired) => retired
                     .into_iter()
                     .flat_map(|retired| retired.logins)
-                    .filter(|login| login.keeps != RetiredKeeps::Search)
+                    // Stores still whole are the next start's to look at.
+                    .filter(|login| login.keeps == RetiredKeeps::Keys)
                     .map(|login| login.retired_at.saturating_add(kept_for))
                     .min(),
                 Err(_) => None,
@@ -1781,6 +1798,7 @@ pub(crate) async fn install_takeover(
                     retired_at: now_ms(),
                     keeps: RetiredKeeps::All,
                     carry: None,
+                    unread_since: None,
                 })
             }
             None => takeover
@@ -1794,6 +1812,7 @@ pub(crate) async fn install_takeover(
                     retired_at: now_ms(),
                     keeps: RetiredKeeps::All,
                     carry: None,
+                    unread_since: None,
                 }),
         };
         let mut logins = retired_logins(host, slot, Some(&takeover.user_id))
@@ -2616,9 +2635,6 @@ impl Inner {
         if let Err(error) = self.clear_leftovers(Some(&stored)).await {
             tracing::warn!(%error, "could not delete what earlier logins left");
         }
-        if let Err(error) = settle_retired(self.host.as_ref(), &self.slot, &stored).await {
-            tracing::warn!(%error, "could not delete what replaced logins left");
-        }
         // A session from before sign-ins had IDs gets one, once: stored
         // before the session is used, it is the one every later start
         // reads.
@@ -2650,7 +2666,8 @@ impl Inner {
         });
         if self.clear_unfinished().await {
             // A clear of the cache stopped past its point of no return: it is
-            // finished before the account starts.
+            // finished before the account starts. What replaced logins left
+            // waits for the next start.
             let location = self.host.store_location(&self.slot, stored.stores());
             let exclusive = self.host.opens_stores_alone() && first_client_on(&location);
             return self.start_cleared(stored, exclusive).await;
@@ -2658,15 +2675,45 @@ impl Inner {
         let client = self
             .build_client(&stored.homeserver, Stores::named(stored.stores.as_deref()))
             .await?;
+        let unsent = self.take_over_unsent(&client, &stored).await?;
         let changes = self.prepare_client(&client, &sign_in);
         client
-            .restore_session(AuthSession::from(stored.auth))
+            .restore_session(AuthSession::from(stored.auth.clone()))
             .await
             .context("restoring the session")?;
+        let left = unsent.settle(self.host.as_ref(), &client).await?;
+        if let Err(error) =
+            settle_retired(self.host.as_ref(), &self.slot, &stored, Some(&left)).await
+        {
+            tracing::warn!(%error, "could not delete what replaced logins left");
+        }
         self.take_kept_keys(&client, &sign_in, stored.secrets).await;
         self.activate(client, changes, sign_in, stored.stores, false)
             .await?;
         Ok(())
+    }
+
+    /// Takes over what the replaced logins of the slot, whose session is
+    /// `stored` now, had not sent, into the stores of `client`.
+    async fn take_over_unsent(
+        &self,
+        client: &Client,
+        stored: &StoredSession,
+    ) -> Result<super::unsent::Taken> {
+        let user_id = stored.auth.meta().user_id.as_str();
+        let mut logins = retired_logins(self.host.as_ref(), &self.slot, Some(user_id))
+            .await?
+            .unwrap_or_default()
+            .logins;
+        logins.retain(|login| {
+            login.keeps == RetiredKeeps::All
+                && login.user_id == user_id
+                && login.stores != stored.stores
+                && login.stores.as_deref().is_none_or(Stores::is_name)
+        });
+        logins.sort_by_key(|login| login.retired_at);
+        let stores = logins.into_iter().map(|login| login.stores).collect();
+        super::unsent::take_in(self.host.as_ref(), &self.slot, stores, client).await
     }
 
     /// Has the stores of `client` take in the account's keys a "Log in
@@ -4393,6 +4440,7 @@ impl Inner {
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::unsent::look_for_reactions(active.clone())));
         active.keep(spawn(super::replaced::release_held(active.clone())));
         active.keep(spawn(super::held_history::share_held_history(
             active.clone(),
@@ -5874,6 +5922,68 @@ pub(super) mod tests {
             panic!("the account is not signed in");
         };
         (account, active, dir, log, claims)
+    }
+
+    /// Leaves the closed account of [`signed_in`] as a "Log in again" of the
+    /// same user does (`install_takeover`), and returns where the stores of
+    /// the login it replaced are.
+    pub(in crate::account) async fn replace_login(host: &dyn Host) -> std::path::PathBuf {
+        let json = host.load("session/slot").await.unwrap().expect("stored");
+        let old: StoredSession = serde_json::from_str(&json).unwrap();
+        let sign_in = random_id();
+        let new = StoredSession {
+            stores: Some(Stores::name_for(&sign_in)),
+            sign_in: Some(sign_in),
+            ..stored_session(&old.homeserver, "AGAIN")
+        };
+        let location = host.store_location("slot", old.stores());
+        let replaced = Retired {
+            stores: old.stores,
+            ..retired("old", "@me:example.org", 0)
+        };
+        let logins = RetiredLogins {
+            logins: vec![replaced],
+        };
+        save_retired_logins(host, "slot", &logins).await.unwrap();
+        host.save("session/slot", &serde_json::to_string(&new).unwrap())
+            .await
+            .unwrap();
+        location.into()
+    }
+
+    /// Has the logins [`replace_login`] replaced be replaced so long ago.
+    pub(in crate::account) async fn replaced_days_ago(host: &dyn Host, days: u64) {
+        let mut logins = recorded(host, "slot").await.expect("listed");
+        for login in &mut logins.logins {
+            login.retired_at = now_ms() - days * 24 * 60 * 60 * 1000;
+        }
+        save_retired_logins(host, "slot", &logins).await.unwrap();
+    }
+
+    /// As if the replaced logins' stores had first not been readable this
+    /// many days ago.
+    pub(in crate::account) async fn unread_for_days(host: &dyn Host, days: u64) {
+        let mut logins = recorded(host, "slot").await.expect("listed");
+        for login in &mut logins.logins {
+            assert!(login.unread_since.is_some(), "tried");
+            login.unread_since = Some(now_ms() - days * 24 * 60 * 60 * 1000);
+        }
+        save_retired_logins(host, "slot", &logins).await.unwrap();
+    }
+
+    /// An account started on what `host` stores, and how far it came.
+    pub(in crate::account) async fn start_on(host: Arc<dyn Host>) -> (AccountBackend, Phase) {
+        let account = AccountBackend::new_with(host, "slot", Arc::new(Recorded::default()), false);
+        let mut phase = account.inner.phase.subscribe();
+        let started = tokio::time::timeout(
+            WAIT,
+            phase.wait_for(|phase| !matches!(phase, Phase::Starting)),
+        )
+        .await
+        .expect("the account started in time")
+        .expect("the account is there")
+        .clone();
+        (account, started)
     }
 
     /// The account of [`signed_in`] started again on its data, as after a
@@ -9328,6 +9438,7 @@ pub(super) mod tests {
             retired_at: now_ms() - days_ago * 24 * 60 * 60 * 1000,
             keeps: RetiredKeeps::All,
             carry: None,
+            unread_since: None,
         }
     }
 
@@ -9363,7 +9474,7 @@ pub(super) mod tests {
             .await
             .unwrap();
 
-        settle_retired(host.as_ref(), "slot", &stored)
+        settle_retired(host.as_ref(), "slot", &stored, Some(&Default::default()))
             .await
             .unwrap();
         assert_eq!(
@@ -9387,7 +9498,7 @@ pub(super) mod tests {
         save_retired_logins(host.as_ref(), "slot", &expired)
             .await
             .unwrap();
-        settle_retired(host.as_ref(), "slot", &stored)
+        settle_retired(host.as_ref(), "slot", &stored, Some(&Default::default()))
             .await
             .unwrap();
         assert_eq!(files_in(&old), ["search.sqlite3", "search.sqlite3-wal"]);
@@ -9395,7 +9506,7 @@ pub(super) mod tests {
         assert_eq!(kept.logins.len(), 1);
         assert_eq!(kept.logins[0].keeps, RetiredKeeps::Search);
         // Settled: a later start changes nothing.
-        settle_retired(host.as_ref(), "slot", &stored)
+        settle_retired(host.as_ref(), "slot", &stored, Some(&Default::default()))
             .await
             .unwrap();
         assert_eq!(recorded(host.as_ref(), "slot").await, Some(kept));
@@ -9696,7 +9807,7 @@ pub(super) mod tests {
         save_retired_logins(host.as_ref(), "slot", &logins)
             .await
             .unwrap();
-        settle_retired(host.as_ref(), "slot", &stored)
+        settle_retired(host.as_ref(), "slot", &stored, Some(&Default::default()))
             .await
             .unwrap();
         let kept = recorded(host.as_ref(), "slot").await.expect("listed");
@@ -9790,7 +9901,7 @@ pub(super) mod tests {
         .unwrap();
         let old = login_files(host.as_ref(), "slot", Some(&Stores::name_for(&old_sign_in)));
         let stored = session_of("https://example.org", &new_sign_in, false);
-        settle_retired(host.as_ref(), "slot", &stored)
+        settle_retired(host.as_ref(), "slot", &stored, Some(&Default::default()))
             .await
             .unwrap();
         let kept = recorded(host.as_ref(), "slot").await.expect("listed");

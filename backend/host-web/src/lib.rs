@@ -408,6 +408,14 @@ impl Host for WebHost {
         self.write(delete_databases(&location, kept, true)).await
     }
 
+    async fn holds_state_store(&self, slot: &str, stores: Stores<'_>) -> Result<bool, String> {
+        let location = self.store_location(slot, stores);
+        database_exists(&format!("{location}::matrix-sdk-state"))
+            .await
+            .map(|held| held.as_bool() == Some(true))
+            .map_err(js_error)
+    }
+
     async fn holds_crypto_store(&self, slot: &str, stores: Stores<'_>) -> Result<bool, String> {
         let location = self.store_location(slot, stores);
         database_exists(&format!("{location}::matrix-sdk-crypto"))

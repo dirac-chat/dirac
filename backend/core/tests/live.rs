@@ -86,6 +86,9 @@ mod restarts;
 mod kept;
 #[path = "live/kept_names.rs"]
 mod kept_names;
+// What was not sent when the homeserver ended the session.
+#[path = "live/signed_in_again.rs"]
+mod signed_in_again;
 
 #[path = "live/offline.rs"]
 mod offline;

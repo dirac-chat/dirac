@@ -21,6 +21,8 @@
 // With `refreshTokens`, a login's answer carries a refresh token also where
 // the homeserver hands out none (Synapse does, when asked); with
 // `noRefreshTokens` it carries none, whatever the homeserver hands out.
+// With `gate.takesNothing`, nothing sent to a room gets through, nor an
+// upload: the gate answers as one whose homeserver is away.
 // `gate.seen` lists every request's method and path, and `gate.times` when
 // each came (milliseconds since the epoch).
 import http from 'node:http';
@@ -59,6 +61,7 @@ export const tokenGate = async (
     taken: 0,
     expire: () => {},
     expireAfter: /** @type {RegExp | undefined} */ (undefined),
+    takesNothing: false,
     close: () => {},
   };
   const spent = new Set();
@@ -109,6 +112,14 @@ export const tokenGate = async (
       }
       if (incoming.method !== 'OPTIONS' && gate.mode === 'refuseToken' && (authorized || refresh)) {
         json(outgoing, 401, unknownToken(false));
+        return;
+      }
+      if (
+        incoming.method !== 'OPTIONS' &&
+        gate.takesNothing &&
+        /\/(send\/m\.|redact\/|upload$)/.test(target.pathname)
+      ) {
+        json(outgoing, 502, {});
         return;
       }
       if (incoming.method !== 'OPTIONS' && gate.mode === 'expireToken' && authorized) {
