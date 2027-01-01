@@ -993,6 +993,7 @@ try {
       const goOn = standStill();
       let up;
       let colors;
+      let looked;
       try {
         await tap(composer);
         up = await eventually(async () => (await look()).keyboard > 200, {
@@ -1002,28 +1003,47 @@ try {
         // The page has made room, and nothing slides any more.
         await pause(1_000);
         colors = await tileColors();
+        looked = Date.now();
         await shot(`typing-${run}`);
       } finally {
         goOn();
       }
+      const stoodMs = Date.now() - still;
       const lines = logged(since);
       const gone = at(lines, 'names that count in the call: 0');
+      // Only then does a picture that stays, or goes, say anything.
+      const gaveWay = lines.find(
+        (one) =>
+          one.at >= still &&
+          one.at <= looked &&
+          /a picture of somebody is not wanted|pictures the page placed: .*\b0 of them seen/.test(
+            one.line
+          )
+      )?.at;
+      const nothing = [
+        ...(before ? [] : ['their picture was not there before']),
+        ...(up ? [] : ['the keyboard did not come up']),
+        ...(gone <= looked ? ['they were counted out meanwhile'] : []),
+        ...(gaveWay ? [] : ['the people did not give way']),
+        ...(colors?.length === 2 && allOf('blue')(colors[1]) ? [] : ['the two are not both there']),
+      ];
       const seen = {
-        before,
-        up,
         colors,
-        stoodMs: Date.now() - still,
+        gaveWay: gaveWay && gaveWay - still,
+        looked: looked && looked - still,
+        gone: gone && gone - still,
+        stoodMs,
         said: lines
           .filter(({ line }) =>
             /a picture of somebody is|told of a camera|pictures the page placed/.test(line)
           )
           .map((one) => `${one.at - still} ${one.line.slice(one.line.indexOf('own call: ') + 10)}`),
       };
-      if (!before || !up || gone) {
+      const name = `typing ${run}${letsGo ? ', let go' : ''}`;
+      if (nothing.length > 0) {
         unproven = true;
-        step(`void typing ${run} ${JSON.stringify({ ...seen, gone: gone && gone - still })}`);
+        step(`void ${name} ${JSON.stringify({ void: nothing, ...seen })}`);
       } else {
-        const name = `typing ${run}${letsGo ? ', let go' : ''}`;
         await note(name, allOf('red')(colors[0]) !== letsGo, { met: met.worst, ...seen });
       }
       // They are back before the next one.
@@ -1071,7 +1091,7 @@ try {
         // It puts it back by itself at once: that waits until the app knows that they are gone.
         const context = first.page.context();
         const puts = (url) => decodeURIComponent(url.pathname).includes(`/state/${MEMBER}/`);
-        let letThrough = (_) => {};
+        let letThrough = /** @type {(value?: unknown) => void} */ (() => {});
         const through = new Promise((resolve) => {
           letThrough = resolve;
         });
@@ -1129,11 +1149,10 @@ try {
       const can = lineBack && there && Math.max(lineBack, there);
       // One that never was let go, nor is then, is still asked for.
       const wanted = lastOf(/a picture of somebody is /, can ?? 0)?.line.includes('asked for');
-      const letGo = can && at(asks, 'is not wanted', can);
-      const asked =
-        wanted && !(letGo <= can + 5_000)
-          ? can
-          : at(asks, 'is asked for', letGo ?? can ?? Infinity);
+      const notWanted = can && at(asks, 'is not wanted', can);
+      // What is let go later than that is not about their coming back.
+      const letGo = notWanted <= can + 5_000 ? notWanted : undefined;
+      const asked = wanted && !letGo ? can : at(asks, 'is asked for', letGo ?? can ?? Infinity);
       const torn =
         can &&
         lines.find(

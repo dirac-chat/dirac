@@ -446,6 +446,8 @@ await ownSuite((check) => {
       for (const px of [350, 0, 350]) {
         await keyboard(px);
         await eventually(() => own.tiles().then((all) => all.length), px ? 0 : 2);
+        // The page learns of its sizes only after it has them.
+        await view.page.waitForTimeout(300);
         assert.deepEqual(await placed(), [`camera:${ADA}`, 'me'], `${px}: both are kept`);
       }
       // Who turns the camera off meanwhile has no picture any more.

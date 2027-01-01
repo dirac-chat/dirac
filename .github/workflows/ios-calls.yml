@@ -46,9 +46,15 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - run: npm ci --prefix web
-      - run: npx playwright-core install --with-deps chromium
+      - run: npx playwright-core install --with-deps chromium webkit
         working-directory: web
       - run: npm run typecheck
+        working-directory: web
+        if: always()
+      - run: HARNESS_BROWSER=chromium node tests/harness-suites.mjs own-calls
+        working-directory: web
+        if: always()
+      - run: HARNESS_BROWSER=webkit node tests/harness-suites.mjs own-calls
         working-directory: web
         if: always()
       - run: |
