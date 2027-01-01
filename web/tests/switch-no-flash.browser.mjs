@@ -12,7 +12,9 @@ const legacy = process.argv.includes('--legacy');
 const measure = legacy || process.argv.includes('--measure');
 const wait = { timeout: 60_000 };
 const editorSelector = '[data-editable-name="RoomInput"]';
-const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'chromium');
+const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'chromium', {
+  everyFrame: true,
+});
 
 async function sample(page, label, action, expected = {}) {
   // Start at the click itself, before the app handles it. rAF reads the DOM the
