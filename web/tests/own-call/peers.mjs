@@ -5,9 +5,12 @@
 // MEDIA_HOSTS names the media server's address where that is another machine's, SIGNAL_LEVEL how
 // loud the browsers' tones are (0.24 of 1 without it), SLOW how many times longer they may take.
 
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { keepBrowserLog } from '../support/browserLog.mjs';
 import { ownHosts } from '../support/ownHosts.mjs';
+import { playedLate } from '../support/playedLate.mjs';
+import { packetsIn, toneSizes } from '../support/soundPackets.mjs';
 import { allowCalls, device, goOnUnverified, keepLinkPreviewsOff } from '../support/homeserver.mjs';
 import { ElementPeer } from './element.mjs';
 import { sendsPictures } from './portraits.mjs';
@@ -45,7 +48,39 @@ const keepConnections = () => {
           ({ kind, packetsSent, active }) =>
             `${kind} ${packetsSent}${active === false ? ' off' : ''}`
         ),
+      streams: stats.filter(({ type }) => type === 'outbound-rtp').map(({ ssrc }) => ssrc),
     }));
+  };
+  // What the receiver of somebody's sound says, five times a second once it is asked for.
+  let samples;
+  const look = async () => {
+    const receivers = made
+      .filter((one) => one.connectionState === 'connected')
+      .flatMap((one) => one.getReceivers())
+      .filter(({ track }) => track?.kind === 'audio' && track.readyState === 'live');
+    const all = await Promise.all(
+      receivers.map(async (one) => {
+        const at = Date.now();
+        const [heard] = one.getSynchronizationSources();
+        const stats = [...(await one.getStats().catch(() => new Map())).values()];
+        const buffer = stats.find(({ type }) => type === 'inbound-rtp');
+        if (!heard && !buffer) return [];
+        return {
+          at,
+          source: heard?.source ?? buffer.ssrc,
+          rtp: heard?.rtpTimestamp,
+          played: heard?.timestamp,
+          delay: buffer?.jitterBufferDelay,
+          count: buffer?.jitterBufferEmittedCount,
+        };
+      })
+    );
+    samples.push(...all.flat());
+  };
+  /** @type {any} */ (window).__playing = (anew) => {
+    if (!samples) setInterval(() => look().catch(() => {}), 200);
+    if (anew || !samples) samples = [];
+    return samples;
   };
   /** @type {any} */ (window).__incoming = async () => {
     const all = await Promise.all(
@@ -367,6 +402,19 @@ export const peerMaker = async (chromium) => {
         );
         return all.flat();
       },
+      /** How its receiver of the other's sound fares since this was last asked `anew`. */
+      playing: async (anew = false) => {
+        const all = await Promise.all(
+          page
+            .frames()
+            .map((frame) =>
+              frame
+                .evaluate((from) => /** @type {any} */ (window).__playing?.(from) ?? [], anew)
+                .catch(() => [])
+            )
+        );
+        return all.flat().sort((a, b) => a.at - b.at);
+      },
       decoded: async () => {
         const all = {};
         const found = await Promise.all(
@@ -427,6 +475,37 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         of.name
       }: sound ${sound} ms, picture ${picture} ms, others ${await by.others()}`
     );
+    await by.playing(true);
+    await pause(3_000);
+    const samples = await by.playing();
+    const told = playedLate(samples);
+    // When the media server sent on what is played, if it was watched (SOUND_LOG).
+    const packets = process.env.SOUND_LOG
+      ? packetsIn(readFileSync(process.env.SOUND_LOG, 'utf8'))
+      : [];
+    const since = samples.map(({ at, source, rtp }) => {
+      const left = packets.findLast(
+        (one) => one.way === 'out' && one.source === source && one.rtp === rtp
+      );
+      return left && Math.round(at - left.at);
+    });
+    console.log(
+      `${
+        by.name
+      } plays so many ms late, so many it waited there, and so many since the server sent it: ${told
+        .map(({ late, waited }, i) => `${late} ${waited} ${since[i]}`)
+        .join(', ')}`
+    );
+    const came = packets.filter(({ way, at }) => way === 'in' && at > Date.now() - 6_000);
+    [...new Set(came.map(({ source }) => source))].forEach((source) => {
+      const all = came.filter((one) => one.source === source);
+      console.log(
+        `a sound that came to the server: ${JSON.stringify(toneSizes(all))}, last ${all
+          .slice(-30)
+          .map(({ bytes }) => bytes)
+          .join(' ')}`
+      );
+    });
   }
   await second.leave();
   await browser.close();

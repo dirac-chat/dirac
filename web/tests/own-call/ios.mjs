@@ -38,6 +38,8 @@
 //   OBSERVER                LiveKit's client for browsers (livekit-client.umd.js), for the case `secret`
 //   LIVEKIT                 the media server's address, key and secret, separated by commas
 //   MEDIA_LOG               the media server's log, for why somebody was let go
+//   SOUND_LOG               when each packet of sound came to the media server and left it, for the case
+//                           `outside` (`soundPackets.mjs`)
 //   SHOTS                   a folder for pictures of the simulator's screen
 
 import { execFile, execFileSync } from 'node:child_process';
@@ -50,8 +52,10 @@ import { iosApp } from '../support/iosApp.mjs';
 import { keyWay, openedAfter } from '../support/keyLog.mjs';
 import { offTimes, offsIn, tooLate, wordsIn } from '../support/offLog.mjs';
 import { closings } from '../support/mediaLog.mjs';
+import { leastLate, playedLate, playsInTime } from '../support/playedLate.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
 import { decodePng } from '../support/png.mjs';
+import { lastSound, packetsIn, toneSizes } from '../support/soundPackets.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
 import { SIGNALS, testSignals } from './signals.mjs';
@@ -84,6 +88,8 @@ const LIMIT = SLOW === 1 ? 8_000 : 30_000 * SLOW;
  * its word reached the app, on however slow a machine.
  */
 const AT_MOST = 200;
+/** And until the media server has the last of it, with what the encoder and the packet take. */
+const AT_SERVER = AT_MOST + 50;
 /** How long what was just turned off may still arrive. */
 const REST = 1_000 * SLOW;
 /** Why LiveKit's server lets somebody go whose connection it has lost. */
@@ -1054,6 +1060,51 @@ try {
         (line) => appLog().split(line).length - 1
       );
     const GATES = { sound: 'microphone', picture: 'camera' };
+    /** What the media server got of the app's sound since `from`. */
+    const fromApp = async (from) => {
+      const browsers = new Set((await first.outgoing()).flatMap(({ streams }) => streams));
+      return packetsIn(readFileSync(process.env.SOUND_LOG, 'utf8')).filter(
+        ({ at, way, source }) => way === 'in' && at > from && !browsers.has(source)
+      );
+    };
+    /**
+     * When it got the app's last sound, in ms after the press, and when it sent on what the browser
+     * played as it last heard the app (`heardLeft`): neither needs the browser to keep up.
+     */
+    const served = async (pressed, until, heard, samples) => {
+      if (!process.env.SOUND_LOG) return undefined;
+      const played = samples.find(({ at, rtp }) => rtp !== undefined && at - pressed >= heard);
+      const left = packetsIn(readFileSync(process.env.SOUND_LOG, 'utf8')).findLast(
+        ({ way, source, rtp }) => way === 'out' && source === played?.source && rtp === played.rtp
+      );
+      const all = await fromApp(pressed - 5_000);
+      // The app has one microphone in one connection: of two nobody knows which is heard.
+      const streams = new Set(all.map(({ source }) => source)).size;
+      const last = lastSound(all, pressed, until);
+      return {
+        ...last,
+        proof: last.proof && streams === 1,
+        streams,
+        heardLeft: left && Math.round(left.at - pressed),
+      };
+    };
+    if (process.env.SOUND_LOG) {
+      // Without this it would show nothing: then not at all.
+      let groups;
+      await eventually(
+        async () => {
+          groups = toneSizes(await fromApp(Date.now() - 6_000));
+          return groups.clear;
+        },
+        { timeout: 30_000 * SLOW, interval: 2_000 }
+      ).catch(async () => {
+        const sizes = (await fromApp(Date.now() - 3_000)).map(({ bytes }) => bytes);
+        throw new Error(
+          `no tone is known by the packets ${JSON.stringify(groups)}: ${sizes.join(' ')}`
+        );
+      });
+      step(`the app's tone by its packets: ${JSON.stringify(groups)}`);
+    }
     /**
      * One round: what the app did, and what the browser got of it, in ms after the press. It is `void`
      * where the browser cannot say when the last came. The app's own part counts all the same: here,
@@ -1061,6 +1112,19 @@ try {
      */
     const round = async ({ what, off, on }) => {
       const met = await everyoneDecodes(pair, Date.now());
+      // A browser that plays late says nothing of when the last sound was sent. Decided before the press.
+      await first.playing(true);
+      await pause(5_000);
+      const inTime = await eventually(
+        async () => playsInTime(playedLate(await first.playing()), Date.now()),
+        {
+          timeout: 60_000,
+          interval: 500,
+        }
+      ).catch(() => false);
+      if (!inTime) {
+        return { arrived: {}, timesBusy: [], right: true, void: ['the browser plays late'] };
+      }
       const session = await sessionOf(users[1].userId);
       const busyBefore = busy();
       const known = offsIn(appLog()).length;
@@ -1072,10 +1136,24 @@ try {
       await pause(6_000);
       const decoded = await lastArrived(first, app, pressed);
       const arrived = Object.fromEntries(what.map((one) => [one, decoded[one]]));
+      const samples = await first.playing();
+      const told = playedLate(samples).map((one) => ({ ...one, at: one.at - pressed }));
+      // When the last tone had been made, at the latest.
+      const late = leastLate(told, decoded.sound);
+      const tones = ((await first.decoded())[`tone:${SIGNALS.phone.tone}`] ?? [])
+        .map((at) => at - pressed)
+        .filter((at) => at > -5_000);
+      const long = what.includes('sound') && !(decoded.sound < 1_000);
       const stayed = !!session && session === (await sessionOf(users[1].userId));
       const offs = offsIn(appLog()).slice(known);
       const timesBusy = busy().map((times, i) => times - busyBefore[i]);
+      const until = Date.now();
       await on();
+      // Until the packets after it are written down.
+      await pause(3_000);
+      const server = what.includes('sound')
+        ? await served(pressed, until, decoded.sound, samples)
+        : undefined;
       const ownOf = (one) => offs.filter(({ device, none }) => device === GATES[one] && !none);
       const missed = what.filter((one) =>
         ownOf(one).some(({ at }) => !(arrived[one] >= at - pressed - AT_MOST))
@@ -1087,9 +1165,20 @@ try {
       ];
       return {
         arrived,
+        ...(what.includes('sound') && late !== undefined ? { made: decoded.sound - late } : {}),
+        ...(server ? { server } : {}),
+        ...(long
+          ? {
+              tones: tones.filter((at, i) => i === 0 || at - tones[i - 1] > 60),
+              played: told.map(({ at, late, waited }) => `${at}: ${late} ${waited}`),
+            }
+          : {}),
         timesBusy,
         right:
-          timesBusy.every((times) => times === 1) && what.every((one) => ownOf(one).length === 1),
+          timesBusy.every((times) => times === 1) &&
+          what.every((one) => ownOf(one).length === 1) &&
+          // Later is the app's, whatever the browser says.
+          !(server?.proof && server.sound > AT_SERVER),
         ...(lost.length > 0 ? { void: lost } : {}),
       };
     };

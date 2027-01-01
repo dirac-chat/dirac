@@ -11,7 +11,9 @@ import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
 import { offTimes, offsIn, tooLate, wordsIn } from '../web/tests/support/offLog.mjs';
 import { testSignals } from '../web/tests/own-call/signals.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
+import { leastLate, playedLate, playsInTime } from '../web/tests/support/playedLate.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
+import { lastSound, packetsIn, soundPackets, toneSizes } from '../web/tests/support/soundPackets.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
 import { busiest, callService, orders } from './ios-calls-stand.mjs';
 import { crashIn } from './ios-crashes.mjs';
@@ -392,4 +394,124 @@ test('a crash of the app is told by its kind and its place', () => {
     ].join('\n')
   );
   assert.match(crashIn('{}\n{"procName":"Dirac Dev"}'), /^Dirac Dev: /);
+});
+
+test('how late a browser plays a sound is told from its receiver', () => {
+  const START = 2 ** 32 - 48_000;
+  // Made on time, each piece is played `late` ms later; the clock in the sound comes round after a second.
+  const sample = (at, late, waited, count) => ({
+    at, source: 7, played: at, rtp: (START + (at - late) * 48) % 2 ** 32, count, delay: waited,
+  });
+  const told = playedLate([
+    sample(1000, 50, 0, 0), sample(2000, 50, 2400, 48_000), sample(3000, 1550, 69_600, 96_000),
+  ]);
+  assert.deepEqual(told.map(({ late }) => late), [0, 0, 1500]);
+  assert.deepEqual(told.map(({ waited }) => waited), [undefined, 50, 1400]);
+  const now = [2700, 2800, 2900].map((at) => ({ at, late: 0, waited: 50 }));
+  assert.equal(playsInTime(now, 3000), true);
+  assert.equal(playsInTime([...now, told[2]], 3000), false);
+  assert.equal(playsInTime(now.slice(1), 3000), false, 'too few');
+  assert.equal(playsInTime(now, 3900), false, 'it stands still');
+  assert.equal(leastLate(told, 2500), 0);
+  assert.equal(leastLate(told, 3000), 1500);
+  assert.equal(leastLate([], 1), undefined);
+  // Nothing played since, or a browser that tells only what waited.
+  assert.equal(playedLate([sample(1000, 50, 0, 0), { ...sample(1000, 50, 0, 0), at: 1200 }])[1].late, undefined);
+  const buffer = playedLate([{ at: 1, source: 7, delay: 0, count: 0 }, { at: 200, source: 7, delay: 4800, count: 9600 }]);
+  assert.deepEqual(buffer[1], { at: 200, late: undefined, waited: 500 });
+  assert.equal(playsInTime([0, 1, 2].map(() => buffer[1]), 300), false);
+  // Another connection has its own clock.
+  const two = playedLate([sample(1000, 50, 0, 0), { ...sample(2000, 900, 0, 0), source: 8 }]);
+  assert.deepEqual(two.map(({ late }) => late), [0, 0]);
+});
+
+test('the packets of a sound are read as they pass the media server', () => {
+  const PORT = 5000;
+  const packet = (ms, { to = PORT, number = 1, rtp = 960, bytes = 40, extended = false }) => {
+    const sound = Buffer.alloc(12 + (extended ? 8 : 0) + bytes);
+    sound[0] = extended ? 0x90 : 0x80; sound[1] = 111;
+    sound.writeUInt16BE(number, 2); sound.writeUInt32BE(rtp, 4); sound.writeUInt32BE(77, 8);
+    if (extended) sound.writeUInt16BE(1, 14);
+    const udp = Buffer.alloc(8);
+    udp.writeUInt16BE(to, 2); udp.writeUInt16BE(8 + sound.length, 4);
+    const ip = Buffer.alloc(20); ip[0] = 0x45;
+    // Cut off after what is needed, as tcpdump does.
+    const all = Buffer.concat([Buffer.alloc(4), ip, udp, sound]);
+    const kept = all.subarray(0, 56);
+    const head = Buffer.alloc(16);
+    head.writeUInt32LE(Math.floor(ms / 1000), 0); head.writeUInt32LE((ms % 1000) * 1000, 4);
+    head.writeUInt32LE(kept.length, 8); head.writeUInt32LE(all.length, 12);
+    return Buffer.concat([head, kept]);
+  };
+  const head = Buffer.alloc(24);
+  head.writeUInt32LE(0xa1b2c3d4, 0);
+  const dump = Buffer.concat([
+    head,
+    packet(10_000, {}), packet(10_020, { number: 2, extended: true }), packet(10_021, { to: 9, number: 7 }),
+  ]);
+  const lines = [];
+  const take = soundPackets(PORT, (line) => lines.push(line));
+  // In pieces of any length.
+  for (let at = 0; at < dump.length; at += 7) take(dump.subarray(at, at + 7));
+  assert.deepEqual(lines, ['10000.0 in 77 1 960 40', '10020.0 in 77 2 960 40', '10021.0 out 77 7 960 40']);
+  assert.deepEqual(packetsIn(`${lines[0]}\nhalf a`), [
+    { at: 10_000, way: 'in', source: 77, number: 1, rtp: 960, bytes: 40 },
+  ]);
+});
+
+test('the last tone that came to the media server is told by the size of its packets', () => {
+  const press = 100_000;
+  // A tone of 100 ms, and 100 ms of silence, a packet every 20 ms, 5 ms on its way.
+  const beats = ({ from = press - 5_000, to, off = Infinity, late = () => 5 }) => {
+    const all = [];
+    for (let made = from, i = 0; made < to; made += 20, i += 1) {
+      let bytes = made < off && i % 10 < 5 ? 70 : 20 + (i % 3);
+      // On the edge of the beat.
+      if (made < off && i % 10 === 5) bytes = 50;
+      all.push({
+        at: made + late(made), number: (65_500 + i) % 2 ** 16, rtp: (2 ** 32 - 4_800 + i * 960) % 2 ** 32, bytes,
+      });
+    }
+    return all;
+  };
+  // Off at once, and silence goes on for three seconds, until the track itself is off.
+  const good = beats({ to: press + 3_000, off: press + 20 });
+  assert.equal(toneSizes(good.filter(({ at }) => at <= press)).clear, true);
+  const told = lastSound(good, press, press + 6_000);
+  assert.deepEqual(
+    [told.sound, told.made, told.any, told.missing, told.proof], [5, 5, 2_985, 0, true]
+  );
+  assert.match(told.sizes, / 5:70 25:\d\d /);
+  // Silence of no voice at all is smaller than that of the beat.
+  assert.equal(
+    lastSound(good.map((one) => (one.at > press + 90 ? { ...one, bytes: 9 } : one)), press).beat, 85
+  );
+  // Let through for longer, and sent late.
+  assert.ok(lastSound(beats({ to: press + 3_000, off: press + 700 }), press).sound > 600);
+  const held = (made) => (made > press - 100 ? 905 : 5);
+  const late = lastSound(beats({ to: press + 3_000, off: press + 20, late: held }), press);
+  assert.deepEqual([late.sound, late.made, late.proof], [905, 5, true]);
+  // One that nobody saw can have been a tone.
+  const lost = lastSound(good.filter(({ at }) => at !== press + 45), press);
+  assert.deepEqual([lost.missing, lost.proof], [1, false]);
+  // One that was sent again, and two that came in the wrong order: nothing is missing.
+  const tone = good.find((one) => one.bytes === 70 && one.at > press - 200);
+  const sentAgain = lastSound(
+    [...good, { ...tone, at: press + 401 }].sort((a, b) => a.at - b.at), press
+  );
+  assert.deepEqual([sentAgain.sound, sentAgain.missing, sentAgain.twice, sentAgain.proof], [5, 0, 1, true]);
+  const middle = good.findIndex(({ at }) => at > press - 100);
+  const turned = lastSound(good.toSpliced(middle, 2, good[middle + 1], good[middle]), press);
+  assert.deepEqual([turned.sound, turned.missing, turned.twice, turned.proof], [5, 0, 0, true]);
+  // On again: its tones are no longer of this press, but what was lost in between is.
+  const again = [...good, ...beats({ from: press + 7_000, to: press + 8_000 }).map((one, i) => ({
+    ...one, number: (good.at(-1).number + 1 + i) % 2 ** 16,
+  }))];
+  const on = lastSound(again, press, press + 6_000);
+  assert.deepEqual([on.sound, on.proof], [5, true]);
+  assert.equal(lastSound(again.filter((one) => one !== good.at(-1)), press, press + 6_000).proof, false);
+  // No tone to be told from silence, or none that beats.
+  assert.equal(toneSizes(good.map((one) => ({ ...one, bytes: 40 }))).clear, false);
+  assert.equal(toneSizes(good.map((one, i) => ({ ...one, bytes: i < 130 ? 20 : 70 }))).clear, false);
+  assert.equal(lastSound([], press).proof, false);
 });

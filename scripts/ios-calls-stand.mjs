@@ -23,6 +23,9 @@
 // MEDIA_LOG is where that server writes why it let somebody go.
 // In the folder SHOTS it keeps what both servers wrote, and how busy the machine
 // was, without a person, room, device, address, key or token (serverLog.mjs).
+// With PACKETS=1 it has tcpdump write down when each packet of sound came to the media server and left
+// it, into the file SOUND_LOG (soundPackets.mjs), which is kept in SHOTS, too. It needs to be root, or
+// sudo without a password.
 // LIVEKIT_SERVER is LiveKit's program, SYNAPSE_PYTHON a Python that has Synapse.
 
 import { execFile, spawn, spawnSync } from 'node:child_process';
@@ -35,6 +38,7 @@ import { loadavg, networkInterfaces } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
+import { soundFilter, soundPackets } from '../web/tests/support/soundPackets.mjs';
 import { homeserverLine, mediaLine, newLines } from '../web/tests/support/serverLog.mjs';
 import { badMediaServer } from './bad-media-server.mjs';
 
@@ -224,6 +228,38 @@ const keepLogs = (data, to, names) => {
   return { look, last };
 };
 
+/** Has tcpdump tell of the sound to and from `port` in the file `to`. Gives back what ends it. */
+export const followSound = (port, to) => {
+  const root = process.getuid?.() === 0 ? [] : ['sudo', '-n'];
+  const loopback = process.platform === 'darwin' ? 'lo0' : 'lo';
+  const [program, ...args] = [
+    ...root, 'tcpdump', '-i', loopback, '-n', '-U', '-s', '96', '-B', '16384', '-w', '-', soundFilter(port),
+  ];
+  const dump = spawn(program, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+  dump.on('error', (error) => console.error(`no packets are seen: ${error.code}`));
+  let lines = [];
+  dump.stdout.on('data', soundPackets(port, (line) => lines.push(line)));
+  const write = setInterval(() => {
+    if (lines.length > 0) appendFileSync(to, `${lines.join('\n')}\n`);
+    lines = [];
+  }, 200);
+  return () => {
+    clearInterval(write);
+    // It is root's, and so not ours to end; and what was started here is sudo, which may pass
+    // nothing on. Where sudo has become tcpdump itself, the second one reaches it.
+    if (root.length > 0) {
+      spawnSync('sudo', ['-n', 'pkill', '-P', String(dump.pid)]);
+      spawnSync('sudo', ['-n', 'kill', String(dump.pid)]);
+    } else dump.kill();
+    // Whatever becomes of it, this process does not wait for it.
+    setTimeout(() => {
+      if (dump.exitCode === null && dump.signalCode === null) console.error('tcpdump did not end');
+      dump.stdout.destroy();
+      dump.unref();
+    }, 3_000);
+  };
+};
+
 const run = async ([folder, separator, ...command]) => {
   const { LIVEKIT_SERVER: livekit, SYNAPSE_PYTHON: python } = process.env;
   if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
@@ -249,6 +285,12 @@ const run = async ([folder, separator, ...command]) => {
   );
   ['livekit', 'synapse', 'homeserver'].forEach((name) =>
     rmSync(join(data, `${name}.log`), { force: true }));
+  const soundLog = join(
+    process.env.SHOTS ?? data,
+    `${basename(data).replace(/[^A-Za-z0-9]+/g, '-')}-sound.log`
+  );
+  rmSync(soundLog, { force: true });
+  const endSound = process.env.PACKETS ? followSound(LIVEKIT + 2, soundLog) : () => {};
   const running = [];
   const start = (name, program, args) => {
     // A server that starts anew writes on.
@@ -345,6 +387,7 @@ const run = async ([folder, separator, ...command]) => {
         DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
         FREEZE_FILE: freeze,
         MEDIA_LOG: join(data, 'livekit.log'),
+        ...(process.env.PACKETS ? { SOUND_LOG: soundLog } : {}),
         LINE_PORTS: `${LINE},${LIVEKIT}`,
         // The media server names this machine by its own addresses too.
         MEDIA_HOSTS: Object.values(networkInterfaces())
@@ -367,6 +410,7 @@ const run = async ([folder, separator, ...command]) => {
     throw error;
   } finally {
     clearInterval(watch);
+    endSound();
     service.closeAllConnections();
     service.close();
     bad?.server.closeAllConnections();
