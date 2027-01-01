@@ -69,3 +69,17 @@ struct KeptBack {
         if out { on = false } else if began, !whole { on = true }
     }
 }
+
+/// Whether sound and pictures have had a way in this call. Until then it is still
+/// connecting, also when the others are heard already; what comes later is a loss.
+struct Arrival {
+    private(set) var yes = false
+
+    /// `connected`: the media server is there, and with it the way in. `on`: the
+    /// user has something on. `out`: something of that has got out, which it does
+    /// only over a way that stands. Who has nothing on has come as far as anybody
+    /// by being connected.
+    mutating func look(connected: Bool, on: Bool, out: Bool) {
+        if connected, !on || out { yes = true }
+    }
+}

@@ -18,6 +18,9 @@ import { OwnControl } from './OwnControl';
 /** How long a reaction shows. */
 const REACTION_MS = 4_000;
 
+/** How long a call may take to get a way for sound and pictures before the user is told. */
+const ARRIVES_MS = 5_000;
+
 /** What the screen of the call shows. */
 export type Stage = {
   people: readonly Person[];
@@ -25,6 +28,8 @@ export type Stage = {
   reactions: Readonly<Record<string, string>>;
   /** The way to the media server is not there now, or not for what the user has on. */
   reconnecting: boolean;
+  /** A while has gone by, and sound and pictures have not had a way yet. */
+  connecting: boolean;
   /** The other person of the direct chat was called, and nobody has come yet. */
   awaited: boolean;
   /** They are rung now. */
@@ -43,6 +48,7 @@ const EMPTY: Stage = {
   people: [],
   reactions: {},
   reconnecting: false,
+  connecting: false,
   awaited: false,
   ringing: false,
 };
@@ -202,6 +208,7 @@ export class OwnCall implements RunningCall {
     const follow = () => this.ask({ what: 'blur', on: blursNow() });
     gone.signal.addEventListener('abort', settings.subscribe('callBlur', follow));
     const ring = params.dm ? 'ring' : 'notification';
+    this.arrives();
     await engine.start({
       call: this.id,
       account: this.account,
@@ -225,7 +232,7 @@ export class OwnCall implements RunningCall {
       return;
     }
     this.control.heard(state);
-    const { people, reconnecting, keptBack = false } = state;
+    const { people, reconnecting, keptBack = false, arrived = true } = state;
     const other = people.find(({ own }) => !own);
     if (this.calls && other) this.stage = { ...this.stage, answeredBy: other.id };
     this.calls &&= !other;
@@ -235,7 +242,8 @@ export class OwnCall implements RunningCall {
     this.stage = {
       ...this.stage,
       people,
-      reconnecting: reconnecting || keptBack,
+      // What was never there does not come back.
+      reconnecting: arrived && (reconnecting || keptBack),
       awaited,
       ringing,
     };
@@ -243,8 +251,22 @@ export class OwnCall implements RunningCall {
       this.connected = true;
       this.stopTimer('connect');
       this.events.onConnected();
+      // Now everybody is there to be seen, and it has its time again.
+      if (!this.stage.connecting) this.arrives();
+    }
+    if (this.connected && arrived) {
+      this.stopTimer('arrive');
+      this.stage = { ...this.stage, connecting: false };
     }
     this.changed();
+  }
+
+  /** Says so when it takes long. */
+  private arrives() {
+    this.after('arrive', ARRIVES_MS, () => {
+      this.stage = { ...this.stage, connecting: true };
+      this.changed();
+    });
   }
 
   private react(from: string, emoji: string) {
@@ -273,6 +295,7 @@ export class OwnCall implements RunningCall {
     this.started = false;
     this.control.stopped();
     this.stopTimer('connect');
+    this.stopTimer('arrive');
     this.error = reason;
     this.events.onError();
     this.changed();

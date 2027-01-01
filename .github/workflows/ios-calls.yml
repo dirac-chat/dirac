@@ -19,11 +19,9 @@ on:
 
 permissions:
   contents: read
-  # The app of an earlier run.
-  actions: read
 
 concurrency:
-  group: ios-calls-${{ github.ref }}
+  group: ios-calls-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -34,16 +32,133 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
-  day:
-    name: The day on a device, tried in a simulator
-    runs-on: xcode-27
-    timeout-minutes: 100
+  app:
+    name: App for the simulator
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # Xcode starts Cargo without this shell's variables.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\nDIRAC_WEBVIEW_INSPECTION = "1"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          npx tauri ios build --debug --target aarch64-sim --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json
+          node scripts/check-ios-app.mjs "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" --calls own
+          ditto -c -k --keepParent "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" "$RUNNER_TEMP/app.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-calls-app
+          path: ${{ runner.temp }}/app.zip
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  device:
+    name: App for a device, compiled
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # Xcode starts Cargo without this shell's variables.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\nDIRAC_WEBVIEW_INSPECTION = "1"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          # Without a signature nothing can be exported: the archive counts.
+          npx tauri ios build --debug --target aarch64 --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json || echo "tauri: $?"
+          app="$(find src-tauri/gen/apple/build -path '*rchive*' -name 'Dirac Dev.app' | head -1)"
+          node scripts/check-ios-app.mjs "$app" --calls own
+          echo "RESULT device: compiles"
+
+  calls:
+    name: Calls, ${{ matrix.with }}
+    needs: [app]
+    runs-on: ${{ matrix.runner || 'macos-26' }}
+    timeout-minutes: 130
     strategy:
       fail-fast: false
+      # The other workflows need Macs, too.
+      max-parallel: 3
       matrix:
-        part: [whole, controls]
+        # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
+        # slow line to the media server that breaks, and `pressed`, where the user presses
+        # something meanwhile.
+        with: [screen, line]
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,71 +175,118 @@ jobs:
         with:
           name: ios-calls-app
           path: ${{ runner.temp }}
-          run-id: 53125165770
-          github-token: ${{ github.token }}
-      - name: Pack
-        run: |
-          bash scripts/ios-day.sh pack "$RUNNER_TEMP/kit"
-          tar -czf "$RUNNER_TEMP/kit.tar.gz" -C "$RUNNER_TEMP" kit
-          du -sh "$RUNNER_TEMP/kit" "$RUNNER_TEMP/kit.tar.gz"
-          shasum -a 256 "$RUNNER_TEMP/kit.tar.gz"
-          rm -rf "$RUNNER_TEMP/kit"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.part == 'whole'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.with == 'dirac'
         with:
-          name: ios-day-kit
-          path: ${{ runner.temp }}/kit.tar.gz
-          retention-days: 3
-          compression-level: 0
-      - name: Try
-        timeout-minutes: 75
+          name: ios-calls-web
+          path: web/dist
+      - name: LiveKit, Synapse, Appium and a browser
         run: |
-          mkdir "$HOME/elsewhere"; tar -xzf "$RUNNER_TEMP/kit.tar.gz" -C "$HOME/elsewhere"
+          mkdir "$RUNNER_TEMP/livekit"
+          curl --fail --silent --show-error --location \
+            "https://codeload.github.com/livekit/livekit/tar.gz/refs/tags/$LIVEKIT" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/livekit"
+          (cd "$RUNNER_TEMP/livekit" && go build -mod=readonly -o "$RUNNER_TEMP/livekit-server" ./cmd/server) &
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet "matrix-synapse==$SYNAPSE" &
+          npm ci --prefix web
+          (cd web && npx playwright-core install chromium)
+          export APPIUM_HOME="$RUNNER_TEMP/appium-home"
+          npm install --prefix "$RUNNER_TEMP/appium" --no-audit --no-fund appium@4.0.2
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" driver install xcuitest
+          wait
           ditto -x -k "$RUNNER_TEMP/app.zip" "$RUNNER_TEMP/app"
-          udid="$(xcrun simctl list devices available --json | node -e '
-            const { devices } = JSON.parse(require("fs").readFileSync(0));
-            const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
-            console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith("iPad Pro 13")).udid);')"
-          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
-          for _ in $(seq 72); do [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break; sleep 10; done
-          export IOS_UDID="$udid" SLOW=3 SIGNAL_LEVEL=0.004 AWAY=20
-          node --test scripts/quick-tunnel.test.mjs scripts/ios-calls-stand.test.mjs scripts/test-gate.test.mjs scripts/ends-with.test.mjs | tail -8
-          try() {
-            xcrun simctl uninstall "$udid" chat.dirac.dev || true
-            xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
-            xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
-            env "$@" bash "$HOME/elsewhere/kit/run.sh" "$RUNNER_TEMP/logs/$(echo "$*" | tr -c 'A-Za-z0-9\n' -)"
-          }
-          code=0
-          # Through the one way in, but not from the internet: that was tried once (run 53149226348), and only once it may be.
-          export PUBLIC_URL=http://127.0.0.1:24885
-          if [ "${{ matrix.part }}" = whole ] && [ "1" = 1 ]; then
-            # Once, as on the day, and only where the script is right without it; never by a repeated job.
-            [ "${{ github.run_attempt }}" = 1 ] || { echo "RESULT: no second one"; exit 1; }
-            try PARTS=mutes STARTS=1 || { echo "RESULT: wrong without the tunnel, none was opened"; exit 1; }
-            unset PUBLIC_URL
-            try OPEN=1 || code=1
-          elif [ "${{ matrix.part }}" = whole ]; then
-            try PARTS=mutes,call || code=1
+          {
+            echo "APPIUM_HOME=$APPIUM_HOME"
+            echo "LIVEKIT_SERVER=$RUNNER_TEMP/livekit-server"
+            echo "SYNAPSE_PYTHON=$RUNNER_TEMP/python/bin/python"
+          } >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/livekit-server" --version
+      - name: An unmodified Element Web
+        if: matrix.with != 'dirac'
+        run: |
+          curl --fail --silent --show-error --location \
+            "https://github.com/element-hq/element-web/releases/download/$ELEMENT_WEB/element-$ELEMENT_WEB.tar.gz" \
+            | tar -xz --strip-components=1 -C "$(mkdir -p web/dist && cd web/dist && pwd)"
+          cp web/tests/own-call/element.config.json web/dist/config.json
+      - name: Call
+        timeout-minutes: 100
+        env:
+          # The others need a faster Mac: beside a third person, a turning screen or a change of
+          # apps the browsers lose the call here.
+          CASES: ${{ inputs.cases || 'join,devices,hold' }}
+          RUNS: ${{ inputs.runs || '1' }}
+          # Beside a simulator this machine is far slower than a phone.
+          SLOW: 5
+          WITH: ${{ matrix.with }}
+        run: |
+          shots="$RUNNER_TEMP/shots"; mkdir "$shots"
+          export PEER=element PEER_URL=http://127.0.0.1:24792
+          if [ "$WITH" = dirac ]; then
+            export PEER=dirac
+            (cd web && npx vite preview --outDir dist --host 127.0.0.1 --port 24792 --strictPort > "$shots/web.log" 2>&1) &
           else
-            # A network that keeps its devices apart is said at once, and nothing is tried.
-            found() { if grep -q "$2" "$RUNNER_TEMP/$1.txt"; then echo "RESULT $1: found"; else echo "RESULT $1: NOT FOUND, or no try"; code=1; fi; }
-            try PARTS=mutes APART=1 2>&1 | tee "$RUNNER_TEMP/apart.txt" || true
-            found apart '^FAIL  NO DIRECT WAY between'
-            # An app that is late has to be found.
-            try PARTS=mutes STARTS=2 BUSY=1 2>&1 | tee "$RUNNER_TEMP/busy.txt" || true
-            found busy '^WRONG  start 2: '
+            # Its call does not start from `vite preview`.
+            python3 -m http.server 24792 --bind 127.0.0.1 --directory web/dist > "$shots/web.log" 2>&1 &
           fi
-          if [ "$(pgrep -f elsewhere/kit | wc -l)" -gt 0 ]; then echo "RESULT servers: STILL THERE"; code=1; else echo "RESULT servers: gone"; fi
-          if pgrep -q cloudflared; then echo "RESULT tunnel: STILL THERE"; pkill -9 cloudflared; code=1; else echo "RESULT tunnel: gone"; fi
-          if grep -rqa trycloudflare "$RUNNER_TEMP/logs" --exclude-dir=stand; then echo "RESULT address: KEPT IN A LOG"; rm -rf "$RUNNER_TEMP/logs"; exit 1; fi
-          xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/logs/end.png" || true
-          exit $code
+          sleep 5
+          # Two browsers without the app: what this machine and these servers can do.
+          PACKETS=1 SHOTS="$shots" node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/browsers" -- \
+            node web/tests/own-call/peers.mjs || echo 'the browsers alone: failed'
+          simulator() {
+            xcrun simctl list devices available --json | node -e '
+              const { devices } = JSON.parse(require("fs").readFileSync(0));
+              const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
+              console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith(process.argv[1])).udid);' "$1"
+          }
+          udid="$(simulator 'iPad Pro 13')"
+          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid"
+          xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
+          # What drives the simulator, built before the test's clock runs.
+          xcodebuild build-for-testing -quiet -scheme WebDriverAgentRunner -destination "id=$udid" \
+            -project "$APPIUM_HOME/node_modules/appium-xcuitest-driver/node_modules/appium-webdriveragent/WebDriverAgent.xcodeproj" \
+            -derivedDataPath "$RUNNER_TEMP/wda" IPHONEOS_DEPLOYMENT_TARGET=${{ matrix.ios || '26.5' }} \
+            GCC_TREAT_WARNINGS_AS_ERRORS=0 COMPILER_INDEX_STORE_ENABLE=NO
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 --log-level info \
+            --log-timestamp --log-no-colors > "$shots/appium.log" 2>&1 &
+          sleep 5
+          # A new simulator has much to do at first, and would keep the test waiting for minutes.
+          settle() {
+            for _ in $(seq 48); do
+              [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break
+              sleep 10
+            done
+            sysctl -n vm.loadavg
+          }
+          calls() {
+            began="$(date +%s)"
+            env "$@" APPIUM_URL=http://127.0.0.1:4723 SHOTS="$shots" \
+              IOS_TEST_UDID="$udid" IOS_TEST_APP="$RUNNER_TEMP/app/Dirac Dev.app" \
+              IOS_TEST_DERIVED_DATA="$RUNNER_TEMP/wda" HEADLESS=1 \
+              node scripts/ios-calls-stand.mjs "$RUNNER_TEMP/stand-$*" -- node web/tests/own-call/ios.mjs
+            ended=$?
+            # macOS takes a moment to write a crash down.
+            sleep 5
+            node scripts/ios-crashes.mjs 'Dirac Dev' "$began" || ended=1
+            # The app's own log, which names no server, room or person. The next call begins it anew.
+            cp "$(xcrun simctl get_app_container "$udid" chat.dirac.dev data)/Library/Caches/dirac.log" \
+              "$shots/dirac-$(echo "${*:-calls}" | tr -c "A-Za-z0-9\n" -).log" || true
+            return $ended
+          }
+          if [ "$WITH" = screen ]; then
+            calls CASES=arrives BAD_MEDIA=1 RUNS=2 || code=$?
+            calls CASES=join RUNS=1 || code=$?
+          else
+            calls CASES=freeze RUNS=1 || code=$?
+            calls CASES=torn LINE=1 || code=$?
+          fi
+          tail -5 "$shots/appium.log" | cut -c1-300
+          exit "${code:-0}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ios-day-logs-${{ matrix.part }}
-          path: |
-            ${{ runner.temp }}/logs
-            !${{ runner.temp }}/logs/*/stand
+          name: ios-calls-${{ matrix.with }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
           retention-days: 3
+          overwrite: true

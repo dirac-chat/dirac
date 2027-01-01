@@ -46,6 +46,7 @@ class OwnCallView {
     this.shell = new OwnShell(view);
     this.stage = view.page.getByTestId('call-stage');
     this.notice = this.page.getByText('Reconnecting to the call…', { exact: true });
+    this.connects = this.page.getByText('Still connecting to the call…', { exact: true });
   }
 
   tile(user) {
@@ -832,6 +833,67 @@ await ownSuite((check) => {
     await eventually(() => own.notice.count(), 0);
     assert.deepEqual(await own.tiles(), before);
     assert.deepEqual(await own.unmarked(), []);
+  });
+
+  check(
+    'a call that gets no way at first says so, and never that it reconnects',
+    upright,
+    async (own, view) => {
+      await own.shell.set({ arrived: false });
+      await own.join(['me', ADA]);
+      const before = await own.tiles();
+      await own.mark();
+      // Alone or with everybody silent it is the same: only the way counts.
+      await own.shell.does('change', { keptBack: true });
+      await view.page.waitForTimeout(2_500);
+      assert.equal(
+        (await own.connects.count()) + (await own.notice.count()),
+        0,
+        'it may take a while'
+      );
+      await own.connects.waitFor({ timeout: 5_000 });
+      assert.equal(await own.notice.count(), 0);
+      const { height, y } = await own.connects.boundingBox();
+      const buttons = await view.button('End').boundingBox();
+      assert.ok(y + height < buttons.y, 'the buttons are free');
+      await own.shell.does('change', { keptBack: false, reconnecting: true });
+      assert.equal(await own.connects.count(), 1, 'it stays');
+      await view.page.waitForTimeout(1_500);
+      assert.equal(await own.notice.count(), 0, 'what was never there does not come back');
+      await own.shell.does('change', { reconnecting: false, arrived: true });
+      await eventually(() => own.connects.count(), 0);
+      await own.shell.does('change', { reconnecting: true });
+      await own.notice.waitFor();
+      assert.equal(await own.connects.count(), 0);
+      assert.deepEqual(await own.tiles(), before);
+      assert.deepEqual(await own.unmarked(), []);
+    }
+  );
+
+  check('one that is not even there says so beside its spinner', upright, async (own, view) => {
+    await own.shell.set({ fails: ['silent'] });
+    await view.button('Join').click();
+    await view.button('End').waitFor();
+    await view.page.waitForTimeout(3_000);
+    assert.equal(await own.connects.count(), 0, 'it may take a while');
+    await own.connects.waitFor({ timeout: 4_000 });
+    await own.shell.does('change', { joined: true, reconnecting: false, arrived: false });
+    await own.shell.does('people', ['me']);
+    await eventually(() => own.names().then((all) => all.length), 1);
+    assert.equal(await own.connects.count(), 1, 'it goes on where it is seen');
+    await own.shell.does('change', { arrived: true });
+    await eventually(() => own.connects.count(), 0);
+    await view.page.waitForTimeout(5_500);
+    assert.equal((await own.connects.count()) + (await own.notice.count()), 0);
+  });
+
+  check('one that gets its way in time says nothing', upright, async (own, view) => {
+    await own.shell.set({ arrived: false });
+    await own.join(['me']);
+    await view.page.waitForTimeout(2_000);
+    await own.shell.does('change', { arrived: true });
+    await view.page.waitForTimeout(4_500);
+    assert.equal((await own.connects.count()) + (await own.notice.count()), 0);
   });
 
   check('who comes takes the last place, and who goes leaves the order', upright, async (own) => {

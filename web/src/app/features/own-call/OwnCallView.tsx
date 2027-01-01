@@ -29,17 +29,20 @@ import * as css from './ownCall.css';
 /** A connection that is back within this is nothing to tell of. */
 const RECONNECTING_MS = 1_000;
 
-/** That the connection went and is being made again; everybody stays on the screen. */
-function Reconnecting({ call }: { call: OwnCall }) {
-  const { reconnecting } = useStage(call);
-  const shows = useLasting(reconnecting, RECONNECTING_MS);
+/** A call that has not had a way for sound and pictures yet. */
+const CONNECTING = 'Still connecting to the call…';
+
+/** That there is no connection yet, or that it went and is being made again; everybody stays on the screen. */
+function Connecting({ call }: { call: OwnCall }) {
+  const { connecting, reconnecting } = useStage(call);
+  const again = useLasting(reconnecting, RECONNECTING_MS);
   return (
     <Announced>
-      {shows && (
+      {(connecting || again) && (
         <div className={css.Notice}>
           <Spinner size="100" variant="Warning" />
           <Text as="span" size="L400" style={{ color: 'inherit' }}>
-            Reconnecting to the call…
+            {connecting ? CONNECTING : 'Reconnecting to the call…'}
           </Text>
         </div>
       )}
@@ -124,6 +127,8 @@ function Running({ call }: { call: OwnCall }) {
   const joined = useCallState(call, (one) => one.joined);
   const failed = !trying && message !== undefined;
   const shown = !!joined && !message;
+  const { connecting } = useStage(call);
+  const said = message ?? (connecting ? CONNECTING : undefined);
   const setRow = useSetAtom(callRowAtom);
   return (
     <Place people={shown}>
@@ -135,20 +140,20 @@ function Running({ call }: { call: OwnCall }) {
                 <div className={css.People}>
                   <Stage call={call} />
                 </div>
-                <Reconnecting call={call} />
+                <Connecting call={call} />
               </>
             ) : (
               <div ref={part} className={css.Message}>
                 {!failed && <Spinner size="600" variant="Secondary" />}
                 {/* There before there is a message, which is said as it appears. */}
                 <Announced>
-                  {message && (
+                  {said && (
                     <Text
                       size="L400"
                       align="Center"
                       style={failed ? { color: color.Critical.Main } : undefined}
                     >
-                      {message}
+                      {said}
                     </Text>
                   )}
                 </Announced>

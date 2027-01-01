@@ -201,6 +201,10 @@ final class CallMedia: NSObject {
     /// Whether all that the user has on gets out.
     var getsOut: Bool { getsOut(.voice, sendsVoice, voice) && getsOut(.picture, sendsPicture, picture) }
 
+    /// Whether anything that the user has on has got out since LiveKit last joined. It
+    /// is encrypted, and so counts, only once the way out stands.
+    var getsSomethingOut: Bool { sendsVoice && out.contains(.voice) || sendsPicture && out.contains(.picture) }
+
     private func getsOut(_ kind: Gate.Kind, _ on: Bool, _ track: Track?) -> Bool {
         !on || isPublished(track) && track?.isMuted == false && out.contains(kind)
             && publication(of: track)?.isMutedAtServer != true

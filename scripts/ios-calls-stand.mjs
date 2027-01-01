@@ -15,7 +15,8 @@
 // harm (bad-media-server.mjs), which the file has `move` the room, also to
 // `nowhere`, have all `rejoin`, or `unmute` what they published. With
 // BAD_MEDIA=plain it calls the tracks unencrypted as well, and with
-// BAD_MEDIA=disguised a microphone a screen, too. How many it did it to is then
+// BAD_MEDIA=disguised a microphone a screen, too. Told `late` it lets each offer of the app through
+// 7.5 seconds later (LiveKit gives up after ten) and harms nothing else, until it is told `prompt`. How many it did it to is then
 // in the file FREEZE_FILE.said; `republished` only asks how many tracks the app
 // published once more.
 // With LINE=1 the first account is sent to a port where the command itself has
@@ -413,6 +414,16 @@ const run = async ([folder, separator, ...command]) => {
       },
       unmute: () => bad.unmute('audio') + bad.unmute('video'),
       republished: () => bad.republished(),
+      late: () => {
+        bad.hold(0);
+        bad.late(7_500);
+        return 0;
+      },
+      prompt: () => {
+        bad.hold(0);
+        bad.late(0);
+        return 0;
+      },
     };
     const told = Object.entries(harm ?? {}).map(([word, act]) => [
       word,

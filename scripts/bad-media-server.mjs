@@ -12,16 +12,22 @@
 //   - `rejoin()` has everybody join anew, and `unmute(kind)` unmutes what they
 //     published last, once;
 //   - with `plain` it says that a track it was given encrypted is not, and with
-//     `disguised` that a microphone is an unencrypted screen as well.
+//     `disguised` that a microphone is an unencrypted screen as well;
+//   - from the track on that `ignore(which)` names, it never answers what is offered;
+//   - with `late(ms)` it gets each offer that much later, so that the way out stands later than the way in.
 //
 // Whoever listens at the server without the key must hear and see nothing of it.
 
 import http from 'node:http';
 import net from 'node:net';
-import { field, fields, frame, frames } from '../web/tests/support/signalling.mjs';
+import { asked, field, fields, frame, frames } from '../web/tests/support/signalling.mjs';
 
 export { fields, frame, frames };
 
+// Of a `SignalRequest`.
+const OFFER = 1;
+const ADD_TRACK = 4;
+// Of a `SignalResponse`.
 const TRACK_PUBLISHED = 6;
 const LEAVE = 8;
 const MUTE = 9;
@@ -59,6 +65,8 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disgu
   let hold = first;
   let known = false;
   let republished = 0;
+  let ignored = 0;
+  let waits = 0;
   const server = http.createServer((request, response) => {
     const { method, url: path, headers } = request;
     const to = http.request({ host: '127.0.0.1', port, method, path, headers }, (answer) => {
@@ -109,8 +117,19 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disgu
     const lines = headers.map((name, at) => `${name}: ${request.rawHeaders[at * 2 + 1]}`);
     const readable = lines.filter((line) => !/^sec-websocket-extensions:/i.test(line));
     target.write(`${request.method} ${request.url} HTTP/1.1\r\n${readable.join('\r\n')}\r\n\r\n`);
-    if (first.length > 0) target.write(first);
-    client.pipe(target);
+    let tracks = 0;
+    const resumes = /[?&]reconnect=(1|true)/.test(request.url ?? '');
+    const hears = asked((whole, data) => {
+      const said = data && fields(data);
+      if (said?.has(ADD_TRACK)) tracks += 1;
+      if (said?.has(OFFER) && ignored > 0 && (resumes || tracks >= ignored)) return;
+      const passes = () => target.writable && target.write(whole);
+      // What belongs to an offer may come before it: LiveKit's server keeps that for it.
+      if (said?.has(OFFER) && waits > 0) later(passes, waits);
+      else passes();
+    });
+    if (first.length > 0) hears(first);
+    client.on('data', hears);
 
     const read = frames((whole, data) => {
       const published = data && fields(data).get(TRACK_PUBLISHED);
@@ -170,6 +189,14 @@ export const badMediaServer = ({ port, hold: first = 3_000, plain = false, disgu
     hold: (ms, which = {}) => {
       hold = ms;
       known = which.known ?? false;
+    },
+    /** @param {number} which the how manieth track of a connection is the first whose offer gets no answer, nor does any once it is resumed; 0 for none */
+    ignore: (which) => {
+      ignored = which;
+    },
+    /** @param {number} ms by which each offer comes later from now on */
+    late: (ms) => {
+      waits = ms;
     },
     /** How many tracks a client published once more by the same connection. */
     republished: () => republished,

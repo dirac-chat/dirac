@@ -65,6 +65,7 @@ final class OwnCall {
     private var torn = Torn()
     private var quarrel = Torn()
     private var keptBack = KeptBack()
+    private var arrival = Arrival()
     private var tracks = Given<Track>()
     private var peers: [UInt32: Set<String>] = [:]
     private var people: [Person] = []
@@ -344,6 +345,9 @@ final class OwnCall {
                 whole: publisher?.ready == true && !stubborn,
                 out: (nothingOn || publisher?.getsOut == true) && !stubborn
             )
+            let before = arrival.yes
+            arrival.look(connected: publisher?.connected == true, on: !nothingOn, out: publisher?.getsSomethingOut == true)
+            if arrival.yes != before { log("there is a way for sound and pictures") }
             tellState()
         }
     }
@@ -378,6 +382,7 @@ final class OwnCall {
             "ringing": rings,
             "reconnecting": joined && publisher?.connected != true,
             "keptBack": keptBack.on,
+            "arrived": arrival.yes,
             "microphone": devices.on(.microphone),
             "camera": devices.on(.camera),
             "sound": devices.hears,

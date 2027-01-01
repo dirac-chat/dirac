@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
 import { test } from 'node:test';
+import { asked } from '../web/tests/support/signalling.mjs';
 import { badMediaServer, disguisedAsScreen, fields, frame, frames, left, moved, unencrypted, unmuted } from './bad-media-server.mjs';
 
 const bytes = (...all) => Buffer.from(all);
@@ -123,4 +125,47 @@ test('a published track is told late, unmuted after that, and the room is moved 
   assert.equal(bad.rejoin(), 1);
   await closed;
   assert.equal(got.at(-1)[0], 8);
+});
+
+/** A client at a harmful server: what it `says`, by the fields' numbers, and what of it has `passed`. */
+const passedThrough = async (t, prepare) => {
+  const passed = [];
+  const behind = http.createServer();
+  behind.on('upgrade', (_, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    socket.on('data', asked((_, data) => passed.push([...fields(data).keys()][0]))).on('error', () => {});
+    t.after(() => socket.destroy());
+  });
+  const listen = (server) => new Promise((done) => { server.listen(0, '127.0.0.1', () => done(server.address().port)); });
+  const bad = badMediaServer({ port: await listen(behind), nags: false });
+  prepare(bad);
+  const port = await listen(bad.server);
+  t.after(() => [behind, bad.server].forEach((one) => { one.closeAllConnections(); one.close(); }));
+  const socket = net.connect(port, '127.0.0.1');
+  t.after(() => socket.destroy());
+  socket.write('GET /rtc HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+  await new Promise((next) => { socket.once('data', next); });
+  // As a client sends them, masked with nothing but zeros.
+  const masked = (number) => {
+    const data = wrap(number, text(1, 'x'));
+    return Buffer.concat([bytes(0x82, 0x80 | data.length, 0, 0, 0, 0), data]);
+  };
+  return { passed, says: (...numbers) => socket.write(Buffer.concat(numbers.map(masked))) };
+};
+
+test('from the track that is named on, no offer gets through to be answered', async (t) => {
+  const { passed, says } = await passedThrough(t, (bad) => bad.ignore(2));
+  says(1, 4, 1, 4, 1, 3);
+  while (passed.length < 5) await new Promise((next) => { setTimeout(next, 10); });
+  await new Promise((next) => { setTimeout(next, 100); });
+  assert.deepEqual(passed, [1, 4, 1, 4, 3]);
+});
+
+test('an offer alone gets through later where that is asked for', async (t) => {
+  const { passed, says } = await passedThrough(t, (bad) => bad.late(200));
+  const from = Date.now();
+  says(1, 3, 2);
+  while (passed.length < 3) await new Promise((next) => { setTimeout(next, 10); });
+  assert.deepEqual(passed, [3, 2, 1]);
+  assert.ok(Date.now() - from >= 190);
 });

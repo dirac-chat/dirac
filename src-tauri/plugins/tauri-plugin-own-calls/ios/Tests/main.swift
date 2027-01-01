@@ -204,6 +204,23 @@ do {
 }
 
 do {
+    var one = Arrival()
+    one.look(connected: false, on: false, out: false)
+    check("a call without its server has not arrived", !one.yes)
+    one.look(connected: true, on: true, out: false)
+    check("nor one that only hears, as long as what is on never got out", !one.yes)
+    one.look(connected: false, on: true, out: true)
+    check("nor by what got out on a connection that is gone", !one.yes)
+    one.look(connected: true, on: true, out: true)
+    check("it has once something got out", one.yes)
+    one.look(connected: false, on: true, out: false)
+    check("and for good: what comes after is a loss", one.yes)
+    var silent = Arrival()
+    silent.look(connected: true, on: false, out: false)
+    check("who has nothing on needs the connection alone", silent.yes)
+}
+
+do {
     var one = HalfBack()
     check("all is published", (0 ..< 100).allSatisfy { _ in !one.look(signals: true, missing: 0) })
     check("a slow microphone has its time", (1 ..< HalfBack.times).allSatisfy { _ in !one.look(signals: true, missing: 1) })

@@ -51,6 +51,11 @@ export type EngineState = Devices & {
    * others can still be heard. One that does not say so knows of none.
    */
   keptBack?: boolean;
+  /**
+   * Sound and pictures have had a way in this call, whether or not anybody sends any. One that
+   * does not say so does not know.
+   */
+  arrived?: boolean;
   /** How often it was muted outside the page, where the page is not asked for that. */
   mutes?: number;
   /** The front camera, rather than the back one. */

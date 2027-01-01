@@ -27,6 +27,8 @@
 //                           which has to be seen;
 //                           returns, as `above`: whoever drops out of the call and comes back while their
 //                           media connection stays is shown with their picture again, only with PEER=element;
+//                           arrives, which needs BAD_MEDIA=1: a way out that stands later than the way in, of
+//                           which the app's page has to tell, and nothing where there is no wait;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn and pressed (what is pressed
 //                           while the line is torn), which need LINE_PORTS
@@ -613,6 +615,75 @@ try {
     await pause(2_000);
   };
 
+  const logged = (from) =>
+    appLog()
+      .slice(from)
+      .split('\n')
+      .map((line) => ({ at: Date.parse(line.slice(0, line.indexOf(' '))), line }))
+      .filter(({ at }) => at > 0);
+
+  if (cases.includes('arrives')) {
+    const STILL = 'Still connecting to the call…';
+    const AGAIN = 'Reconnecting to the call…';
+    // What the page says of its connection from now on, and when.
+    await it.js(
+      `const all = (window.__said = []);
+       const has = (text) => !!document.evaluate("//*[text()='" + text + "']", document, null, 9, null).singleNodeValue;
+       setInterval(() => {
+         const now = [...arguments].find(has) ?? '';
+         if (now !== (all.at(-1)?.now ?? '')) all.push({ at: Date.now(), now });
+       }, 50);`,
+      STILL,
+      AGAIN
+    );
+    await first.join();
+    for (let run = 1; run <= runs; run += 1) {
+      for (const late of [true, false]) {
+        await toMedia(late ? 'late' : 'prompt');
+        const before = appLog().length;
+        const from = await enter();
+        const line = (what) => {
+          const found = logged(before).find((one) => what.test(one.line));
+          return found && found.at - from;
+        };
+        const met = await orAgain(await everyoneDecodes(pair, from));
+        await pause(3_000);
+        const said = (await it.js('return window.__said;'))
+          .filter(({ at }) => at > from)
+          .map(({ at, now }) => [at - from, now]);
+        const connected = line(/media \d+ connected/);
+        const way = line(/there is a way for sound/);
+        const { [`phone<${first.name}`]: theirs, [`${first.name}<phone`]: ours } = met.times;
+        const [came, went, ...more] = said;
+        // Five seconds from the connection on; with a way before that there is nothing to tell.
+        const told = late
+          ? came?.[1] === STILL &&
+            came[0] > connected + 4_500 &&
+            went?.[1] === '' &&
+            Math.abs(went[0] - way) < 1_000 &&
+            // They were heard meanwhile, and that was no reason to say nothing.
+            theirs.sound < way &&
+            way > connected + 5_000
+          : said.length === 0;
+        // A slow Mac can need that long by itself.
+        const tooSlow = !late && way > connected + 4_500;
+        await shot(`arrives-${run}-${late ? 'late' : 'prompt'}`);
+        if (tooSlow) {
+          voids += 1;
+          step(`void arrives ${run}: the way out took ${way - connected} ms by itself`);
+        } else {
+          await note(
+            `arrives ${run}, ${late ? 'late' : 'prompt'}`,
+            told && more.length === 0 && met.worst < Infinity,
+            { said, connected, way, theirs, ours }
+          );
+        }
+        await leave();
+        await pause(2_000);
+      }
+    }
+    if (!(await first.gaveUp())) await first.leave();
+  }
   if (cases.includes('join')) {
     for (let run = 1; run <= runs; run += 1) {
       const from = await enter();
@@ -955,12 +1026,6 @@ try {
     await pause(2_000);
   }
   /** The app's log since `from` of it, each line with its time. */
-  const logged = (from) =>
-    appLog()
-      .slice(from)
-      .split('\n')
-      .map((line) => ({ at: Date.parse(line.slice(0, line.indexOf(' '))), line }))
-      .filter(({ at }) => at > 0);
   const at = (lines, what, from = 0) =>
     lines.find((one) => one.at >= from && one.line.includes(what))?.at;
   const isRed = async () => allOf('red')((await tileColors())[0]);

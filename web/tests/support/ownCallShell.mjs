@@ -111,6 +111,7 @@ export const playOwnShell = () => {
         joined: false,
         ringing: false,
         reconnecting: true,
+        arrived: shell.arrived,
         front: true,
         people: [],
       };
