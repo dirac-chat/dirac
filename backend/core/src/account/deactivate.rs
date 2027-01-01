@@ -336,7 +336,10 @@ impl Active {
     /// (`no_replay`; the token was refused, so nothing was done), and in a
     /// browser never after a redirect, which would send the password on.
     async fn send_deactivation(&self, params: DeactivateParams, asker: &Asker) -> Result<Sent> {
-        let config = RequestConfig::default().no_replay().timeout(PATIENCE);
+        let config = RequestConfig::default()
+            .no_replay()
+            .although_over()
+            .timeout(PATIENCE);
         let erase = params.erase;
         self.uia(asker)
             .run(|auth| async move {
@@ -365,6 +368,7 @@ impl Active {
             .with_request_config(
                 RequestConfig::default()
                     .disable_retry()
+                    .although_over()
                     .timeout(LOOK_PATIENCE),
             )
             .await;
@@ -440,7 +444,9 @@ pub(super) async fn settle_deletion(
     if wait > 0 {
         matrix_sdk::sleep::sleep(Duration::from_millis(wait)).await;
     }
-    if active.look().await == Look::Works {
+    // A session shown as ended asks for nothing by itself: the next start
+    // looks.
+    if !active.ended.get() && active.look().await == Look::Works {
         let settled = DeletionChange::Settled {
             sign_in: active.sign_in.clone(),
             ended_at,

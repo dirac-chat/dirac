@@ -957,6 +957,10 @@ pub(super) async fn retry_taken_over(room: &Room, along: &[OwnedTransactionId]) 
 /// as complete: what goes in an encrypted room asks for the room's members
 /// first, so that nobody removed meanwhile gets a key.
 pub(super) async fn release(active: Arc<Active>) {
+    // Not while the session is shown as ended since an earlier run: refused,
+    // each message would wait for the user, also where the homeserver was
+    // wrong.
+    active.client.http_client().until_session_valid().await;
     // No wait for the run's first sync here: every message that would go in
     // plaintext asks the homeserver about its room first, and one to a room
     // the account left is refused by the homeserver. What older versions

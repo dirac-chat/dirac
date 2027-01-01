@@ -647,6 +647,66 @@ async fn remember_refused_refresh(
     }
 }
 
+/// Where it is kept that a slot's session is shown as ended ([`Over`]).
+fn over_key(slot: &str) -> String {
+    format!("session-over/{slot}")
+}
+
+/// A session shown as ended, kept so that the next start shows it so at once
+/// and asks for nothing but whether it still is: on a phone each push may
+/// start the app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Over {
+    sign_in: String,
+    why: Why,
+    /// When it was last asked about, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<u64>,
+}
+
+impl Over {
+    /// What is kept of the session of `sign_in`, if it is over.
+    async fn load(host: &dyn Host, slot: &str, sign_in: &str) -> Option<Self> {
+        let kept = host.load(&over_key(slot)).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read whether the session is over");
+            None
+        })?;
+        let over: Self = serde_json::from_str(&kept).ok()?;
+        (over.sign_in == sign_in).then_some(over)
+    }
+
+    /// Keeps it, unless the slot holds another sign-in's session by now, or
+    /// none.
+    async fn keep(&self, host: &dyn Host, slot: &str) {
+        let _writer = session_writer(host, slot).lock_owned().await;
+        let current = host.load(&format!("session/{slot}")).await.ok().flatten();
+        let current = current.and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+        if current.is_none_or(|one| one.sign_in.as_deref() != Some(&self.sign_in)) {
+            return;
+        }
+        let Ok(json) = serde_json::to_string(self) else {
+            return;
+        };
+        if let Err(error) = host.save(&over_key(slot), &json).await {
+            tracing::warn!(%error, "could not keep that the session is over");
+        }
+    }
+
+    /// Whether it was asked about less than [`ENDED_RECHECK_BACK`] ago.
+    fn asked_recently(&self) -> bool {
+        let ago = self.asked.and_then(|at| now_ms().checked_sub(at));
+        ago.is_some_and(|ago| u128::from(ago) < ENDED_RECHECK_BACK.as_millis())
+    }
+
+    fn attention(&self) -> Attention {
+        if self.why.soft_logout == Some(true) {
+            Attention::SoftLogout
+        } else {
+            Attention::LoggedOut
+        }
+    }
+}
+
 /// Drops from the notes whatever is not of their safe shape, as an earlier
 /// build wrote it (with the homeserver's words or an error's text), and
 /// what a write of them cut short left beside them, which nothing takes in.
@@ -700,16 +760,135 @@ const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_secs(
 #[cfg(test)]
 const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_millis(120);
 #[cfg(not(test))]
-const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 #[cfg(test)]
 const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long after it was last asked about, at most, it is asked about again
+/// for somebody who comes back to the app.
+#[cfg(not(test))]
+const ENDED_RECHECK_BACK: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+#[cfg(test)]
+const ENDED_RECHECK_BACK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Has the session's watcher look whether a session shown as ended is taken
+/// again.
+pub(super) struct EndedAsks {
+    /// For a push: each is told once that is done, or not due.
+    pushes: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+    /// The network changed or is back: as when somebody comes back to the
+    /// app.
+    pub network: Arc<tokio::sync::Notify>,
+}
+
+impl Active {
+    /// Whether a push may ask the homeserver for anything: not while the
+    /// session is over. The homeserver may have been wrong about that, and
+    /// its pushes must get through then, also while nobody sees the app: so
+    /// it is asked about first, if that was not done for
+    /// [`ENDED_RECHECK_BACK`].
+    pub(super) async fn may_ask_for_push(&self, deadline: matrix_sdk::ruma::time::Instant) -> bool {
+        if !self.ended.get() {
+            return true;
+        }
+        let (sender, looked) = tokio::sync::oneshot::channel();
+        if self.ended_asks.pushes.send(sender).is_ok() {
+            let left = deadline.saturating_duration_since(matrix_sdk::ruma::time::Instant::now());
+            let _ = matrix_sdk::timeout::timeout(looked, left).await;
+        }
+        !self.ended.get()
+    }
+}
+
+/// What the session's watcher goes on for.
+enum Woken {
+    Change(std::result::Result<SessionChange, RecvError>),
+    /// The session is asked about again: it is time to, or for a push.
+    Ask(Option<tokio::sync::oneshot::Sender<()>>),
+}
+
+/// What asking about a session shown as ended came to.
+enum Look {
+    Valid,
+    Refused,
+    /// Nothing answered, or not as a homeserver does that works.
+    Unanswered,
+}
+
+/// When a session shown as ended is asked about again: also while nobody sees
+/// the app, as no message is told of until then, but not in the background of
+/// a phone, where pushes come. It is the one request made for such a session
+/// by itself.
+struct EndedRecheck {
+    pause: std::time::Duration,
+    /// When it was refused, or last asked about.
+    since: matrix_sdk::ruma::time::Instant,
+    /// Somebody may have come back to the app since, or the network has.
+    came_back: bool,
+}
+
+impl EndedRecheck {
+    fn after(pause: std::time::Duration) -> Self {
+        Self {
+            pause,
+            since: matrix_sdk::ruma::time::Instant::now(),
+            came_back: false,
+        }
+    }
+
+    /// The one after this, which came to `look`. Without an answer the
+    /// session may be valid all the time: it does not wait as long.
+    fn next(&self, look: &Look) -> Self {
+        let longest = match look {
+            Look::Unanswered => self.pause.max(ENDED_RECHECK_BACK),
+            Look::Valid | Look::Refused => ENDED_RECHECK_LONGEST,
+        };
+        Self::after((self.pause * 3).clamp(ENDED_RECHECK_FIRST, longest))
+    }
+
+    /// Returns when it is time to ask.
+    async fn due(
+        &mut self,
+        background: &mut watch::Receiver<bool>,
+        in_view: &mut watch::Receiver<usize>,
+        network: &tokio::sync::Notify,
+    ) {
+        let mut was_hidden = false;
+        loop {
+            let paused = *background.borrow_and_update();
+            let hidden = paused || *in_view.borrow_and_update() == 0;
+            self.came_back |= !hidden && was_hidden;
+            was_hidden = hidden;
+            let pause = if self.came_back {
+                self.pause.min(ENDED_RECHECK_BACK)
+            } else {
+                self.pause
+            };
+            let left = pause.saturating_sub(self.since.elapsed());
+            if !paused && left.is_zero() {
+                return;
+            }
+            let wait = async {
+                if paused {
+                    std::future::pending::<()>().await;
+                }
+                matrix_sdk::sleep::sleep(left).await;
+            };
+            tokio::select! {
+                () = wait => {}
+                Ok(()) = background.changed() => {}
+                Ok(()) = in_view.changed() => {}
+                () = network.notified() => self.came_back = true,
+            }
+        }
+    }
+}
 
 /// Whether the homeserver takes the session of `client` again: with a
 /// refresh token, by renewing it once more (whose success the session's
 /// watcher hears of as new tokens, stored first); without one, by asking
 /// who the access token belongs to. Neither ends anything: a refusal or no
 /// answer leaves the session as it is.
-async fn session_taken_again(client: &Client) -> bool {
+async fn session_taken_again(client: &Client) -> Look {
     let renews = client
         .session_tokens()
         .is_some_and(|tokens| tokens.refresh_token.is_some());
@@ -717,21 +896,40 @@ async fn session_taken_again(client: &Client) -> bool {
         let renewed =
             matrix_sdk::timeout::timeout(client.retry_rejected_refresh(), REFRESH_RECHECK_PATIENCE)
                 .await;
-        return matches!(renewed, Ok(Ok(())));
+        return match renewed {
+            Ok(Ok(())) => Look::Valid,
+            Ok(Err(error)) => match matrix_sdk::HttpError::RefreshToken(error).may_pass() {
+                true => Look::Unanswered,
+                false => Look::Refused,
+            },
+            Err(_) => Look::Unanswered,
+        };
     }
+    token_known(client).await
+}
+
+/// Whether the homeserver says that the access token of `client` is its
+/// user's. One that ran out is renewed first, if it can be, as for any other
+/// request; that the session is over is told as for one.
+async fn token_known(client: &Client) -> Look {
     let Some(user_id) = client.user_id().map(ToOwned::to_owned) else {
-        return false;
+        return Look::Refused;
     };
     let asked = matrix_sdk::timeout::timeout(
         std::future::IntoFuture::into_future(
             client
                 .send(matrix_sdk::ruma::api::client::account::whoami::v3::Request::new())
-                .with_request_config(at_once()),
+                .with_request_config(at_once().although_over()),
         ),
         REFRESH_RECHECK_PATIENCE,
     )
     .await;
-    matches!(asked, Ok(Ok(answer)) if answer.user_id == user_id)
+    match asked {
+        Ok(Ok(answer)) if answer.user_id == user_id => Look::Valid,
+        Ok(Err(error)) if error.may_pass() => Look::Unanswered,
+        Ok(_) => Look::Refused,
+        Err(_) => Look::Unanswered,
+    }
 }
 
 /// Whether a request of the backend's own that the homeserver answered with
@@ -783,6 +981,9 @@ async fn store_refreshed(
         .context("storing the refreshed session")?;
     if let Err(error) = host.remove(&refused_refresh_key(&slot)).await {
         tracing::warn!(%error, "could not clear the renewal refusal");
+    }
+    if let Err(error) = host.remove(&over_key(&slot)).await {
+        tracing::warn!(%error, "could not clear that the session is over");
     }
     Ok(())
 }
@@ -2117,6 +2318,9 @@ async fn erase_stored(
                 .await
                 .context("removing the settings kept here")?;
         }
+        host.remove(&over_key(slot))
+            .await
+            .context("erasing what was kept of the session's end")?;
         host.remove(&super::presence::idle_key(slot))
             .await
             .context("removing the account's idle")?;
@@ -2755,6 +2959,9 @@ impl Inner {
             .await?;
         let unsent = self.take_over_unsent(&client, &stored).await?;
         let changes = self.prepare_client(&client, &sign_in);
+        let over = Over::load(self.host.as_ref(), &self.slot, &sign_in).await;
+        // Restoring it asks the homeserver already.
+        client.http_client().set_session_over(over.is_some());
         client
             .restore_session(AuthSession::from(stored.auth.clone()))
             .await
@@ -2765,7 +2972,11 @@ impl Inner {
         {
             tracing::warn!(%error, "could not delete what replaced logins left");
         }
-        self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        // Taking them in waits for the homeserver: while the session is over
+        // they stay for the next start.
+        if over.is_none() {
+            self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        }
         self.activate(client, changes, sign_in, stored.stores, false)
             .await?;
         Ok(())
@@ -3963,6 +4174,10 @@ impl Inner {
         // Before anything opens a room's queue, which would start sending
         // what is stale.
         let queued = super::send_queue::prepare(&client).await;
+        // The session was over when the app last ran: it is asked about
+        // first, in the background once a push comes.
+        let over = Over::load(self.host.as_ref(), &self.slot, &sign_in).await;
+        client.http_client().set_session_over(over.is_some());
         let user_id = client
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
@@ -4020,6 +4235,8 @@ impl Inner {
         let settings =
             super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str(), fresh)
                 .await;
+        let (ended_asks, mut pushes_ask) = tokio::sync::mpsc::unbounded_channel();
+        let network_news = Arc::new(tokio::sync::Notify::new());
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),
@@ -4081,7 +4298,11 @@ impl Inner {
             membership_checks: Default::default(),
             witnessed: Default::default(),
             membership_writes: Default::default(),
-            ended: eyeball::SharedObservable::new(false),
+            ended: eyeball::SharedObservable::new(over.is_some()),
+            ended_asks: EndedAsks {
+                pushes: ended_asks,
+                network: network_news.clone(),
+            },
             unreachable: eyeball::SharedObservable::new(None),
             reach: eyeball::SharedObservable::new(super::stall::Reach::Well),
             queue_gate: Default::default(),
@@ -4187,8 +4408,8 @@ impl Inner {
             s.user_id = Some(user_id.to_string());
             s.device_id = client.device_id().map(|d| d.to_string());
             s.homeserver = Some(client.homeserver().to_string());
-            s.attention = None;
-            s.why_ended = None;
+            s.attention = over.as_ref().map(Over::attention);
+            s.why_ended = over.as_ref().map(|over| over.why.told());
         });
 
         active.show_stored_profile(self).await;
@@ -4261,7 +4482,7 @@ impl Inner {
             )));
         }
         let mut background = self.background.subscribe();
-        if !*background.borrow_and_update() {
+        if !*background.borrow_and_update() && over.is_none() {
             active.sync.start().await;
         }
         active.keep(spawn(super::brief::follow(active.clone(), background)));
@@ -4287,6 +4508,7 @@ impl Inner {
         let ended = active.ended.clone();
         let search = active.search.clone();
         let background = self.background.subscribe();
+        let mut in_view = active.in_view.subscribe();
         active.keep(spawn(async move {
             // A pair the homeserver refused already when the app started is
             // asked about again later than a newly refused one.
@@ -4325,6 +4547,10 @@ impl Inner {
                     Some(Attention::SoftLogout | Attention::LoggedOut)
                 );
                 if recovered {
+                    session_client.http_client().set_session_over(false);
+                    if let Err(error) = this.host.remove(&over_key(&this.slot)).await {
+                        tracing::warn!(%error, "could not clear that the session is over");
+                    }
                     ended.set(false);
                     this.update_summary(|summary| {
                         summary.attention = None;
@@ -4336,31 +4562,54 @@ impl Inner {
                 }
             };
             // While the session is shown as ended: when it is asked about
-            // again, and the pause after that.
-            let mut recheck: Option<std::time::Duration> = None;
+            // again.
+            let mut over = over;
+            let mut recheck = over
+                .is_some()
+                .then(|| EndedRecheck::after(std::time::Duration::ZERO));
+            // Only an earlier run was told so.
+            let mut told_before = over.is_some();
             let mut front = this.background.subscribe();
             loop {
-                let change = match recheck {
-                    Some(pause) if ended.get() => {
-                        tokio::select! {
-                            change = changes.recv() => Some(change),
-                            () = matrix_sdk::sleep::sleep(pause) => None,
-                            // The app came to the front or went away: asked
-                            // at once.
-                            Ok(()) = front.changed() => None,
-                        }
+                let due = async {
+                    match recheck.as_mut().filter(|_| ended.get()) {
+                        Some(recheck) => recheck.due(&mut front, &mut in_view, &network_news).await,
+                        None => std::future::pending().await,
                     }
-                    _ => Some(changes.recv().await),
                 };
-                let Some(change) = change else {
-                    if this.closing() {
-                        break;
+                let woken = tokio::select! {
+                    change = changes.recv() => Woken::Change(change),
+                    Some(push) = pushes_ask.recv() => Woken::Ask(Some(push)),
+                    () = due => Woken::Ask(None),
+                };
+                let change = match woken {
+                    Woken::Change(change) => change,
+                    Woken::Ask(push) => {
+                        if this.closing() {
+                            break;
+                        }
+                        let recently = over.as_ref().is_some_and(Over::asked_recently);
+                        if push.is_none() || ended.get() && !recently {
+                            if let Some(over) = &mut over {
+                                over.asked = Some(now_ms());
+                                over.keep(this.host.as_ref(), &this.slot).await;
+                            }
+                            let look = if told_before {
+                                token_known(&session_client).await
+                            } else {
+                                session_taken_again(&session_client).await
+                            };
+                            if matches!(look, Look::Valid) {
+                                told_before = false;
+                                recover().await;
+                            }
+                            recheck = recheck.map(|recheck| recheck.next(&look));
+                        }
+                        // The push is told by this: the session is back, or
+                        // is over as before.
+                        drop(push);
+                        continue;
                     }
-                    if session_taken_again(&session_client).await {
-                        recover().await;
-                    }
-                    recheck = recheck.map(|pause| (pause * 3).min(ENDED_RECHECK_LONGEST));
-                    continue;
                 };
                 match change {
                     Ok(SessionChange::TokensRefreshed) => {
@@ -4372,13 +4621,10 @@ impl Inner {
                     // Told again while it is shown as ended (each request
                     // the SDK still had under way, and each recheck that
                     // the homeserver refuses, says so): noted once.
-                    Ok(SessionChange::UnknownToken(data)) if !data.soft_logout && ended.get() => {}
+                    Ok(SessionChange::UnknownToken(_)) if ended.get() && !told_before => {}
                     Ok(SessionChange::UnknownToken(data)) => {
-                        let attention = if data.soft_logout {
-                            Attention::SoftLogout
-                        } else {
-                            Attention::LoggedOut
-                        };
+                        // Nothing of the account asks by itself from now on.
+                        session_client.http_client().set_session_over(true);
                         let refresh = session_client.published_refresh_rejection();
                         let why = Why {
                             at: now_ms(),
@@ -4388,8 +4634,15 @@ impl Inner {
                             refresh_unknown_token: refresh.map(|r| r.unknown_token),
                             error: None,
                         };
+                        let asked = over.take().and_then(|over| over.asked);
+                        let now = over.insert(Over {
+                            sign_in: sign_in.clone(),
+                            why,
+                            asked: asked.filter(|_| told_before),
+                        });
+                        told_before = false;
                         this.update_summary(|s| {
-                            s.attention = Some(attention);
+                            s.attention = Some(now.attention());
                             s.why_ended = Some(why.told());
                         });
                         let definitive = refresh.is_some_and(|one| one.unknown_token);
@@ -4424,35 +4677,35 @@ impl Inner {
                             }
                             note_why(host.as_ref(), &slot, why).await;
                         });
-                        if !data.soft_logout {
-                            // Nothing the server says will bring this session
-                            // back, and a sync left running asks again and
-                            // again.
-                            super::stop_sync(&sync).await;
-                            // What was queued stays: nothing of the account
-                            // goes before the user asks for it, and it goes
-                            // with the account's stores when they do.
-                            this.stop_uploads();
-                            // The SDK may leave its sync in an error state
-                            // for this: the session shows it as stopped.
-                            ended.set(true);
-                            // Nothing read before is shown on: the search
-                            // index's stamp moves on with it.
-                            search.narrowed();
-                        }
+                        // Also one that ran out (a soft logout): the SDK tells
+                        // of it only where there is nothing to renew it with,
+                        // or the renewal was refused.
+                        super::stop_sync(&sync).await;
+                        // What was queued stays: nothing of the account goes
+                        // before the user asks for it, and it goes with the
+                        // account's stores when they do.
+                        this.stop_uploads();
+                        // The SDK may leave its sync in an error state for
+                        // this: the session shows it as stopped.
+                        ended.set(true);
+                        // Nothing read before is shown on: the search index's
+                        // stamp moves on with it.
+                        search.narrowed();
                         // A homeserver or its auth service that is failing
                         // can refuse a session it takes again afterward: the
                         // session is asked about again and again, soon at
-                        // first, then less often, and when the app comes to
-                        // the front. A pair refused already when the app
-                        // started is asked about later.
-                        if !data.soft_logout {
-                            recheck = Some(if !definitive || may_recheck {
-                                ENDED_RECHECK_FIRST
-                            } else {
-                                ENDED_RECHECK_LATER
-                            });
-                            may_recheck = false;
+                        // first, then less often, and when somebody or the
+                        // network comes back. A pair refused already when the
+                        // app started is asked about later.
+                        recheck = Some(EndedRecheck::after(if !definitive || may_recheck {
+                            ENDED_RECHECK_FIRST
+                        } else {
+                            ENDED_RECHECK_LATER
+                        }));
+                        may_recheck = false;
+                        // Last, as storage may be slow.
+                        if let Some(over) = &over {
+                            over.keep(this.host.as_ref(), &this.slot).await;
                         }
                     }
                     // The channel holds a single change, and several requests
@@ -4545,9 +4798,10 @@ impl Inner {
         )));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();
-        active.keep(spawn(
-            async move { settling.settle_recovery_key_change().await },
-        ));
+        active.keep(spawn(async move {
+            settling.client.http_client().until_session_valid().await;
+            settling.settle_recovery_key_change().await
+        }));
         // An identity reset that the last run stopped before its recovery.
         let settling = active.clone();
         active.keep(spawn(async move { settling.settle_identity_reset().await }));
@@ -4995,6 +5249,7 @@ impl Inner {
             .with_request_config(
                 RequestConfig::default()
                     .disable_retry()
+                    .although_over()
                     .timeout(super::cache::reach_patience()),
             )
             .await
@@ -5205,11 +5460,17 @@ impl Inner {
             .clone()
             .ok_or_else(|| BackendError::internal("the stored session has no sign-in"))?;
         let changes = self.prepare_client(&client, &sign_in);
+        let over = Over::load(self.host.as_ref(), &self.slot, &sign_in).await;
+        client.http_client().set_session_over(over.is_some());
         client
             .restore_session(AuthSession::from(stored.auth))
             .await
             .context("restoring the session")?;
-        self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        // Taking them in waits for the homeserver: while the session is over
+        // they stay for the next start.
+        if over.is_none() {
+            self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        }
         super::cache::drop_positions(&client).await?;
         super::cache::check(&client, &dropped.kept).await?;
         // What the pre-fetch keeps for the account goes with the media cache.
@@ -6070,7 +6331,12 @@ pub(super) mod tests {
 
     /// An account started on what `host` stores, and how far it came.
     pub(in crate::account) async fn start_on(host: Arc<dyn Host>) -> (AccountBackend, Phase) {
-        let account = AccountBackend::new_with(host, "slot", Arc::new(Recorded::default()), false);
+        start_in(host, false).await
+    }
+
+    async fn start_in(host: Arc<dyn Host>, background: bool) -> (AccountBackend, Phase) {
+        let claims = Arc::new(Recorded::default());
+        let account = AccountBackend::new_with(host, "slot", claims, background);
         let mut phase = account.inner.phase.subscribe();
         let started = tokio::time::timeout(
             WAIT,
@@ -7333,6 +7599,8 @@ pub(super) mod tests {
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (account, active, dir, _) =
             signed_in_asking(|_| None, refusing_homeserver(refusing.clone())).await;
+        // Somebody sees the app.
+        active.in_view.send_replace(1);
         refusing.store(true, SeqCst);
         let _ = active.client.whoami().await;
         shown_ended(&account, true).await;
@@ -7356,6 +7624,318 @@ pub(super) mod tests {
         assert!(!active.ended.get(), "the session runs again");
         assert!(account.inner.summary.get().why_ended.is_none());
         drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session that ran out, with nothing to renew it, asks for nothing any
+    /// more: it is only asked about now and then, also while nobody sees the
+    /// app, but for the background of a phone, where a push has it asked
+    /// about. So it comes back where the homeserver was wrong.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_that_ran_out_asks_for_nothing_but_whether_it_is_over() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let over = Arc::new(AtomicBool::new(false));
+        let ran_out = over.clone();
+        let (account, active, dir, log) = signed_in_asking(
+            move |received| {
+                let refused = ran_out.load(SeqCst) && !received.path.ends_with("/versions");
+                refused.then(|| {
+                    (
+                        401,
+                        json!({
+                            "errcode": "M_UNKNOWN_TOKEN",
+                            "error": "Access token has expired",
+                            "soft_logout": true,
+                        }),
+                    )
+                })
+            },
+            |received| {
+                received.path.ends_with("/account/whoami").then(|| {
+                    (
+                        200,
+                        json!({ "user_id": "@me:example.org", "device_id": "DEVICE" }),
+                    )
+                })
+            },
+        )
+        .await;
+        active.in_view.send_replace(1);
+        over.store(true, SeqCst);
+        let _ = active.client.whoami().await;
+        let ended = async |ended: bool| {
+            tokio::time::timeout(WAIT, async {
+                while active.ended.get() != ended {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("never ended = {ended}"));
+        };
+        ended(true).await;
+        assert_eq!(
+            account.inner.summary.get().attention,
+            Some(Attention::SoftLogout)
+        );
+        // What was under way ends.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let asked = async || {
+            log.lock().unwrap().clear();
+            tokio::time::sleep(ENDED_RECHECK_LONGEST * 5).await;
+            let log = log.lock().unwrap();
+            let others: Vec<_> = log.iter().filter(|one| !one.contains("/whoami")).collect();
+            assert!(others.is_empty(), "{others:?}");
+            log.len()
+        };
+        let times = asked().await;
+        assert!((2..=6).contains(&times), "asked {times} times");
+
+        // A window that nobody sees goes on.
+        active.in_view.send_replace(0);
+        let times = asked().await;
+        assert!((2..=6).contains(&times), "asked {times} times unseen");
+        // In the background nothing is asked at all, whatever a window says.
+        account.set_background(true);
+        active.in_view.send_replace(1);
+        assert_eq!(asked().await, 0);
+
+        // A push asks whether it is over, and the next ones only after a
+        // while.
+        let push = crate::push::Push {
+            tag: "test".to_owned(),
+            room_id: Some("!hall:example.org".to_owned()),
+            event_id: Some("$news".to_owned()),
+            unread: None,
+            high_priority: true,
+        };
+        let pushed = async || {
+            log.lock().unwrap().clear();
+            // No notifier tells of it.
+            let patience = std::time::Duration::from_secs(5);
+            let deadline = matrix_sdk::ruma::time::Instant::now() + patience;
+            active.handle_push(&push, deadline).await;
+            std::mem::take(&mut *log.lock().unwrap())
+        };
+        let first = pushed().await;
+        assert!(
+            matches!(&first[..], [one] if one.contains("/whoami")),
+            "{first:?}"
+        );
+        assert_eq!(pushed().await.len(), 0);
+        // The homeserver was wrong: the push that finds out is fetched, and
+        // the session is back, out of sight as it is.
+        over.store(false, SeqCst);
+        tokio::time::sleep(ENDED_RECHECK_BACK).await;
+        let found = pushed().await;
+        assert!(found[0].contains("/whoami"), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .any(|one| one.contains("$news") || one.contains("%24news")),
+            "{found:?}"
+        );
+        assert!(!active.ended.get());
+
+        account.set_background(false);
+        // Over again, and wrong again: back also while nobody sees it.
+        over.store(true, SeqCst);
+        active.in_view.send_replace(0);
+        let _ = active.client.whoami().await;
+        ended(true).await;
+        over.store(false, SeqCst);
+        ended(false).await;
+        assert_eq!(account.inner.summary.get().attention, None);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The account's data after its session was shown as over and the app
+    /// closed, the log of its homeserver, and what makes that refuse the
+    /// session.
+    async fn ended_and_closed() -> (
+        Arc<DirHost>,
+        std::path::PathBuf,
+        fake::Log,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let refusing = Arc::new(AtomicBool::new(false));
+        let answer = refusing_homeserver(refusing.clone());
+        let (account, active, dir, log) = signed_in_asking(
+            |_| None,
+            move |received| {
+                // The login sets up as far as the device's keys.
+                let keys = match received.path.as_str() {
+                    "/_matrix/client/v3/keys/upload" => Some((
+                        200,
+                        json!({ "one_time_key_counts": { "signed_curve25519": 50 } }),
+                    )),
+                    "/_matrix/client/v3/keys/query" => Some((200, json!({ "device_keys": {} }))),
+                    "/_matrix/client/v3/keys/device_signing/upload" => {
+                        Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "no" })))
+                    }
+                    _ => None,
+                };
+                answer(received).or(keys)
+            },
+        )
+        .await;
+        // The homeserver has the device's keys, as it does of any that ran.
+        tokio::time::timeout(WAIT, async {
+            while !log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|one| one.contains("/keys/upload"))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            // And this device knows it.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        })
+        .await
+        .expect("the device's keys were uploaded");
+        refusing.store(true, SeqCst);
+        let _ = active.client.whoami().await;
+        shown_ended(&account, true).await;
+        let host = Arc::new(DirHost::new(&dir, "Dirac test"));
+        for _ in 0..500 {
+            if let Ok(Some(_)) = host.load(&over_key("slot")).await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        drop(active);
+        account.shutdown().await;
+        drop(account);
+        log.lock().unwrap().clear();
+        (host, dir, log, refusing)
+    }
+
+    /// A start after the session was shown as over shows it so at once, and
+    /// asks for nothing: on a phone each push may start the app. Once
+    /// somebody sees it, it is asked about first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_after_the_session_ended_asks_only_whether_it_is_over() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (host, dir, log, refusing) = ended_and_closed().await;
+        let start = async |background| {
+            let (account, phase) = start_in(host.clone(), background).await;
+            let Phase::Active(active) = phase else {
+                panic!("the account did not start");
+            };
+            (account, active)
+        };
+        // A phone has a new push token meanwhile.
+        let token = dirac_protocol::push::SetPushTokenParams {
+            platform: dirac_protocol::push::PushPlatform::Fcm,
+            app_id: "chat.dirac.dev".to_owned(),
+            token: Some("push-token".to_owned()),
+            gateway: None,
+            sandbox: false,
+            silent: false,
+            quiet: Vec::new(),
+        };
+        let has_token = |account: &AccountBackend| {
+            let accounts = [account.current_summary()];
+            let target = crate::account::pushers::Target::of_account(&token, &accounts, "slot");
+            account.set_push_target(Some(Arc::new(target.expect("a target"))));
+        };
+        let (account, active) = start(true).await;
+        has_token(&account);
+        assert!(active.ended.get());
+        let shown = account.inner.summary.get();
+        assert!(shown.attention.is_some() && shown.why_ended.is_some());
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let asked = std::mem::take(&mut *log.lock().unwrap());
+        assert!(asked.is_empty(), "{asked:?}");
+        // What was queued stays as it is.
+        let released = async |active: &Active, within| {
+            tokio::time::timeout(within, active.queue_gate.released())
+                .await
+                .is_ok()
+        };
+        assert!(!released(&active, std::time::Duration::ZERO).await);
+        let push = crate::push::Push {
+            tag: "test".to_owned(),
+            room_id: Some("!hall:example.org".to_owned()),
+            event_id: Some("$news".to_owned()),
+            unread: None,
+            high_priority: true,
+        };
+        let deadline = matrix_sdk::ruma::time::Instant::now() + WAIT;
+        active.handle_push(&push, deadline).await;
+        let asked = std::mem::take(&mut *log.lock().unwrap());
+        let about = |one: &String| one.contains("/whoami") || one.contains("/refresh");
+        assert!(!asked.is_empty() && asked.iter().all(about), "{asked:?}");
+        // Nothing that waits for the session holds the client, which a
+        // removal and the next run wait for.
+        let client = active.client.clone();
+        drop(active);
+        account.shutdown().await;
+        drop(account);
+        let patience = std::time::Duration::from_secs(5);
+        assert!(crate::account::cache::let_go(&client, patience).await);
+        drop(client);
+
+        // The homeserver takes it again, and the next start finds out. What
+        // is done once at a start is done then, the pusher among it.
+        refusing.store(false, SeqCst);
+        let (account, active) = start(false).await;
+        has_token(&account);
+        shown_ended(&account, false).await;
+        for path in ["/pushers", "/room_keys/version"] {
+            let asked = || log.lock().unwrap().iter().any(|one| one.contains(path));
+            tokio::time::timeout(WAIT, async {
+                while !asked() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{path} was not asked: {:?}", log.lock().unwrap()));
+        }
+        let first = log.lock().unwrap()[0].clone();
+        assert!(about(&first), "{first} before it was known to be valid");
+        assert_eq!(host.load(&over_key("slot")).await.unwrap(), None);
+        assert!(released(&active, WAIT).await);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same with keys of the account that an earlier run could not take
+    /// in: taking them in waits for the homeserver, and the start does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_after_the_session_ended_does_not_wait_for_kept_keys() {
+        use matrix_sdk::ruma::serde::{Base64, base64::Standard};
+        use std::sync::atomic::Ordering::SeqCst;
+        let (host, dir, _, refusing) = ended_and_closed().await;
+        let key = |byte: u8| {
+            let key = Base64::<Standard, _>::new([byte; 32]).encode();
+            key.trim_end_matches('=').to_owned()
+        };
+        let kept = host.load("session/slot").await.unwrap().expect("stored");
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        kept["secrets"] = json!({ "cross_signing": {
+            "master_key": key(1), "self_signing_key": key(2), "user_signing_key": key(3),
+        } });
+        let _: StoredSession = serde_json::from_value(kept.clone()).expect("kept keys");
+        host.save("session/slot", &kept.to_string()).await.unwrap();
+
+        let (account, phase) = start_on(host.clone()).await;
+        assert!(
+            matches!(phase, Phase::Active(_)),
+            "the account did not start"
+        );
+        drop(phase);
+        refusing.store(false, SeqCst);
+        shown_ended(&account, false).await;
+        // They wait for the next start.
+        let stored = host.load("session/slot").await.unwrap().expect("stored");
+        let stored: StoredSession = serde_json::from_str(&stored).unwrap();
+        assert!(stored.secrets.is_some());
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -7501,6 +8081,8 @@ pub(super) mod tests {
             refusing_homeserver(refusing.clone()),
         )
         .await;
+        // Somebody sees the app.
+        active.in_view.send_replace(1);
         refusing.store(true, SeqCst);
         let _ = active.client.whoami().await;
         shown_ended(&account, true).await;

@@ -448,6 +448,8 @@ pub(crate) struct Active {
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
     pub ended: SharedObservable<bool>,
+    /// See `auth::EndedAsks`.
+    ended_asks: auth::EndedAsks,
     /// Why the homeserver cannot be reached, found while the sync is
     /// offline or failing (`summary_task`), when it is a reason the user can
     /// act on.
@@ -2332,7 +2334,9 @@ impl Inner {
                 self.bound(bound).await?.refresh_profile().await?
             )),
             Request::SessionNetworkChanged(_) => op!({
-                self.bound(bound).await?.client.renew_sync();
+                let active = self.bound(bound).await?;
+                active.client.renew_sync();
+                active.ended_asks.network.notify_one();
                 reply::<dirac_protocol::SessionNetworkChanged>(())
             }),
             Request::SessionSyncStalls(_) => op!(reply::<dirac_protocol::SessionSyncStalls>(

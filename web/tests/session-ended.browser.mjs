@@ -298,11 +298,11 @@ const waitsForTheUser = async (page, userId, before, what, reason, since, onRelo
 /**
  * How a session refused for good is asked about again (ENDED_RECHECK_* in
  * backend/core/src/account/auth.rs): a first recheck `first` ms after the
- * refusal, each pause after it three times the one before, at most five
- * minutes. `first` is 2 s after a refusal while the app runs, 30 s for a pair
+ * refusal, each pause after it three times the one before, at most an hour.
+ * `first` is 2 s after a refusal while the app runs, 30 s for a pair
  * refused already when the app started.
  */
-const RECHECK_LONGEST_MS = 5 * 60_000;
+const RECHECK_LONGEST_MS = 60 * 60_000;
 const recheckPause = (first, nth) => Math.min(first * 3 ** nth, RECHECK_LONGEST_MS);
 
 /**
@@ -822,6 +822,35 @@ const cases = {
     await restartAccountWorker(page, before.slot);
     await row(page, room).waitFor(PATIENCE);
   },
+
+  /**
+   * The homeserver says for a while that the access token ran out. Meanwhile
+   * the app only asks now and then whether it is so, and nothing else; then
+   * the session goes on by itself.
+   */
+  expiredByMistake: async ({ page, gate, account, who, room }) => {
+    await signIn(page, account);
+    await row(page, room).waitFor(PATIENCE);
+    gate.mode = 'expireToken';
+    await page.getByTestId('session-ended').waitFor(PATIENCE);
+    // What was on its way ends.
+    await sleep(3000);
+    const from = gate.seen.length;
+    await sleep(15_000);
+    const asked = gate.seen.slice(from).filter((one) => !one.startsWith('OPTIONS '));
+    assert.ok(asked.length <= 2, `asked ${asked.length} times: ${asked.join(', ')}`);
+    assert.deepEqual(
+      asked.filter((one) => !/^GET .*\/account\/whoami$/.test(one)),
+      [],
+      'asked for something else'
+    );
+    gate.mode = 'pass';
+    await page.getByTestId('session-ended').waitFor({ state: 'detached', timeout: 90_000 });
+    const message = 'A message sent after the mistake';
+    await who.send(room, message);
+    await row(page, room).click(PATIENCE);
+    await page.getByTestId('timeline').getByText(message, { exact: true }).waitFor(PATIENCE);
+  },
 };
 
 const only = process.env.SESSION_ENDED_ONLY?.split(',');
@@ -841,7 +870,7 @@ try {
     // eslint-disable-next-line no-await-in-loop
     const gate = await tokenGate(homeserver, {
       refreshTokens: name === 'refreshRefused',
-      noRefreshTokens: name === 'tokenExpired',
+      noRefreshTokens: name === 'tokenExpired' || name === 'expiredByMistake',
       renewable: name === 'refreshRefusedOnce',
     });
     // eslint-disable-next-line no-await-in-loop

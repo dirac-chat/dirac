@@ -1052,6 +1052,9 @@ impl Active {
     ) -> PushOutcome {
         #[cfg(not(target_family = "wasm"))]
         self.pusher.pushed();
+        if !self.may_ask_for_push(deadline).await {
+            return failed(ErrorCode::Network, "the account's session is over");
+        }
         self.pushes.load_unread().await;
         // It comes before a brief sync, which holds the turn at the keys
         // that the fetch may need: such a sync ends first, waited for no

@@ -393,6 +393,7 @@ pub(crate) async fn carry_task(
     if !carries_on(host.as_ref()) {
         return;
     }
+    active.client.http_client().until_session_valid().await;
     if let Err(error) = carry_all(&active, host.as_ref(), &slot).await {
         tracing::warn!(%error, "could not carry the keys of a replaced device");
     }

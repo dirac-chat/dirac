@@ -31,6 +31,12 @@ impl Active {
         rooms: &CatchUpRooms,
         deadline: Instant,
     ) -> PushOutcome {
+        if !self.may_ask_for_push(deadline).await {
+            return PushOutcome::Failed(BackendError::new(
+                ErrorCode::Network,
+                "the account's session is over",
+            ));
+        }
         let rooms: Vec<OwnedRoomId> = match rooms {
             CatchUpRooms::Named(named) => named
                 .iter()

@@ -395,6 +395,8 @@ pub(super) async fn pusher_task(
 ) {
     let mut wait = RETRY_FIRST;
     loop {
+        // Refused, it would be set at the next start only.
+        active.client.http_client().until_session_valid().await;
         let target = token.borrow_and_update().clone();
         let again = match reconcile(&active, host.as_ref(), &slot, target.as_deref()).await {
             Reconciled::Done | Reconciled::Refused => {
