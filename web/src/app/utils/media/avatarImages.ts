@@ -29,6 +29,7 @@ const idleBytesLimit = (): number => {
     ? NATIVE_ANDROID_IDLE_BYTES
     : NATIVE_DESKTOP_IDLE_BYTES;
 };
+const DECODE_WAIT_MS = 10_000;
 const images = new Map<string, AvatarImage>();
 const loading = new Map<string, { client: MediaClient; promise: Promise<void> }>();
 const listeners = new Map<string, Set<() => void>>();
@@ -164,8 +165,15 @@ export const prepareAvatarImage = (
       const src = URL.createObjectURL(blob);
       image.src = src;
       let published = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await image.decode();
+        // Everybody who wants this picture waits for this one load.
+        await Promise.race([
+          image.decode(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Avatar decode timed out')), DECODE_WAIT_MS);
+          }),
+        ]);
         if (!current()) return;
         const bytes = blob.size + image.naturalWidth * image.naturalHeight * 4;
         images.set(key, { client, image, bytes, users: 0 });
@@ -173,6 +181,7 @@ export const prepareAvatarImage = (
         notify(key);
         scheduleTrim();
       } finally {
+        clearTimeout(timer);
         if (!published) {
           image.removeAttribute?.('src');
           URL.revokeObjectURL(src);

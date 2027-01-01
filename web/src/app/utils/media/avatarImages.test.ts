@@ -19,7 +19,9 @@ class FakeImage {
   naturalHeight = 1;
 
   // eslint-disable-next-line class-methods-use-this
-  decode = () => Promise.resolve();
+  decode(): Promise<void> {
+    return Promise.resolve();
+  }
 }
 (globalThis as unknown as Record<string, unknown>).Image = FakeImage;
 
@@ -46,11 +48,7 @@ test('a decoded picture is found only for the sign-in it was loaded for', async 
   const own = findAvatarImage(MXC, reader);
   assert.ok(own && 'image' in own, 'its own sign-in finds it');
   assert.equal(findAvatarImage(MXC, other), undefined, 'another signed-in account does not');
-  assert.equal(
-    findAvatarImage(MXC, again),
-    undefined,
-    'nor does a later sign-in of the same user'
-  );
+  assert.equal(findAvatarImage(MXC, again), undefined, 'nor does a later sign-in of the same user');
 });
 
 test('the smallest of the sign-in own pictures is the one found', async () => {
@@ -90,4 +88,32 @@ test('a load under way is waited for only by its own sign-in', async () => {
   await load;
   const done = findAvatarImage(pending, reader);
   assert.ok(done && 'image' in done);
+});
+
+test('a picture that is never decoded fails, and is loaded again when asked for again', async (t) => {
+  const { getAvatarImage, prepareAvatarImage } = await import('./avatarImages');
+  const key = JSON.stringify(['mxc://example.org/slow', 64, true, true, false, 'slow']);
+  const { decode } = FakeImage.prototype;
+  let asked = 0;
+  FakeImage.prototype.decode = () => {
+    asked += 1;
+    return asked === 1 ? new Promise(() => undefined) : Promise.resolve();
+  };
+  t.after(() => {
+    FakeImage.prototype.decode = decode;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const load = prepareAvatarImage(key, reader, picture);
+  const failed = assert.rejects(load, /timed out/);
+  while (!asked) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+  t.mock.timers.tick(10_000);
+  await failed;
+  assert.equal(getAvatarImage(key), undefined);
+  await prepareAvatarImage(key, reader, picture);
+  assert.ok(getAvatarImage(key));
 });
