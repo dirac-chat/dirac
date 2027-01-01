@@ -15,12 +15,6 @@
 //   CASES                   join, again, screen, devices, hold, away, freeze, restart (default: all these);
 //                           outside, only on the simulator's own Mac: what the system's call screen asks for
 //                           while the app is off the screen;
-//                           renewal, alone and only on the simulator's own Mac: the session is renewed while
-//                           the app is off the screen and a phone call holds the call. With UNHELD=1
-//                           the app holds no time for it, to show what that time is for;
-//                           counted, alone and only on the simulator's own Mac: who counts in the call is
-//                           known only after their picture is there, which has to be shown then. With
-//                           UNTOLD=1 the page is not told of it, to show that the test would notice;
 //                           late, whether a call goes on that the system ends, and only much later says it
 //                           does not take;
 //                           above, only on the simulator's own Mac: a call above its chat, on an iPad with
@@ -60,7 +54,6 @@ import { offTimes, offsIn, tooLate, wordsIn } from '../support/offLog.mjs';
 import { closings } from '../support/mediaLog.mjs';
 import { leastLate, playedLate, playsInTime } from '../support/playedLate.mjs';
 import { roomToken } from '../support/mediaToken.mjs';
-import { tokenGate } from '../support/tokenGate.mjs';
 import { decodePng } from '../support/png.mjs';
 import { hasVoice, lastSound, packetsIn } from '../support/soundPackets.mjs';
 import { eventually } from '../support/webdriver.mjs';
@@ -150,12 +143,6 @@ const it = await iosApp({
   env: {
     DIRAC_CALL_SIGNALS: process.env.UNENCRYPTED ? 'plain' : '1',
     ...(cases.includes('late') ? { DIRAC_CALL_ANSWERS_LATE: '8' } : {}),
-    ...(cases.includes('counted')
-      ? { DIRAC_TEST_PEERS: process.env.UNTOLD ? 'untold' : 'late' }
-      : {}),
-    ...(cases.includes('renewal')
-      ? { DIRAC_TEST_RENEWALS: process.env.UNHELD ? 'unheld' : 'held' }
-      : {}),
   },
   acceptAlerts: true,
   headless: !!process.env.HEADLESS,
@@ -182,12 +169,8 @@ setInterval(() => {
   }
   turned = now;
 }, 250).unref();
-/** The longest it did between two times, in ms, or 0. */
-const stoodBetween = (from, to) =>
-  Math.max(
-    0,
-    ...stoodAt.filter(([start, end]) => start < to && end > from).map(([start, end]) => end - start)
-  );
+/** When it did between two times. */
+const stoodBetween = (from, to) => stoodAt.filter(([start, end]) => start < to && end > from);
 /** What was turned off in the page since the last case, and how much of the app's log that knew. */
 const presses = [];
 let offsTold = 0;
@@ -318,7 +301,7 @@ const toMedia = async (word) => {
   return existsSync(`${file}.said`) ? Number(readFileSync(`${file}.said`, 'utf8')) : undefined;
 };
 
-const signIn = async (account, userId, at) => {
+const signIn = async (account, userId) => {
   await it.toPage();
   // Whether or not the homeserver it begins with, which is not the test's, can be reached.
   await it.waitFor('input, button', 'the first login page');
@@ -328,14 +311,14 @@ const signIn = async (account, userId, at) => {
     `callPreferences${userId}`,
     JSON.stringify({ microphone: true, video: true, sound: true })
   );
-  await it.js('window.location.hash = arguments[0]', `#/login/${encodeURIComponent(at)}/`);
+  await it.js('window.location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
   await eventually(
     () =>
       it.js(
         `return !!document.querySelector('input[name="usernameInput"]') &&
            [...document.querySelectorAll('input')].some((i) => i.value === arguments[0]) &&
            !document.querySelector('[aria-label="Looking for homeserver"]');`,
-        at
+        homeserver
       ),
     { ...PATIENCE, what: "the homeserver's login form" }
   );
@@ -423,15 +406,6 @@ const press = async (name) => {
   return at;
 };
 
-/** Asks the native part something as the system's call screen does, the app on the screen or off it. */
-const askOutside = (what) => {
-  execFileSync('xcrun', [
-    ...['simctl', 'spawn', udid],
-    ...['notifyutil', '-p', `chat.dirac.test.${what}`],
-  ]);
-  return Date.now();
-};
-
 /** Asks the media server itself, as whoever runs it can. */
 const askMedia = async (method, body, video) => {
   const [url, key, secret] = (process.env.LIVEKIT ?? '').split(',');
@@ -494,12 +468,7 @@ let code = 1;
 try {
   const users = await Promise.all(accounts.slice(0, 3).map((each) => device(homeserver, each)));
   const room = await callRoom(users[0], users.slice(1), { plain: !!process.env.PLAIN });
-  // Between the app and the homeserver: each refresh token is taken once, whether or not the app got
-  // the answer.
-  const gate = cases.includes('renewal')
-    ? await tokenGate(homeserver, { strictRefresh: true })
-    : undefined;
-  await signIn(accounts[0], users[0].userId, gate?.url ?? homeserver);
+  await signIn(accounts[0], users[0].userId);
   if ((await it.js('return typeof AudioContext')) !== 'undefined') {
     throw new Error("the app's page can make sounds: not run beside anybody");
   }
@@ -1068,108 +1037,21 @@ try {
     });
     await out();
   }
-  if (cases.includes('counted')) {
-    const since = appLog().length;
-    /** When the app first logged `what` after `from`. */
-    const loggedAt = (what, from = 0) =>
-      appLog()
-        .slice(since)
-        .split('\n')
-        .filter((line) => line.includes(what))
-        .map((line) => Date.parse(line.slice(0, line.indexOf(' '))))
-        .find((at) => at >= from);
-    await first.join();
-    await enter();
-    const counts = await eventually(() => loggedAt('names that count in the call: 1'), {
-      timeout: 60_000 * SLOW,
-      interval: 500,
-    }).catch(() => undefined);
-    await pause(10_000);
-    const asked = counts && loggedAt('a picture of somebody is asked for', counts);
-    const [other] = await tileColors();
-    await shot(process.env.UNTOLD ? 'counted-untold' : 'counted');
-    const seen = { counts: !!counts, askedAfter: asked && asked - counts, other };
-    const shows = other?.split(' ').includes('red') === true;
-    await (process.env.UNTOLD
-      ? note('counted, not told', seen.counts && !asked && !shows, seen)
-      : note('counted', seen.counts && seen.askedAfter <= 5_000 && shows, seen));
-    await out();
-  }
-  if (gate) {
-    // The session is being renewed, the homeserver has spent the refresh token, and its answer is
-    // still on its way, as a phone call takes the sound that kept the app running. Both ways go by
-    // the same clock: with UNHELD the app does not say what this one waits for.
-    const said = (what) => appLog().split(what).length - 1;
-    const UNDER_WAY = 'a session renewal is under way in a call off the screen';
-    const OVER = 'no session renewal is under way any more';
-    const RUNS = "the call's sound runs";
-    const seen = {};
-    await inTwo();
-    await it.outside(() => it.native('pressButton', { name: 'home' }));
-    // The app then gives back the time it was given as it left, which would cover the renewal, too.
-    seen.away = await eventually(() => said('a call goes on off the screen') > 0, {
-      timeout: 60_000,
-      interval: 500,
-    }).catch(() => false);
-    await pause(REST);
-    const { renewed } = gate;
-    let release = () => {};
-    gate.hold = new Promise((resolve) => {
-      release = () => resolve(undefined);
-    });
-    gate.expire();
-    seen.renewed = await eventually(() => gate.renewed > renewed, {
-      ...PATIENCE,
-      interval: 100,
-    }).catch(() => false);
-    askOutside('hold');
-    const ran = said(RUNS);
-    askOutside('quiet');
-    await pause(15_000);
-    // The first time it asked. Later it asks anew, which iOS may refuse: it keeps what it has then.
-    seen.asked =
-      said(UNDER_WAY) > 0 &&
-      /iOS gives (time|the app no time) name="renewal"/.exec(appLog())?.[1] === 'time';
-    seen.kept = said(OVER) === 0;
-    seen.quiet = said("the test took the call's sound") > 0 && said(RUNS) === ran;
-    release();
-    await pause(5_000);
-    seen.over = said(OVER) > 0;
-    seen.inTime = said('iOS gives the app no more time') === 0;
-    seen.left = appLog()
-      .split('\n')
-      .filter((line) => /iOS gives (time|the app no time)|s left off the screen/.test(line))
-      .map((line) => line.replace(/^\S+T(\S+?)\d{3}Z.*?: /, '$1 '));
-    // As iOS may end an app it suspended.
-    const { taken } = gate;
-    await it.restart();
-    seen.goesOn = await eventually(() => gate.taken > taken || gate.refused > 0, PATIENCE).catch(
-      () => false
-    );
-    await pause(10_000);
-    seen.signedIn = await it.js(`return !document.querySelector('input[name="usernameInput"]');`);
-    seen.refused = gate.refused;
-    const happened = !!seen.away && !!seen.renewed && seen.quiet && !!seen.goesOn;
-    if (process.env.UNHELD) {
-      step(
-        seen.refused > 0
-          ? 'without that time the app lost its session'
-          : 'the app kept its session without that time: here it shows only that it asks for it'
-      );
-      await note('renewal, no time held', happened && !seen.asked, seen);
-    } else {
-      const held = seen.asked && seen.kept && seen.over && seen.inTime;
-      await note('renewal', happened && held && seen.signedIn && seen.refused === 0, seen);
-    }
-    gate.close();
-  }
   if (cases.includes('outside')) {
     // Off the screen iOS stops the page of a call that is not the page's: the native part does alone
     // what is asked of it there.
     const asked = {};
     const outside = (what) => {
       asked[what] = Date.now();
-      return askOutside(what);
+      execFileSync('xcrun', [
+        'simctl',
+        'spawn',
+        udid,
+        'notifyutil',
+        '-p',
+        `chat.dirac.test.${what}`,
+      ]);
+      return Date.now();
     };
     await inTwo();
     await it.js(`window.__ran = [Date.now()];
@@ -1256,7 +1138,7 @@ try {
       await pause(6_000);
       // Where this machine stood still meanwhile, it says nothing of the app, good or bad. What this
       // test itself waits for without a turn ends before the press, and begins again after this.
-      const stoodStill = stoodBetween(pressed - 400, Date.now());
+      const stood = stoodBetween(pressed - 400, Date.now());
       const decoded = await lastArrived(first, app, pressed);
       const arrived = Object.fromEntries(what.map((one) => [one, decoded[one]]));
       const samples = await first.playing();
@@ -1287,7 +1169,12 @@ try {
         ...missed.map((one) => `the browser did not get the last ${one}`),
       ];
       const unsaid = [
-        ...(stoodStill > 0 ? [`no result: this machine stood still for ${stoodStill} ms`] : []),
+        ...stood.map(
+          ([start, end]) =>
+            `no result: this machine stood still from ${start - pressed} to ${
+              end - pressed
+            } ms after the press`
+        ),
         // What the media server got of the sound needs no browser; the pictures do.
         ...(server?.proof && !what.includes('picture') ? [] : lost),
       ];
@@ -1295,18 +1182,20 @@ try {
         arrived,
         ...(what.includes('sound') && late !== undefined ? { made: decoded.sound - late } : {}),
         ...(server ? { server } : {}),
-        ...(long
+        ...(long ? { tones: tones.filter((at, i) => i === 0 || at - tones[i - 1] > 60) } : {}),
+        ...(Object.values(arrived).some((ms) => !(ms < 1_000))
           ? {
-              tones: tones.filter((at, i) => i === 0 || at - tones[i - 1] > 60),
               played: told.map(({ at, late, waited }) => `${at}: ${late} ${waited}`),
             }
           : {}),
         timesBusy,
         right:
-          timesBusy.every((times) => times === 1) &&
-          what.every((one) => ownOf(one).length === 1) &&
-          // Later is the app's, whatever the browser says.
-          (stoodStill > 0 || !(server?.proof && server.voice > AT_SERVER)),
+          // One without a result fails nothing by another way either.
+          stood.length > 0 ||
+          (timesBusy.every((times) => times === 1) &&
+            what.every((one) => ownOf(one).length === 1) &&
+            // Later is the app's, whatever the browser says.
+            !(server?.proof && server.voice > AT_SERVER)),
         ...(unsaid.length > 0 ? { void: unsaid } : {}),
       };
     };

@@ -88,7 +88,8 @@ const timesIn = (packets) =>
   });
 
 /**
- * Whether a voice goes through these packets: the sizes of those of silence are all the same.
+ * Whether a voice goes through these packets: silence soon sends only a few in a second, and the sizes
+ * of those before are all the same.
  *
  * @param {{ bytes: number }[]} packets
  */

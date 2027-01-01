@@ -161,10 +161,7 @@ enum CallSound {
             try AudioManager.shared.setEngineAvailability(
                 on ? AudioEngineAvailability(isInputAvailable: records, isOutputAvailable: true) : .none
             )
-            // Off the screen the sound is what keeps the app running.
-            let app = UIApplication.shared
-            let left = !on && app.applicationState == .background ? ", \(Int(min(app.backgroundTimeRemaining, 9_999))) s left off the screen" : ""
-            log(on ? "the call's sound runs" : "the call's sound rests\(left)")
+            log(on ? "the call's sound runs" : "the call's sound rests")
         } catch {
             log("the call's sound did not follow the system")
         }
