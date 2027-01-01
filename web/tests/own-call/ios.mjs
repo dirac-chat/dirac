@@ -1071,7 +1071,7 @@ try {
         // It puts it back by itself at once: that waits until the app knows that they are gone.
         const context = first.page.context();
         const puts = (url) => decodeURIComponent(url.pathname).includes(`/state/${MEMBER}/`);
-        let letThrough;
+        let letThrough = (_) => {};
         const through = new Promise((resolve) => {
           letThrough = resolve;
         });

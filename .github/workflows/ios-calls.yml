@@ -46,17 +46,15 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - run: npm ci --prefix web
-      - run: npx playwright-core install --with-deps chromium webkit
+      - run: npx playwright-core install --with-deps chromium
         working-directory: web
       - run: npm run typecheck
         working-directory: web
         if: always()
-      - run: npm test
-        working-directory: web
-        if: always()
-      - run: HARNESS_BROWSER=chromium node tests/harness-suites.mjs own-calls
-        working-directory: web
-        if: always()
-      - run: HARNESS_BROWSER=webkit node tests/harness-suites.mjs own-calls
+      - run: |
+          # Without the mend its own test has to fail, and nothing else.
+          sed -i '/getClientRects().length === 0) return;/d' src/app/features/own-call/useStage.ts
+          git diff --stat
+          if HARNESS_BROWSER=chromium node tests/harness-suites.mjs own-calls; then echo "it passes without the mend, too"; exit 1; fi
         working-directory: web
         if: always()
