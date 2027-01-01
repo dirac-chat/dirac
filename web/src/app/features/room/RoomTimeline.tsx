@@ -434,6 +434,7 @@ export function RoomTimeline(props: RoomTimelineProps) {
   };
 
   const { place } = viewPlace;
+  const isReady = status === 'ready';
   const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
   return (
     <ShownEventsContext.Provider value={shownEvents}>
@@ -442,7 +443,7 @@ export function RoomTimeline(props: RoomTimelineProps) {
         contentRef={contentRef}
         place={place}
         onScroll={scrolling.handleScroll}
-        isLoading={status !== 'ready' || searching}
+        isLoading={!isReady || searching}
         isPlaced={viewPlace.positioned}
         isLive={live}
         over={
@@ -472,7 +473,7 @@ export function RoomTimeline(props: RoomTimelineProps) {
         {opening.showPlaceholders && (
           <OlderPlaceholders
             messageLayout={messageLayout}
-            observe={status === 'ready' ? opening.watchOlder : undefined}
+            observe={isReady ? opening.watchOlder : undefined}
           />
         )}
         <TimelineRows
@@ -492,7 +493,10 @@ export function RoomTimeline(props: RoomTimelineProps) {
           ctx={ctx}
         />
         {opening.showNewerPlaceholder ? (
-          <NewerPlaceholder messageLayout={messageLayout} observe={opening.watchNewer}>
+          <NewerPlaceholder
+            messageLayout={messageLayout}
+            observe={isReady ? opening.watchNewer : undefined}
+          >
             {spaceBelow}
           </NewerPlaceholder>
         ) : (

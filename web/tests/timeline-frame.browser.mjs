@@ -95,8 +95,7 @@ const countRows = ({ page }) =>
     const count = (fiber) => {
       const before = fiber.alternate;
       const { item, ctx } = fiber.memoizedProps ?? {};
-      if (item && ctx && typeof fiber.type !== 'string' && fiber.flags & DRAWN)
-        page.rowsDrawn += 1;
+      if (item && ctx && typeof fiber.type !== 'string' && fiber.flags & DRAWN) page.rowsDrawn += 1;
       // The same children as before: nothing below was looked at.
       if (before && before.child === fiber.child) return;
       for (let child = fiber.child; child; child = child.sibling) count(child);
@@ -564,6 +563,41 @@ await mainViewSuite((check) => {
     await view.sees(view.message('Oak or pine?'));
     assert.match(await address(view), /thread=/);
   });
+
+  check(
+    'no rows come and go below while the messages are cut off',
+    { at: `/home/${TRAIL}` },
+    async (view) => {
+      await view.sees(view.message('Trail note 260'));
+      const first = view.timeline.getByText('Created by');
+      await eventually(async () => {
+        await view.wheel(-20_000);
+        return view.inSight(first);
+      }, true);
+      const toCome = view.timeline.locator('[data-newer-placeholder]');
+      await toCome.waitFor({ state: 'attached' });
+      await view.settled('');
+      const rows = () =>
+        view.timeline
+          .locator('[data-message-id]')
+          .evaluateAll((all) => all.map((row) => row.getAttribute('data-message-id')));
+      const before = await rows();
+      assert.ok(!before.includes('$note-260'), 'the newest is not among them');
+      await view.world('cutOff', TRAIL);
+      await eventually(() => view.world('followed', TRAIL), 0);
+      await eventually(async () => {
+        await view.wheel(3_000);
+        return view.inSight(toCome);
+      }, true);
+      await view.page.waitForTimeout(500);
+      assert.deepEqual(await rows(), before);
+      await view.world('resume', TRAIL);
+      await eventually(async () => {
+        await view.wheel(3_000);
+        return view.inSight(view.message('Trail note 260'));
+      }, true);
+    }
+  );
 
   check(
     'the way to the unread messages is offered to each account',
