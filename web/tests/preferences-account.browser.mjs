@@ -10,7 +10,7 @@ import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { largestGap } from './support/mainView.mjs';
 import { MIKA, OWL, flip, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 import { takeCut } from './support/takeCut.mjs';
-import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const {
   ROOM,
@@ -1473,6 +1473,7 @@ check('Account: without a clear answer nothing is said to be deleted', async (vi
   await window_.getByText('leaves all its rooms', { exact: false }).waitFor();
   // A failure nobody understands is no answer either.
   await inWorld(page, `world.refuse('account.deactivate', 'The connection broke')`);
+  await settled(page);
   await press('Delete account');
   await window_.getByText('Dirac does not know whether', { exact: false }).waitFor();
   await answers(page, { t: 'unknown', look: 'sessionEnded' }, 'sessionEnded');
