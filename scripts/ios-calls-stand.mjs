@@ -20,6 +20,10 @@
 // published once more.
 // With LINE=1 the first account is sent to a port where the command itself has
 // something that leads to the media server: LINE_PORTS names both.
+// With PUBLIC_URL all three are also behind one port of this machine (GATE), for whatever leads from
+// that address to it: an iPad is no part of this machine, and the app talks to it over https alone.
+// The accounts are still made, and everything else asked, from here. Sound and pictures go to this
+// machine's own addresses. The command finds the address in APP_HOMESERVER.
 // MEDIA_LOG is where that server writes why it let somebody go.
 // In the folder SHOTS it keeps what both servers wrote, and how busy the machine
 // was, without a person, room, device, address, key or token (serverLog.mjs).
@@ -34,6 +38,7 @@ import {
   appendFileSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { loadavg, networkInterfaces } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +52,7 @@ const SERVICE = 24090;
 const LIVEKIT = 24880;
 const BAD_MEDIA = 24883;
 const LINE = 24884;
+export const GATE = 24885;
 const NAME = 'calls.test';
 
 /**
@@ -87,6 +93,52 @@ export const callService = ({ homeserver, livekit, key, secret }) =>
     }
   });
 
+/** The port behind the gate that answers for `path`, or none: nobody makes accounts from outside. */
+export const behindGate = (path) => {
+  const { pathname } = new URL(path, 'http://gate');
+  if (pathname === '/sfu/get') return SERVICE;
+  if (/^\/rtc(\/|$)/.test(pathname)) return LIVEKIT;
+  if (/^\/(_matrix|\.well-known\/matrix)\//.test(pathname)) return HOMESERVER;
+  return undefined;
+};
+
+/** One way in for the homeserver, the call service and the media server, by what is asked for. */
+export const gate = (portOf = behindGate) => {
+  const server = http.createServer((asked, answer) => {
+    const port = portOf(asked.url);
+    if (!port) return answer.writeHead(404).end();
+    const { method, headers, url: path } = asked;
+    const on = http.request({ host: '127.0.0.1', port, method, headers, path }, (answered) => {
+      answer.writeHead(answered.statusCode, answered.headers);
+      answered.pipe(answer);
+    });
+    on.on('error', () => answer.destroy());
+    answer.on('close', () => on.destroy());
+    return asked.pipe(on);
+  });
+  // The media server is talked to over a socket that stays.
+  server.on('upgrade', (asked, socket, head) => {
+    const port = portOf(asked.url);
+    if (!port) return socket.destroy();
+    const on = net.connect(port, '127.0.0.1', () => {
+      const lines = [`${asked.method} ${asked.url} HTTP/1.1`];
+      for (let i = 0; i < asked.rawHeaders.length; i += 2) {
+        lines.push(`${asked.rawHeaders[i]}: ${asked.rawHeaders[i + 1]}`);
+      }
+      on.write(`${lines.join('\r\n')}\r\n\r\n`);
+      on.write(head);
+      on.pipe(socket);
+      socket.pipe(on);
+    });
+    on.on('error', () => socket.destroy());
+    socket.on('error', () => on.destroy());
+    socket.on('close', () => on.destroy());
+    on.on('close', () => socket.destroy());
+    return undefined;
+  });
+  return server;
+};
+
 const answers = async (url, what, patience = 90_000) => {
   const end = Date.now() + patience;
   while (Date.now() < end) {
@@ -97,14 +149,14 @@ const answers = async (url, what, patience = 90_000) => {
 };
 
 /** What Synapse is told beyond what it writes itself: no limits, and where the calls go. */
-const settings = (registration) => `
+const settings = (registration, homeserver, service) => `
 listeners:
   - port: ${HOMESERVER}
     bind_addresses: ['127.0.0.1']
     type: http
     resources: [{names: [client, federation, openid]}]
 registration_shared_secret: "${registration}"
-public_baseurl: http://127.0.0.1:${HOMESERVER}/
+public_baseurl: ${homeserver}/
 serve_server_wellknown: false
 trusted_key_servers: []
 federation_domain_whitelist: []
@@ -115,9 +167,9 @@ rc_invites: {per_room: {per_second: 1000, burst_count: 1000}, per_user: {per_sec
 rc_delayed_event_mgmt: {per_second: 1000, burst_count: 1000}
 max_event_delay_duration: 24h
 experimental_features: {msc3266_enabled: true, msc4222_enabled: true, msc4354_enabled: false}
-matrix_rtc: {transports: [{type: livekit, livekit_service_url: "http://127.0.0.1:${SERVICE}"}]}
+matrix_rtc: {transports: [{type: livekit, livekit_service_url: "${service}"}]}
 extra_well_known_client_content:
-  org.matrix.msc4143.rtc_foci: [{type: livekit, livekit_service_url: "http://127.0.0.1:${SERVICE}"}]
+  org.matrix.msc4143.rtc_foci: [{type: livekit, livekit_service_url: "${service}"}]
 `;
 
 const account = async (registration) => {
@@ -265,6 +317,8 @@ const run = async ([folder, separator, ...command]) => {
   if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
     throw new Error('ios-calls-stand.mjs <folder> -- <command>, with LIVEKIT_SERVER and SYNAPSE_PYTHON');
   }
+  const { PUBLIC_URL: outside } = process.env;
+  if (outside && new URL(outside).origin !== outside) throw new Error('PUBLIC_URL is an origin, without a path');
   const data = resolve(folder);
   mkdirSync(data, { recursive: true, mode: 0o700 });
   const [registration, secret] = [randomBytes(24).toString('hex'), randomBytes(24).toString('hex')];
@@ -276,7 +330,11 @@ const run = async ([folder, separator, ...command]) => {
     { cwd: data, stdio: ['ignore', 'ignore', 'inherit'] }
   );
   if (written.status !== 0) throw new Error('Synapse wrote no configuration');
-  writeFileSync(join(data, 'calls.yaml'), settings(registration), { mode: 0o600 });
+  writeFileSync(join(data, 'calls.yaml'), settings(
+    registration,
+    outside ?? `http://127.0.0.1:${HOMESERVER}`,
+    outside ?? `http://127.0.0.1:${SERVICE}`
+  ), { mode: 0o600 });
   writeFileSync(
     join(data, 'livekit.yaml'),
     `port: ${LIVEKIT}\nbind_addresses: ["127.0.0.1"]\nkeys: {${key}: "${secret}"}\n` +
@@ -321,11 +379,12 @@ const run = async ([folder, separator, ...command]) => {
   if (process.env.LINE) firstAt = LINE;
   const service = callService({
     homeserver: `http://127.0.0.1:${HOMESERVER}`,
-    livekit: (user) =>
+    livekit: (user) => outside?.replace(/^http/, 'ws') ??
       `ws://127.0.0.1:${user === `@${accounts[0]?.user}:${NAME}` ? firstAt : LIVEKIT}`,
     key,
     secret,
   });
+  const way = outside ? gate() : undefined;
   try {
     start('synapse', python, [...synapse, '-c', join(data, 'calls.yaml')]);
     const serve = () => start('livekit', livekit, ['--config', join(data, 'livekit.yaml')]);
@@ -376,6 +435,7 @@ const run = async ([folder, separator, ...command]) => {
     });
     watch = setInterval(follow, 200);
     service.listen(SERVICE, '127.0.0.1');
+    way?.listen(GATE, '127.0.0.1');
     bad?.server.listen(BAD_MEDIA, '127.0.0.1');
     await answers(`http://127.0.0.1:${HOMESERVER}/_matrix/client/versions`, 'Synapse');
     await answers(`http://127.0.0.1:${LIVEKIT}`, 'LiveKit');
@@ -387,6 +447,7 @@ const run = async ([folder, separator, ...command]) => {
         ...process.env,
         DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
         DIRAC_TEST_ACCOUNTS: JSON.stringify(accounts),
+        ...(outside ? { APP_HOMESERVER: outside } : {}),
         FREEZE_FILE: freeze,
         MEDIA_LOG: join(data, 'livekit.log'),
         ...(process.env.PACKETS ? { SOUND_LOG: soundLog } : {}),
@@ -396,6 +457,7 @@ const run = async ([folder, separator, ...command]) => {
           .flatMap((each) => each ?? [])
           .filter(({ family, internal }) => family === 'IPv4' && !internal)
           .map(({ address }) => address)
+          .concat(outside ? new URL(outside).hostname : [])
           .join(','),
         LIVEKIT: `ws://127.0.0.1:${LIVEKIT},${key},${secret}`,
       },
@@ -415,6 +477,8 @@ const run = async ([folder, separator, ...command]) => {
     endSound();
     service.closeAllConnections();
     service.close();
+    way?.closeAllConnections();
+    way?.close();
     bad?.server.closeAllConnections();
     bad?.server.close();
     running.forEach((one) => one.kill('SIGCONT') && one.kill());

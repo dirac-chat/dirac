@@ -82,6 +82,22 @@ const keepConnections = () => {
     if (anew || !samples) samples = [];
     return samples;
   };
+  // Of each sound that comes in: how much of it there was, which in silence does not grow.
+  /** @type {any} */ (window).__sounds = async () => {
+    const all = await Promise.all(
+      made
+        .filter((one) => one.connectionState !== 'closed')
+        .map(async (one) => [...(await one.getStats().catch(() => new Map())).values()])
+    );
+    return all
+      .flat()
+      .filter(({ type, kind }) => type === 'inbound-rtp' && kind === 'audio')
+      .map((one) => ({
+        id: one.ssrc,
+        packets: one.packetsReceived,
+        energy: one.totalAudioEnergy ?? 0,
+      }));
+  };
   /** @type {any} */ (window).__incoming = async () => {
     const all = await Promise.all(
       made.filter((one) => one.connectionState !== 'closed').map((one) => one.getStats())
@@ -387,6 +403,17 @@ export const peerMaker = async (chromium) => {
             .frames()
             .map((frame) =>
               frame.evaluate(() => /** @type {any} */ (window).__incoming?.() ?? []).catch(() => [])
+            )
+        );
+        return all.flat();
+      },
+      /** How much sound came in with each of its connections. */
+      sounds: async () => {
+        const all = await Promise.all(
+          page
+            .frames()
+            .map((frame) =>
+              frame.evaluate(() => /** @type {any} */ (window).__sounds?.() ?? []).catch(() => [])
             )
         );
         return all.flat();

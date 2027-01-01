@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
 import { layoutFaults } from '../web/tests/support/callLayout.mjs';
 import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
-import { offTimes, offsIn, tooLate, wordsIn } from '../web/tests/support/offLog.mjs';
+import { looksIn, offTimes, offsIn, tooLate, wordsIn } from '../web/tests/support/offLog.mjs';
 import { testSignals } from '../web/tests/own-call/signals.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { leastLate, playedLate, playsInTime } from '../web/tests/support/playedLate.mjs';
@@ -17,7 +18,7 @@ import { hasVoice, lastSound, packetsIn, soundPackets } from '../web/tests/suppo
 import { unaskedFor } from '../web/tests/support/unaskedFor.mjs';
 import { processesBelow } from '../web/tests/support/stillProcesses.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
-import { busiest, callService, orders } from './ios-calls-stand.mjs';
+import { behindGate, busiest, callService, gate, orders } from './ios-calls-stand.mjs';
 import { crashIn } from './ios-crashes.mjs';
 
 const listen = async (t, server) => {
@@ -550,4 +551,47 @@ test('how long a picture is not asked for begins anew whenever there is none to 
   );
   assert.equal(unaskedFor(away, 50, 9_000), 30);
   assert.equal(unaskedFor(log([100, muted]), 50, 9_000), undefined);
+});
+
+test('from outside each server is reached by what is asked for, and nobody makes an account', async (t) => {
+  assert.equal(behindGate('/_matrix/client/versions'), 24008);
+  assert.equal(behindGate('/.well-known/matrix/client'), 24008);
+  assert.equal(behindGate('/sfu/get'), 24090);
+  assert.equal(behindGate('/rtc?access_token=t'), 24880);
+  assert.equal(behindGate('/rtc/v1/validate'), 24880);
+  for (const path of ['/_synapse/admin/v1/register', '/twirp/livekit.RoomService/ListRooms', '/rtcx', '/', '//x/_matrix/../_synapse/admin']) {
+    assert.equal(behindGate(path), undefined, path);
+  }
+  const inner = http.createServer((asked, answer) => asked.pipe(answer));
+  inner.on('upgrade', (asked, socket) => {
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${asked.headers.upgrade}\r\n\r\n`);
+    socket.pipe(socket);
+  });
+  const port = Number(new URL(await listen(t, inner)).port);
+  const url = await listen(t, gate((path) => (path === '/in' ? port : undefined)));
+  const body = 'as it was said';
+  assert.equal(await (await fetch(`${url}/in`, { method: 'POST', body })).text(), body);
+  assert.equal((await fetch(`${url}/_synapse/admin/v1/register`)).status, 404);
+  const said = await new Promise((done, failed) => {
+    const socket = net.connect(Number(new URL(url).port), '127.0.0.1');
+    let text = '';
+    socket.on('error', failed);
+    socket.write('GET /in HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nfirst');
+    socket.on('data', (part) => {
+      text += part;
+      if (text.endsWith('second')) { socket.destroy(); done(text); }
+      else if (text.endsWith('first')) socket.write('second');
+    });
+  });
+  assert.match(said, /^HTTP\/1\.1 101 [^]*websocket[^]*firstsecond$/);
+});
+
+test('how late the app looked at a press is told from the line it writes a second later', () => {
+  const line = (time, after, at) =>
+    `2027-01-01T10:00:${time}0000Z  INFO x: own call: microphone off: the last sound went on ${after} ms after the word, at ${at}`;
+  const word = Date.parse('2027-01-01T10:00:02.000Z');
+  assert.deepEqual(looksIn([line('03.01', -5, word - 5), line('05.30', 8, word + 8)].join('\n')), [
+    { device: 'microphone', at: word - 5, late: 10 },
+    { device: 'microphone', at: word + 8, late: 2300 },
+  ]);
 });

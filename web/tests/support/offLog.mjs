@@ -55,7 +55,8 @@ export const offTimes = (offs, presses, sent = [], words = []) => {
     const [press] = found < 0 ? [] : left.splice(found, 1);
     if (!press) return { device, afterWord };
     const out = sent.find((time) => time >= press.at && time <= word + 5);
-    const { longest, ended, atWork, another } = words.find((one) => Math.abs(one.word - word) <= 5) ?? {};
+    const { longest, ended, atWork, another } =
+      words.find((one) => Math.abs(one.word - word) <= 5) ?? {};
     return {
       device,
       afterWord,
@@ -70,3 +71,19 @@ export const offTimes = (offs, presses, sent = [], words = []) => {
 /** Those that took `limit` ms or longer, by either time. */
 export const tooLate = (times, limit) =>
   times.filter(({ afterWord = 0, afterPress = 0 }) => Math.max(afterWord, afterPress) >= limit);
+
+const TOLD =
+  /^(\S+Z) .*(microphone|camera) off: the last (?:sound|picture) went on (-?\d+) ms after the word, at (\d+)/gm;
+
+/**
+ * How late the app's main thread came to its look at the gate, a second after each word that turned
+ * something off: a press in that time would have waited as long, with the sound going on.
+ *
+ * @param {string} log
+ */
+export const looksIn = (log) =>
+  [...log.matchAll(TOLD)].map(([, told, device, after, at]) => ({
+    device,
+    at: Number(at),
+    late: Math.round(Date.parse(told) - (Number(at) - Number(after)) - 1_000),
+  }));
