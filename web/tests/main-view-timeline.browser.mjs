@@ -1782,4 +1782,57 @@ await mainViewSuite((check) => {
       });
     })
   );
+
+  // All of it was there, and now it is asked for again.
+  const started = (view) => view.timeline.getByText('Created by');
+  /** @type {[string, string, string, (view: any) => any, ...unknown[][]][]} */
+  const WHOLE = [
+    ['a room', `/home/${TRAIL}`, 'Trail note 260', started],
+    [
+      'the messages around a linked one',
+      `/home/${TRAIL}/$note-30`,
+      'Trail note 30',
+      (view) => view.message('Trail note 1'),
+    ],
+    [
+      'a thread',
+      `/home/${TRAIL}?thread=$note-200`,
+      'Reply 60',
+      (view) => view.message('Trail note 200'),
+      ...Array.from({ length: 60 }, (_, index) => [
+        'push',
+        TRAIL,
+        {
+          id: `$reply-${index + 1}`,
+          sender: ADA,
+          text: `Reply ${index + 1}`,
+          threadRoot: '$note-200',
+        },
+      ]),
+    ],
+  ];
+  WHOLE.forEach(([what, where, shown, first, ...world]) =>
+    check(
+      `${what}: the start is there again once the backend has started anew`,
+      { at: where, world: world.length > 0 ? [...world, ['loadThreadsBy', 20]] : [] },
+      async (view) => {
+        const toStart = () =>
+          eventually(
+            async () => {
+              await view.wheel(-3_000);
+              return view.inSight(first(view));
+            },
+            true,
+            'its start'
+          );
+        await view.sees(view.message(shown));
+        await toStart();
+        // The answer that there is no more is taken in.
+        await view.page.waitForTimeout(1_500);
+        await view.world('startAnew', TRAIL, 20);
+        await eventually(() => view.inSight(first(view)), false, 'the newest only');
+        await toStart();
+      }
+    )
+  );
 });
