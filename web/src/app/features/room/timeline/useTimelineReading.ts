@@ -8,12 +8,12 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useDocumentFocusChange } from '../../../hooks/useDocumentFocusChange';
 import { onPageCover } from '../../../utils/pageCover';
 import { markAsReadFailure, roomSetKey } from '../../../utils/markRoomsRead';
 import { ReadFailuresContext } from '../NoticeToasts';
 import { diagnostics } from '../../../utils/diagnostics';
 import { onUserReturn, userAtWindow } from '../../../utils/userAtWindow';
-import { useDocumentFocusChange } from '../../../hooks/useDocumentFocusChange';
 import {
   coverProbes,
   rowEndInView,
@@ -104,8 +104,8 @@ export const useTimelineReading = (props: Props) => {
     }
     return undefined;
   }, [items]);
-  // v1.9.3's `roomHaveUnread`: the room shows as unread, or, muted, still
-  // holds unread messages (a muted room is read as any other).
+  // The room shows as unread, or, muted, still holds unread messages: a muted
+  // room is read as any other.
   const hasUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
   const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
@@ -747,10 +747,12 @@ export const useTimelineReading = (props: Props) => {
     mark();
   };
 
+  // Back at the window, one sees what came meanwhile. Away from it, nothing more
+  // comes that the own messages could be read with.
   useDocumentFocusChange(
     useCallback(
-      (inFocus) => {
-        if (inFocus) tryMarkAsRead();
+      (isFocused: boolean) => {
+        if (isFocused) tryMarkAsRead();
         else ownReadsRef.current?.flush();
       },
       [tryMarkAsRead]

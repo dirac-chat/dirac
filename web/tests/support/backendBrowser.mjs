@@ -1,8 +1,14 @@
 import './ownHosts.mjs';
 import { chromium, firefox, webkit } from 'playwright-core';
 
-/** @param {string} browserName */
-export const launchBackendBrowser = async (browserName) => {
+/**
+ * @param {string} browserName
+ * @param {{ everyFrame?: boolean }} [options] `everyFrame` for a suite that
+ * looks at each frame: without a graphics card WebKit draws none for up to two
+ * seconds as it shows its first soft shadow, on a bare page as well. Painted by
+ * the processor they all come.
+ */
+export const launchBackendBrowser = async (browserName, { everyFrame = false } = {}) => {
   if (browserName === 'webkit') {
     // Ephemeral WebKit contexts refuse access to the private file system.
     // Give each device its own temporary profile with working storage.
@@ -11,7 +17,11 @@ export const launchBackendBrowser = async (browserName) => {
     return {
       /** @param {import('playwright-core').BrowserContextOptions} [options] */
       async newContext(options) {
-        const context = await webkit.launchPersistentContext('', { ...options, headless: true });
+        const context = await webkit.launchPersistentContext('', {
+          ...options,
+          headless: true,
+          ...(everyFrame && { env: { ...process.env, WEBKIT_SKIA_ENABLE_CPU_RENDERING: '1' } }),
+        });
         contexts.add(context);
         context.once('close', () => contexts.delete(context));
         return context;

@@ -13,7 +13,7 @@ import React, {
 import { Box, config } from 'folds';
 import { DefaultPlaceholder, MessageBase } from '../../components/message';
 import { dialogOpen, editableActiveElement } from '../../utils/dom';
-import * as css from './RoomTimeline.css';
+import * as css from './RoomTimelineHandoff.css';
 
 const HOLD_MS = 150;
 /** The keys that scroll up. */

@@ -4,18 +4,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 export type ItemRange = { start: number; end: number };
 
 type Options<T extends HTMLElement> = {
-  /** How many rows are loaded, and how many of them make a page. */
-  count: number;
-  limit: number;
-  /** The mounted rows. Another object is looked at anew, whatever its numbers. */
-  range: ItemRange;
+  scrollElement: () => T | null;
+  /** The element of a mounted row, by its number among those loaded, if it has one. */
+  rowElementAt: (index: number) => HTMLElement | undefined;
+  /** The rows that are mounted. Another object is looked at anew, whatever its numbers. */
+  mounted: ItemRange;
   /** Told which rows should be mounted. The caller may cut them, or ignore it. */
-  onRangeChange: (range: ItemRange) => void;
-  getScrollElement: () => T | null;
-  /** The element of a mounted row, if it has one. */
-  getItemElement: (index: number) => HTMLElement | undefined;
-  /** An end of what is loaded is in view: the oldest row (`back`) or the newest. */
-  onEnd?: (back: boolean) => void;
+  onMount: (range: ItemRange) => void;
+  /** How many rows are loaded, and how many of them join at once. */
+  rowCount: number;
+  pageRows: number;
+  /** An end of what is loaded is in view: the oldest row (`older`) or the newest. */
+  onRunOut?: (older: boolean) => void;
   /** Whether the view is kept in place here as rows join and leave. Else it is never scrolled. */
   restoresScroll?: boolean;
   /** Whether the scroll position is still the one from before the view was moved. */
@@ -69,7 +69,7 @@ const reachBeyond = (scroll: HTMLElement, view: DOMRect, atEnd: boolean): number
  * all of them far, the one next to where the others join stays.
  */
 const outermostToStay = <T extends HTMLElement>(
-  { range, getItemElement }: Options<T>,
+  { mounted: range, rowElementAt }: Options<T>,
   scroll: HTMLElement,
   atEnd: boolean
 ): number => {
@@ -80,7 +80,7 @@ const outermostToStay = <T extends HTMLElement>(
   if (reachBeyond(scroll, view, atEnd) <= far) return outermost;
   let nearestFar: number | undefined;
   for (let index = outermost; index >= range.start && index < range.end; index += atEnd ? -1 : 1) {
-    const box = getItemElement(index)?.getBoundingClientRect();
+    const box = rowElementAt(index)?.getBoundingClientRect();
     if (box) {
       const isFar = atEnd ? box.top >= view.bottom + far : box.bottom <= view.top - far;
       if (!isFar) return nearestFar === undefined ? outermost : index;
@@ -92,7 +92,7 @@ const outermostToStay = <T extends HTMLElement>(
 
 /** The mounted row next to where others join, and its place in the view. */
 const holdRow = <T extends HTMLElement>(
-  { range, count, getItemElement }: Options<T>,
+  { mounted: range, rowCount: count, rowElementAt }: Options<T>,
   scroll: HTMLElement,
   back: boolean
 ): Held | undefined => {
@@ -101,7 +101,7 @@ const holdRow = <T extends HTMLElement>(
     index >= range.start && index < range.end;
     index += back ? 1 : -1
   ) {
-    const box = getItemElement(index)?.getBoundingClientRect();
+    const box = rowElementAt(index)?.getBoundingClientRect();
     if (box) return { index, top: box.top - scroll.getBoundingClientRect().top, range, count };
   }
   return undefined;
@@ -113,13 +113,13 @@ const holdRow = <T extends HTMLElement>(
  * that stands for the rows still to come at an end, comes into view.
  *
  * Each arrival of an anchor asks once, whatever becomes of it. It is looked at
- * again when `range` is another object or the caller hands over other
+ * again when `mounted` is another object or the caller hands over other
  * functions, so that a view with too little in it is filled page by page, and
  * by `check`.
  */
 export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) => {
-  const { count, range, restoresScroll = true } = options;
-  const { onRangeChange, onEnd, getScrollElement, getItemElement, isLate, isUnsure } = options;
+  const { mounted: range, rowCount: count, restoresScroll = true } = options;
+  const { onMount, onRunOut, scrollElement, rowElementAt, isLate, isUnsure } = options;
 
   const latest = useRef(options);
   const olderRef = useRef<Anchor>({ back: true, element: null, asked: false });
@@ -137,8 +137,8 @@ export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) 
     // With other rows loaded the same index is another row.
     if (!restoresScroll || held.count !== count) return;
     if (held.range.start === range.start && held.range.end === range.end) return;
-    const scroll = getScrollElement();
-    const row = getItemElement(held.index);
+    const scroll = scrollElement();
+    const row = rowElementAt(held.index);
     if (!scroll || !row) return;
     const by = row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - held.top;
     if (by !== 0) scroll.scrollTo({ top: scroll.scrollTop + by, behavior: 'instant' });
@@ -147,27 +147,27 @@ export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) 
   const ask = useCallback((anchor: Anchor) => {
     const now = latest.current;
     const { back } = anchor;
-    const { start, end } = now.range;
+    const { start, end } = now.mounted;
     // eslint-disable-next-line no-param-reassign
     anchor.asked = true;
-    if (back ? start <= 0 : end >= now.count) {
-      now.onEnd?.(back);
+    if (back ? start <= 0 : end >= now.rowCount) {
+      now.onRunOut?.(back);
       return;
     }
-    const scroll = now.getScrollElement();
+    const scroll = now.scrollElement();
     if (!scroll) return;
     const stays = outermostToStay(now, scroll, back);
     if (now.restoresScroll ?? true) heldRef.current = holdRow(now, scroll, back);
-    now.onRangeChange(
+    now.onMount(
       back
-        ? { start: Math.max(0, start - now.limit), end: stays + 1 }
-        : { start: stays, end: Math.min(now.count, end + now.limit) }
+        ? { start: Math.max(0, start - now.pageRows), end: stays + 1 }
+        : { start: stays, end: Math.min(now.rowCount, end + now.pageRows) }
     );
   }, []);
 
   /** Looks where the anchors are now. With both in view the older one goes first. */
   const check = useCallback(() => {
-    const scroll = latest.current.getScrollElement();
+    const scroll = latest.current.scrollElement();
     if (!scroll || latest.current.isLate?.()) return;
     const anchor = [olderRef.current, newerRef.current].find(
       ({ element }) => element && isInView(scroll, element)
@@ -182,7 +182,7 @@ export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) 
         // What it saw before it was stopped can still be told.
         if (observerRef.current !== observer) return;
         const late = latest.current.isLate?.();
-        const scroll = latest.current.getScrollElement();
+        const scroll = latest.current.scrollElement();
         const looks = scroll && latest.current.isUnsure?.();
         entries.forEach(({ target, isIntersecting }) => {
           const anchor = anchors.find(({ element }) => element === target);
@@ -192,7 +192,7 @@ export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) 
           else if (!late && !anchor.asked) ask(anchor);
         });
       },
-      { root: getScrollElement() }
+      { root: scrollElement() }
     );
     observerRef.current = observer;
     anchors.forEach((anchor) => {
@@ -213,10 +213,10 @@ export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) 
   }, [
     count,
     range,
-    onRangeChange,
-    onEnd,
-    getScrollElement,
-    getItemElement,
+    onMount,
+    onRunOut,
+    scrollElement,
+    rowElementAt,
     restoresScroll,
     isLate,
     isUnsure,
@@ -234,14 +234,14 @@ export const useVirtualPaginator = <T extends HTMLElement>(options: Options<T>) 
     /* eslint-enable no-param-reassign */
     observerRef.current?.observe(element);
   }, []);
-  const observeBackAnchor = useCallback(
+  const watchOlder = useCallback(
     (element: HTMLElement | null) => setElement(olderRef.current, element),
     [setElement]
   );
-  const observeFrontAnchor = useCallback(
+  const watchNewer = useCallback(
     (element: HTMLElement | null) => setElement(newerRef.current, element),
     [setElement]
   );
 
-  return { observeBackAnchor, observeFrontAnchor, check };
+  return { watchOlder, watchNewer, check };
 };

@@ -31,6 +31,7 @@ import { TimelineParams } from './shared';
 import { TimelineWindow } from './useRowWindow';
 import { TimelineView } from './useViewPlace';
 
+/** Whether one writes in the message box now: it is the element with the focus itself. */
 const messageBoxHasFocus = (): boolean =>
   document.activeElement?.getAttribute('data-editable-name') === 'RoomInput';
 

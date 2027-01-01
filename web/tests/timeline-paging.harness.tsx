@@ -92,18 +92,18 @@ function List({ now, initial }: { now: Given; initial: Range }) {
   nowRef.current = now;
   const heldRef = useRef<{ row: number; top: number }>(undefined);
 
-  const { observeBackAnchor, observeFrontAnchor, check } = useVirtualPaginator<HTMLElement>({
-    count,
-    limit,
-    range,
+  const { watchOlder, watchNewer, check } = useVirtualPaginator<HTMLElement>({
+    mounted: range,
+    rowCount: count,
+    pageRows: limit,
     restoresScroll: keeps === 'helper',
-    getScrollElement: useCallback(() => scrollRef.current, []),
-    getItemElement: useCallback((index: number) => {
+    scrollElement: useCallback(() => scrollRef.current, []),
+    rowElementAt: useCallback((index: number) => {
       lookups.count += 1;
       const row = nowRef.current.first + index;
       return nowRef.current.missing.includes(row) ? undefined : rowElement(row);
     }, []),
-    onRangeChange: useCallback(
+    onMount: useCallback(
       (next: Range) => {
         asks.push({ listener, what: 'rows', range: next, was: part, stood: stands() });
         if (nowRef.current.deaf) return;
@@ -114,7 +114,7 @@ function List({ now, initial }: { now: Given; initial: Range }) {
       },
       [listener]
     ),
-    onEnd: useCallback(
+    onRunOut: useCallback(
       (back: boolean) => {
         asks.push({ listener, what: back ? 'older' : 'newer', was: part, stood: stands() });
       },
@@ -161,11 +161,11 @@ function List({ now, initial }: { now: Given; initial: Range }) {
     >
       <div>
         {(now.older || range.start > 0) && (
-          <div key="older" ref={observeBackAnchor} data-older style={{ height: now.ahead }} />
+          <div key="older" ref={watchOlder} data-older style={{ height: now.ahead }} />
         )}
         {rows}
         {(now.newer || range.end < count) && (
-          <div key="newer" ref={observeFrontAnchor} data-newer style={{ height: now.ahead }} />
+          <div key="newer" ref={watchNewer} data-newer style={{ height: now.ahead }} />
         )}
       </div>
     </div>

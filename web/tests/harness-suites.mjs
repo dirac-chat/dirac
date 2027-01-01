@@ -64,6 +64,7 @@ const SUITES = {
   'timeline-pages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'timeline-rows': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'room-view': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'timeline-frame': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-notify': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-phone': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-messages': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },

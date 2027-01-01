@@ -7,31 +7,8 @@ import React, {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from 'react';
 import { Editor } from 'slate';
-import {
-  EventPreviewList,
-  ShownEventsContext,
-  ImageThumbnailPreference,
-} from '../../components/message';
-import { useSetting, useTimeZone } from '../../state/preferences';
-import { onceStaying } from '../../state/leftRoom';
-import { onUpdateReload } from '../../state/updateCarry';
-import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { makeStateEventParser } from './stateEventParser';
-import { draftKey } from '../../state/room/roomInputDrafts';
-import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
-import { getPowerLevelTag } from '../../hooks/usePowerLevelTags';
-import { usePowerTags, useSenderLook } from '../../hooks/usePowerTags';
-import {
-  EventItem,
-  Focus,
-  RoomDetails,
-  RoomSummary,
-  TimelineItem,
-  UserRef,
-} from '../../../backend/protocol.gen';
 import {
   useAccount,
   useCommand,
@@ -40,65 +17,45 @@ import {
   useStreamList,
   useStreamStatus,
 } from '../../../backend/hooks';
-import { BackendError } from '../../../backend/client';
-import { OwnPermissions, levelsOf, mayDeleteOthers } from '../../hooks/useRoomDetails';
-import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
-import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
-import {
-  nameWithId,
-  senderNameOf,
-  senderNameShared,
-  useMemberLookup,
-} from '../../hooks/useMembers';
-import { useRooms } from '../../hooks/useRooms';
-import { useEdgeReached } from './useEdgeReached';
-import { useMessageParsing } from './useMessageParsing';
-import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import {
-  ImageRole,
-  RoomVisit,
-  TimelineRow,
-  buildRows,
-  groupImages,
-  reachedStart,
-} from './timelineRows';
+import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
+import { ShownEventsContext } from '../../components/message';
+import { useMadeFor } from '../../hooks/useMadeFor';
 import { usePushNotice } from '../../hooks/useNotice';
-import { failureText } from '../../utils/failureText';
-import { wasCancelled } from '../../utils/quietRetry';
-import { getCachedMessage } from '../../plugins/message-cache';
-import { useTimelineImageViewer } from './timelineImageViewer';
+import { OwnPermissions } from '../../hooks/useRoomDetails';
+import { useSteady } from '../../hooks/useSteady';
+import { useSetting, useTimeZone } from '../../state/preferences';
+import { draftKey } from '../../state/room/roomInputDrafts';
+import { onUpdateReload } from '../../state/updateCarry';
+import { mobileOrTablet } from '../../utils/user-agent';
+import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
+import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { BeforeDrawn } from './timeline/BeforeDrawn';
-import { OlderFailed } from './timeline/TimelineDividers';
-import { UnreadFloat, LatestFloat } from './timeline/TimelineFloats';
-import { TimelineFrame, TimelineIntro } from './timeline/TimelineFrame';
-import { OlderPlaceholders, NewerPlaceholder } from './timeline/TimelinePlaceholders';
-import { TimelineRows } from './timeline/TimelineRows';
+import { eventIn } from './timeline/eventIn';
 import { TimelineLiveHandoff } from './timeline/handoff';
+import { MessageFrame } from './timeline/MessageFrame';
 import { useOpeningSearch } from './timeline/openingSearch';
-import { TimelineRowContext } from './timeline/rowContext';
-import { wordsIn } from './timeline/shared';
+import { RoomStart } from './timeline/RoomStart';
+import { TimelineParams, wordsIn } from './timeline/shared';
+import { OlderFailed } from './timeline/TimelineDividers';
+import { LatestFloat, UnreadFloat } from './timeline/TimelineFloats';
+import { NewerPlaceholder, OlderPlaceholders } from './timeline/TimelinePlaceholders';
+import { TimelineRows } from './timeline/TimelineRows';
+import { useGoToMessage } from './timeline/useGoToMessage';
 import { useNewMessagesLine } from './timeline/useNewMessagesLine';
-import { useRowActions } from './timeline/useRowActions';
+import { useNamesIn, usePinned, useRowContext } from './timeline/useRowContext';
+import { useRowPresses } from './timeline/useRowPresses';
 import { useRowWindow } from './timeline/useRowWindow';
-import { useShowEvent } from './timeline/useShowEvent';
-import { useNewestEdit, useKeptEdit, useDeletedEdit } from './timeline/useTimelineEdits';
+import { useDeletedEdit, useKeptEdit, useNewestEdit } from './timeline/useTimelineEdits';
 import { useTimelineOpening } from './timeline/useTimelineOpening';
 import { useTimelinePages } from './timeline/useTimelinePages';
 import { useTimelineReading } from './timeline/useTimelineReading';
+import { useTimelineRows } from './timeline/useTimelineRows';
 import { useTimelineScroll } from './timeline/useTimelineScroll';
+import { useUnavailable } from './timeline/useUnavailable';
 import { useViewPlace } from './timeline/useViewPlace';
-
-/** Whether the error says that a message is not there, or not for the user. */
-const isGone = (error: BackendError): boolean =>
-  ['not_found', 'bad_request'].includes(error.code) ||
-  ['M_NOT_FOUND', 'M_FORBIDDEN'].includes(error.errcode ?? '');
-/** What the user reads when the message a link or a quote leads to cannot be shown. */
-const unreachableText = (error: BackendError): string =>
-  isGone(error)
-    ? 'The message could not be found.'
-    : failureText('The message could not be shown', error);
-
-const NO_ROWS: TimelineRow[] = [];
+import { useTimelineImageViewer } from './timelineImageViewer';
+import { RoomVisit, TimelineRow, reachedStart } from './timelineRows';
+import { useEdgeReached } from './useEdgeReached';
 
 export type RoomTimelineHandle = {
   restoreAfterResize: () => void;
@@ -152,209 +109,81 @@ type RoomTimelineProps = {
   onClosed: () => void;
 };
 
-export function RoomTimeline({
-  ref,
-  room,
-  details,
-  permissions,
-  direct,
-  focus,
-  showHidden,
-  visit,
-  eventId,
-  onJump,
-  onLinkedRead,
-  liveHandoff,
-  onOpenThread,
-  roomInputRef,
-  editor,
-  editId,
-  onEdit,
-  onEditedItem,
-  onEditWaits,
-  onHold,
-  onReady,
-  onPainted,
-  onClosed,
-}: RoomTimelineProps) {
+/** In place of the rows of a thread that is still searched for the message it opens at. */
+const NO_ROWS: TimelineRow[] = [];
+/** Nothing is an exception yet to whether deleted messages show what they said. */
+const NO_EXCEPTIONS: ReadonlySet<string> = new Set();
+
+/**
+ * The messages of a room, of a thread, or around one message. It is made anew
+ * for another list of them.
+ */
+export function RoomTimeline(props: RoomTimelineProps) {
+  const { ref, room, details, permissions, direct, focus, showHidden, visit, eventId } = props;
+  const { onJump, onLinkedRead, liveHandoff, onOpenThread, roomInputRef, editor } = props;
+  const { editId, onEdit, onEditedItem, onEditWaits } = props;
+  const { onHold, onReady, onPainted, onClosed } = props;
   const { roomId } = room;
   const account = useAccount();
+  const signIn = useSignIn();
   const command = useCommand();
-  const rooms = useRooms();
-  const memberOf = useMemberLookup(roomId);
   const pushNotice = usePushNotice();
 
-  const hideActivity = !useSetting('activity')[0];
-  const [isMarkdown] = useSetting('markdown');
+  const live = focus.t !== 'event';
+  const rootId = focus.t === 'thread' ? focus.rootId : undefined;
+  const inThread = rootId !== undefined;
+  const focusedEventId = focus.t === 'event' ? focus.eventId : undefined;
+  const viewDraftKey = draftKey(account, roomId, rootId, signIn);
+
   const [messageLayout] = useSetting('messageLayout');
   const [messageSpacing] = useSetting('messageSpacing');
-  const hideMembershipEvents = !useSetting('showMembership')[0];
-  const hideNickAvatarEvents = !useSetting('showProfileChanges')[0];
-  const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
-  const showUrlPreview = useLinkPreviews(room);
-  const [showRedactedContent] = useSetting('showDeleted');
-  const [showDeveloperTools] = useSetting('developerTools');
-  const [hour24Clock] = useSetting('clock24');
   const [dateFormatString] = useSetting('dateFormat');
+  const [isMarkdown] = useSetting('markdown');
+  const [activity] = useSetting('activity');
+  const [showMembership] = useSetting('showMembership');
+  const [showProfileChanges] = useSetting('showProfileChanges');
+  const [showDeleted] = useSetting('showDeleted');
   const timeZone = useTimeZone();
+  const hideMembershipEvents = !showMembership;
+  const hideNickAvatarEvents = !showProfileChanges;
 
-  // A reply picked here goes to the draft of this timeline: the room's main
-  // timeline, or this thread, of the sign-in shown.
-  const signIn = useSignIn();
-  const viewDraftKey = draftKey(
-    account,
-    roomId,
-    focus.t === 'thread' ? focus.rootId : undefined,
-    signIn
+  // --- The list -----------------------------------------------------------------
+
+  // By this object the hooks know that it is the same timeline still.
+  const params = useMemo(
+    (): TimelineParams => ({ roomId, focus, showHidden }),
+    [roomId, focus, showHidden]
   );
-  // The same room of two accounts has an offer of its own in each.
-  const dismissKey = `${account}\n${signIn ?? ''}\n${roomId}`;
-
-  const canRedact = mayDeleteOthers(permissions);
-  const canDeleteOwn = permissions.event('m.room.redaction');
-  const canSendReaction = permissions.event('m.reaction');
-  const canMessage = permissions.event('m.room.message');
-  const canPinEvent = permissions.stateEvent('m.room.pinned_events');
-  // Names in the color of their power tag; in a direct chat, and with the
-  // legacy setting, in a color of each user's own.
-  const senderLook = useSenderLook(roomId, details, direct);
-  const powerTags = usePowerTags(roomId, levelsOf(details));
-
-  // ---- what the room holds
-
-  // The live timeline and a thread end at their newest message. Around an
-  // event the newest messages are not on screen: the view does not follow
-  // the room, and nothing in it counts as read.
-  const live = focus.t !== 'event';
-  const inThread = focus.t === 'thread';
-  const focusedEventId = focus.t === 'event' ? focus.eventId : undefined;
-  const params = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
   const items = useStreamList('timeline', params, account);
   const status = useStreamStatus('timeline', params, account);
-  // A timeline around an event says it reached the start only by what
-  // loading older events answers: it has no item for the start.
-  const olderSide = useEdgeReached(params, items, 1);
-  const { ask: askOldest, isAnswered: isOldestKnown } = olderSide;
-  const atRoomStart = reachedStart(items);
-  const atStart = atRoomStart || olderSide.answered;
-  // The same once the last older messages are here too. A room has the item
-  // then, and a thread its root, which comes with its oldest replies.
-  const rootId = focus.t === 'thread' ? focus.rootId : undefined;
-  const startShown =
-    atRoomStart ||
-    olderSide.joined ||
-    (olderSide.answered &&
-      !!rootId &&
-      items.some((item) => item.kind === 'event' && item.eventId === rootId));
-
-  const [pictureRows] = useSetting('pictureRows');
-  const compactImages = pictureRows !== 'separate';
-  const wrapImageGroups = pictureRows === 'wrapped';
-  const ignoredUserList = useIgnoredUsers();
-  const ignoredUsers = useMemo(() => new Set(ignoredUserList), [ignoredUserList]);
-  // How each picture was shown when the rows were last built: one shown on
-  // its own does not join a group that loads above it.
-  const imageRolesRef = useRef<ReadonlyMap<string, ImageRole>>(new Map());
-  const unreadLine = useNewMessagesLine({ account, room, details, focus, visit, items, status });
-  const { rowDivider, syncCounting } = unreadLine;
-  const grouped = useMemo(() => {
-    const built = buildRows(items, {
-      showHidden,
-      hideMembershipEvents,
-      hideNickAvatarEvents,
-      keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
-      divider: rowDivider,
-      timeZone,
-    });
-    if (!compactImages) return { rows: built, roles: new Map<string, ImageRole>() };
-    return groupImages(built, {
-      editId,
-      inThread,
-      previousRoles: imageRolesRef.current,
-      ignoredUsers,
-      timeZone,
-    });
-  }, [
-    items,
-    showHidden,
-    hideMembershipEvents,
-    hideNickAvatarEvents,
-    compactImages,
-    editId,
-    inThread,
-    ignoredUsers,
-    account,
-    rowDivider,
-    timeZone,
-  ]);
-  useEffect(() => {
-    imageRolesRef.current = grouped.roles;
-  }, [grouped]);
-  const searching = useOpeningSearch(inThread, eventId, items);
-  const allRows = searching ? NO_ROWS : grouped.rows;
-
-  // What messages no longer say is hidden, or with "Show Redacted Content"
-  // shown, except on the messages the user turned it around for.
-  const [hiddenContentToggled, setHiddenContentToggled] = useState<ReadonlySet<string>>(
-    () => new Set()
-  );
-  useEffect(() => {
-    setHiddenContentToggled(new Set());
-  }, [showRedactedContent]);
-  const handleHiddenContentToggle = useCallback((toggledId: string) => {
-    setHiddenContentToggled((current) => {
-      const next = new Set(current);
-      if (next.has(toggledId)) next.delete(toggledId);
-      else next.add(toggledId);
-      return next;
-    });
-  }, []);
-  const isHiddenContentVisible = (toggledId: string | undefined) =>
-    !!toggledId && showRedactedContent !== hiddenContentToggled.has(toggledId);
-
-  const win = useRowWindow({ params, allRows, live, editId });
-  const { following, followingRef, rows } = win;
-  const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
+  const error = useStreamError('timeline', params, account);
+  // Read by what comes between two drawings as well.
+  const itemsRef = useRef(items);
   itemsRef.current = items;
 
-  // One image viewer for the timeline, stepping through all its pictures.
-  const imageViewer = useTimelineImageViewer(items, room.roomId);
-  const [timelineImageThumbnails] = useSetting('pictureThumbnails');
-  const thumbnailPreference = useMemo<ImageThumbnailPreference | undefined>(() => {
-    if (!timelineImageThumbnails) return undefined;
-    const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-    return {
-      width: Math.round(300 * dpr),
-      height: Math.round(400 * dpr),
-      resizeMethod: 'scale',
-    };
-  }, [timelineImageThumbnails]);
-  // The events loaded here, for the previews of the messages a pin names.
-  const shownEvents = useMemo(() => {
-    const events = new Map<string, EventItem>();
-    items.forEach((item) => {
-      if (item.kind === 'event' && item.eventId) events.set(item.eventId, item);
-    });
-    return events;
-  }, [items]);
+  const oldest = useEdgeReached(params, items, 1);
+  const hasStart = reachedStart(items);
+  const atStart = hasStart || oldest.answered;
+  const startShown =
+    hasStart || oldest.joined || (oldest.answered && eventIn(items, rootId) !== undefined);
 
-  // ---- names and links inside messages
+  // --- The rows, and where the view is among them -----------------------------------
+  // Most of these act as a drawing is done, and count on those above to have acted.
 
-  const nameOf = useCallback(
-    (userId: string, profile?: UserRef) => senderNameOf(memberOf(userId), profile, userId),
-    [memberOf]
-  );
-  const nameShared = useCallback(
-    (userId: string, profile: boolean) => senderNameShared(memberOf(userId), profile),
-    [memberOf]
-  );
-  const sayName = useCallback(
-    (userId: string, profile?: UserRef) =>
-      nameWithId(nameOf(userId, profile), userId, nameShared(userId, false)),
-    [nameOf, nameShared]
-  );
-  const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
+  const unreadLine = useNewMessagesLine({ account, room, details, focus, visit, items, status });
+  const madeRows = useTimelineRows({
+    items,
+    showHidden,
+    inThread,
+    divider: unreadLine.rowDivider,
+    editId,
+    hideMembershipEvents,
+    hideNickAvatarEvents,
+  });
+  const { searching, seekInstead } = useOpeningSearch(inThread, eventId, items);
+  const allRows = searching ? NO_ROWS : madeRows;
 
+  const win = useRowWindow({ params, allRows, live, editId });
   const viewPlace = useViewPlace({
     params,
     items,
@@ -365,17 +194,6 @@ export function RoomTimeline({
     eventId,
     win,
   });
-  const {
-    scrollRef,
-    contentRef,
-    place,
-    anchorRef,
-    positioned,
-    placedLinkRef,
-    highlightId,
-    routeJump,
-    noteUntold,
-  } = viewPlace;
   const pages = useTimelinePages({
     command,
     room,
@@ -385,13 +203,12 @@ export function RoomTimeline({
     live,
     atStart,
     startShown,
-    askOldest,
-    isOldestKnown,
-    syncCounting,
+    askOldest: oldest.ask,
+    isOldestKnown: oldest.isAnswered,
+    syncCounting: unreadLine.syncCounting,
     win,
     viewPlace,
   });
-  const { loadingBack, retryOlder, gapLoading, gapFailed, gapObserverRef, retryGap } = pages;
   const scrolling = useTimelineScroll({
     allRows,
     live,
@@ -403,7 +220,6 @@ export function RoomTimeline({
     viewPlace,
     pages,
   });
-  const { handleScroll } = scrolling;
   const opening = useTimelineOpening({
     account,
     roomId,
@@ -429,17 +245,7 @@ export function RoomTimeline({
     pages,
     scrolling,
   });
-  const {
-    paintedRef,
-    observeBackAnchor,
-    observeFrontAnchor,
-    showPlaceholders,
-    showNewerPlaceholder,
-    showOlderFailed,
-    restoreAfterResize,
-    handleJumpToLatest,
-  } = opening;
-  const { unreadTarget, dismissUnreadTarget, handleMarkAsRead } = useTimelineReading({
+  const reading = useTimelineReading({
     command,
     room,
     details,
@@ -449,8 +255,8 @@ export function RoomTimeline({
     live,
     inThread,
     visit,
-    dismissKey,
-    hideActivity,
+    dismissKey: JSON.stringify([account, signIn, roomId]),
+    hideActivity: !activity,
     hideMembershipEvents,
     hideNickAvatarEvents,
     itemsRef,
@@ -461,76 +267,40 @@ export function RoomTimeline({
     opening,
   });
 
-  // ---- acting on messages
-
-  const findItem = useCallback((predicate: (item: EventItem) => boolean): EventItem | undefined => {
-    const all = itemsRef.current;
-    for (let index = all.length - 1; index >= 0; index -= 1) {
-      const entry = all[index];
-      if (entry.kind === 'event' && predicate(entry)) return entry;
-    }
-    return undefined;
-  }, []);
+  // --- What the rows do ---------------------------------------------------------------
 
   const { openedItselfRef } = useNewestEdit({ editor, onEdit, itemsRef, searching });
-  const { showEvent, handleOpenReply } = useShowEvent({
-    focus,
+  const { goTo, onPress: onOpenReply } = useGoToMessage({
     items,
+    itemsRef,
     status,
-    inThread,
-    atStart,
     eventId,
+    rootId,
+    atStart,
     onJump,
-    findItem,
+    seekInstead,
     viewPlace,
     pages,
   });
-  // Pins and unpins name the messages they were about; a click shows one.
-  const parseState = useMemo(
-    () =>
-      makeStateEventParser({
-        memberName: sayName,
-        roomName: (id) => rooms.get(id)?.name,
-        powerName: (power) => getPowerLevelTag(powerTags, power).name,
-        renderEvents: (eventIds) => (
-          <EventPreviewList roomId={roomId} eventIds={eventIds} onClick={handleOpenReply} />
-        ),
-      }),
-    [sayName, rooms, powerTags, roomId, handleOpenReply]
-  );
 
-  const handleJumpToUnread = () => {
-    if (!paintedRef.current) return;
-    const target = unreadTarget;
-    dismissUnreadTarget();
-    if (target) showEvent(target);
-  };
-
-  const {
-    handleUserClick,
-    handleUsernameClick,
-    handleReply,
-    offersReply,
-    handleReactionToggle,
-    handleEdit,
-    pinned,
-    handlePinToggle,
-  } = useRowActions({
-    account,
-    command,
-    pushNotice,
+  const names = useNamesIn(roomId);
+  const pinned = usePinned(details);
+  const mayWrite = permissions.event('m.room.message');
+  const hasMessageBox = mayWrite && !room.tombstoned;
+  const offersReply = hasMessageBox && !(editId !== undefined && mobileOrTablet());
+  const ownPresses = useRowPresses({
     params,
-    room,
-    details,
-    canMessage,
-    viewDraftKey,
+    itemsRef,
     editor,
-    editId,
+    viewDraftKey,
+    offersReply,
+    hasMessageBox,
+    pinned,
+    nameOf: names.nameOf,
     onEdit,
     openedItselfRef,
-    findItem,
-    nameOf,
   });
+
   const keptEdit = useKeptEdit({
     account,
     pushNotice,
@@ -543,7 +313,7 @@ export function RoomTimeline({
     inThread,
     focusedEventId,
     eventId,
-    canMessage,
+    canMessage: mayWrite,
     isMarkdown,
     viewDraftKey,
     editor,
@@ -551,34 +321,12 @@ export function RoomTimeline({
     onEdit,
     onEditWaits,
     openedItselfRef,
-    showEvent,
+    showEvent: goTo,
     itemsRef,
     win,
     viewPlace,
   });
   const { store, editDraftsAtom, deletedUntoldRef, giveUpEdit, continueEdit } = keptEdit;
-  useImperativeHandle(
-    ref,
-    () => ({ restoreAfterResize, showSent: handleJumpToLatest, continueEdit }),
-    [restoreAfterResize, handleJumpToLatest, continueEdit]
-  );
-
-  // An update's reload opens the room where the user was reading, unless
-  // that is the newest messages, where it opens anyway.
-  useEffect(
-    () =>
-      onUpdateReload(() => {
-        const anchor = anchorRef.current;
-        if (inThread || eventId || followingRef.current || !anchor) return undefined;
-        const item = itemsRef.current.find((entry) => entry.id === anchor.id);
-        if (item?.kind !== 'event' || !item.eventId) return undefined;
-        const row = contentRef.current?.querySelector(`[data-item-id="${CSS.escape(anchor.id)}"]`);
-        const words = row ? wordsIn(row) : undefined;
-        return { position: { account, roomId, eventId: item.eventId, top: anchor.top, words } };
-      }),
-    [account, roomId, inThread, eventId, anchorRef, followingRef, contentRef]
-  );
-
   useDeletedEdit({
     pushNotice,
     items,
@@ -590,229 +338,182 @@ export function RoomTimeline({
     editShownRef: keptEdit.editShownRef,
   });
 
+  // --- The timeline itself --------------------------------------------------------------
+
+  const { scrollRef, contentRef, anchorRef, placedLinkRef, routeJump } = viewPlace;
+  const { loadingBack } = pages;
+
+  // An update's reload opens the room where the user is reading then.
+  const whereOneReads = useSteady(() => {
+    if (inThread || eventId || (live && win.followingRef.current)) return undefined;
+    const anchor = anchorRef.current;
+    const item = items.find(({ id }) => id === anchor?.id);
+    if (!anchor || item?.kind !== 'event' || !item.eventId) return undefined;
+    const row = contentRef.current?.querySelector(`[data-item-id="${CSS.escape(item.id)}"]`);
+    const words = row ? wordsIn(row) : undefined;
+    return { position: { account, roomId, eventId: item.eventId, top: anchor.top, words } };
+  });
+  useEffect(() => onUpdateReload(whereOneReads), [whereOneReads]);
+
+  const linkedItem = useMemo(() => eventIn(items, eventId), [items, eventId]);
   useLayoutEffect(() => {
-    // Not after the user has scrolled on.
-    if (!onLinkedRead || !eventId || routeJump.target() !== eventId) return;
-    const linked = findItem((item) => item.eventId === eventId);
-    if (linked) onLinkedRead(linked);
-  }, [onLinkedRead, eventId, items, findItem, routeJump]);
+    if (linkedItem && routeJump.target() === eventId) onLinkedRead?.(linkedItem);
+  }, [linkedItem, routeJump, eventId, onLinkedRead]);
 
-  // If the live page cannot reach the address, ask for a focused timeline.
+  // The newest messages do not go back to the one the address names.
   useEffect(() => {
-    if (!eventId || !live || inThread || status !== 'ready' || loadingBack) return;
-    // A jump the user canceled by scrolling is not taken up again.
-    if (routeJump.target() !== eventId) return;
-    if (placedLinkRef.current !== eventId && !findItem((item) => item.eventId === eventId)) {
-      onJump(eventId);
-    }
-  }, [
-    eventId,
-    live,
-    inThread,
-    status,
-    loadingBack,
-    items,
-    findItem,
-    onJump,
-    routeJump,
-    placedLinkRef,
-  ]);
+    if (focus.t !== 'live' || status !== 'ready' || loadingBack || linkedItem) return;
+    if (!eventId || routeJump.target() !== eventId || placedLinkRef.current === eventId) return;
+    onJump(eventId);
+  }, [focus, status, loadingBack, linkedItem, items, eventId, routeJump, placedLinkRef, onJump]);
 
-  // A timeline around an event that cannot be had (the event is gone, or
-  // out of reach) gives way to the live one, and the user is told.
-  const streamError = useStreamError('timeline', params, account);
-  useEffect(() => {
-    if (live || status !== 'ended') return undefined;
-    return onceStaying(scrollRef.current, () => {
-      if (streamError && !wasCancelled(streamError)) {
-        const lost = store.get(editDraftsAtom).find((kept) => kept.eventId === focusedEventId);
-        if (lost && isGone(streamError)) {
-          giveUpEdit(lost, 'The original message is no longer available.', 'error');
-        } else pushNotice(unreachableText(streamError), 'error');
-      }
-      onJump(undefined);
-    });
-  }, [
-    live,
+  useUnavailable({
     status,
-    streamError,
-    onJump,
-    pushNotice,
-    editDraftsAtom,
+    error,
+    isPlaced: viewPlace.positioned,
     focusedEventId,
-    giveUpEdit,
-    store,
+    inThread,
     scrollRef,
-  ]);
+    onJumpToLatest: () => onJump(),
+    giveUpEditOf: (goneId) => {
+      const kept = store.get(editDraftsAtom).find((edit) => edit.eventId === goneId);
+      if (kept) giveUpEdit(kept, 'The original message is no longer available.', 'error');
+      return kept !== undefined;
+    },
+  });
 
-  // A thread that cannot be opened is tried again by itself: told of once.
-  const toldThreadRef = useRef<typeof params>(undefined);
-  useEffect(() => {
-    if (!inThread || status !== 'ended' || toldThreadRef.current === params) return;
-    if (!streamError || wasCancelled(streamError)) return;
-    toldThreadRef.current = params;
-    pushNotice(failureText('The thread could not be opened', streamError), 'error');
-  }, [inThread, status, streamError, params, pushNotice]);
-
-  const mayEditTakeFocus = useCallback(() => !openedItselfRef.current, [openedItselfRef]);
-
-  // ---- rendering
-
-  const ctx = useMemo<TimelineRowContext>(
-    () => ({
-      account,
-      roomId,
-      focus,
-      showHidden,
-      messageSpacing,
-      messageLayout,
-      canRedact,
-      canDeleteOwn,
-      canSendReaction,
-      canPinEvent,
-      pinned,
-      hideActivity,
-      showDeveloperTools,
-      mediaAutoLoad,
-      showUrlPreview,
-      htmlReactParserOptions,
-      linkifyOpts,
-      senderLook,
-      hour24Clock,
-      dateFormatString,
-      nameOf,
-      nameShared,
-      sayName,
-      parseState,
-      onUserClick: handleUserClick,
-      onUsernameClick: handleUsernameClick,
-      onReply: handleReply,
-      offersReply,
-      onReactionToggle: handleReactionToggle,
-      onEdit: handleEdit,
-      mayEditTakeFocus,
-      onPinToggle: handlePinToggle,
-      // A thread has no threads of its own.
-      onOpenThread: inThread ? undefined : onOpenThread,
-      onOpenReply: handleOpenReply,
-      onToggleHiddenContent: handleHiddenContentToggle,
-      onImageViewerRequest: imageViewer.open,
-      thumbnailPreference,
-      wrapImageGroups,
-    }),
-    [
-      roomId,
-      focus,
-      showHidden,
-      messageSpacing,
-      messageLayout,
-      canRedact,
-      canDeleteOwn,
-      canSendReaction,
-      canPinEvent,
-      pinned,
-      hideActivity,
-      showDeveloperTools,
-      mediaAutoLoad,
-      showUrlPreview,
-      htmlReactParserOptions,
-      linkifyOpts,
-      senderLook,
-      hour24Clock,
-      dateFormatString,
-      nameOf,
-      nameShared,
-      sayName,
-      parseState,
-      handleUserClick,
-      handleUsernameClick,
-      handleReply,
-      offersReply,
-      handleReactionToggle,
-      handleEdit,
-      mayEditTakeFocus,
-      handlePinToggle,
-      inThread,
-      onOpenThread,
-      handleOpenReply,
-      handleHiddenContentToggle,
-      account,
-      imageViewer.open,
-      thumbnailPreference,
-      wrapImageGroups,
-    ]
+  // Messages that are to show what they said before, or not to, against the setting.
+  const [exceptions, changeExceptions] = useMadeFor(`${showDeleted}`, () => NO_EXCEPTIONS);
+  const isHiddenContentVisible = (id: string | undefined) =>
+    id !== undefined && exceptions.has(id) !== showDeleted;
+  const onToggleHiddenContent = useSteady((id: string) =>
+    changeExceptions((last) => {
+      const next = new Set(last);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    })
   );
 
-  const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
+  const imageViewer = useTimelineImageViewer(items, roomId);
+  const onImageViewerRequest = useSteady(imageViewer.open);
+  const mayEditTakeFocus = useCallback(() => !openedItselfRef.current, [openedItselfRef]);
+  const presses = useMemo(
+    () => ({
+      ...ownPresses,
+      onOpenReply,
+      mayEditTakeFocus,
+      onToggleHiddenContent,
+      onImageViewerRequest,
+    }),
+    [ownPresses, onOpenReply, mayEditTakeFocus, onToggleHiddenContent, onImageViewerRequest]
+  );
+  const ctx = useRowContext({
+    room,
+    details,
+    permissions,
+    direct,
+    params,
+    names,
+    pinned,
+    offersReply,
+    onOpenThread: inThread ? undefined : onOpenThread,
+    presses,
+  });
 
+  const { restoreAfterResize, handleJumpToLatest } = opening;
+  useImperativeHandle(
+    ref,
+    () => ({ restoreAfterResize, showSent: handleJumpToLatest, continueEdit }),
+    [restoreAfterResize, handleJumpToLatest, continueEdit]
+  );
+
+  const shownEvents = useMemo(
+    () =>
+      new Map(
+        items.flatMap((item) =>
+          item.kind === 'event' && item.eventId ? [[item.eventId, item] as const] : []
+        )
+      ),
+    [items]
+  );
+
+  const { unreadTarget, dismissUnreadTarget, handleMarkAsRead } = reading;
+  const jumpToUnread = () => {
+    if (!unreadTarget || !opening.paintedRef.current) return;
+    dismissUnreadTarget();
+    goTo(unreadTarget);
+  };
+
+  const { place } = viewPlace;
+  const isReady = status === 'ready';
+  const spaceBelow = place.fromBottom && <div ref={place.spaceRef} data-space-below />;
   return (
     <ShownEventsContext.Provider value={shownEvents}>
-      <TimelineFrame
+      <MessageFrame
         scrollRef={scrollRef}
         contentRef={contentRef}
         place={place}
-        onScroll={handleScroll}
-        loading={status !== 'ready' || searching}
-        placed={positioned}
-        live={live}
+        onScroll={scrolling.handleScroll}
+        isLoading={!isReady || searching}
+        isPlaced={viewPlace.positioned}
+        isLive={live}
         over={
           <>
-            <BeforeDrawn act={() => noteUntold()} />
-            {unreadTarget && focus.t === 'live' && (
-              <UnreadFloat onJump={handleJumpToUnread} onMarkAsRead={handleMarkAsRead} />
+            {/* Another function at each drawing, which is how it hears of it. */}
+            <BeforeDrawn act={() => viewPlace.noteUntold()} />
+            {focus.t === 'live' && unreadTarget && (
+              <UnreadFloat onJump={jumpToUnread} onMarkAsRead={handleMarkAsRead} />
             )}
-            {(!following || !live || searching) && <LatestFloat onJump={handleJumpToLatest} />}
+            {(!live || !win.following || searching) && <LatestFloat onJump={handleJumpToLatest} />}
             {imageViewer.viewer}
             <MessageViewerRenderer />
             <EncUrlPreviewPrompt encrypted={room.encrypted} />
           </>
         }
       >
-        {!showPlaceholders && atRoomStart && !inThread && (
-          <TimelineIntro
-            room={room}
-            details={details}
-            direct={direct}
-            messageLayout={messageLayout}
-          />
+        {hasStart && !opening.showPlaceholders && !inThread && (
+          <RoomStart room={room} details={details} direct={direct} messageLayout={messageLayout} />
         )}
-        {showOlderFailed && (
+        {opening.showOlderFailed && (
           <OlderFailed
             messageSpacing={messageSpacing}
             loadingBack={loadingBack}
-            retryOlder={retryOlder}
+            retryOlder={pages.retryOlder}
           />
         )}
-        {showPlaceholders && (
+        {opening.showPlaceholders && (
           <OlderPlaceholders
             messageLayout={messageLayout}
-            observe={status === 'ready' ? observeBackAnchor : undefined}
+            observe={isReady ? opening.watchOlder : undefined}
           />
         )}
-
         <TimelineRows
-          rows={rows}
+          rows={win.rows}
           showHidden={showHidden}
           messageLayout={messageLayout}
           messageSpacing={messageSpacing}
           timeZone={timeZone}
           dateFormatString={dateFormatString}
-          gapLoading={gapLoading}
-          gapFailed={gapFailed}
-          gapObserverRef={gapObserverRef}
-          retryGap={retryGap}
-          highlightId={highlightId}
+          gapLoading={pages.gapLoading}
+          gapFailed={pages.gapFailed}
+          gapObserverRef={pages.gapObserverRef}
+          retryGap={pages.retryGap}
+          highlightId={viewPlace.highlightId}
           editId={editId}
           isHiddenContentVisible={isHiddenContentVisible}
           ctx={ctx}
         />
-        {showNewerPlaceholder && (
-          <NewerPlaceholder messageLayout={messageLayout} observe={observeFrontAnchor}>
+        {opening.showNewerPlaceholder ? (
+          <NewerPlaceholder
+            messageLayout={messageLayout}
+            observe={isReady ? opening.watchNewer : undefined}
+          >
             {spaceBelow}
           </NewerPlaceholder>
+        ) : (
+          spaceBelow
         )}
-        {!showNewerPlaceholder && spaceBelow}
-      </TimelineFrame>
+      </MessageFrame>
     </ShownEventsContext.Provider>
   );
 }
