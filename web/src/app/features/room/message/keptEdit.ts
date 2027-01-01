@@ -72,6 +72,19 @@ export const openEditIn = (editor: Editor): (() => void) => {
     if (openEdit === editor) openEdit = undefined;
   };
 };
+/** The message whose edit had the caret as its box last went from a row. */
+let wentWithCaret: string | undefined;
+/** The box of the message's edit goes from its row, but is still there. */
+export const editBoxGoes = (editor: Editor, eventId: string | undefined): void => {
+  const box = ReactEditor.toDOMNode(editor, editor);
+  wentWithCaret = box.contains(document.activeElement) ? eventId : undefined;
+};
+/** Whether the message's edit had the caret until its box went, and nothing else has taken it. */
+export const caretIsOfEdit = (eventId: string | undefined): boolean => {
+  const { activeElement } = document;
+  const isFree = !activeElement || activeElement === document.body;
+  return isFree && eventId !== undefined && wentWithCaret === eventId;
+};
 /** Goes into the edit that is open in a row, where the caret was. Says whether one is. */
 export const focusOpenEdit = (): boolean => {
   if (!openEdit) return false;

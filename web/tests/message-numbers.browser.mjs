@@ -58,6 +58,13 @@ const holdMessages = () => {
       holding = true;
     },
     held: () => held.length,
+    /** What came first arrives, which is the newest messages; the rest waits. */
+    letFirstGo: () => {
+      const [tell] = held.splice(0, 1);
+      holding = false;
+      tell?.();
+      holding = true;
+    },
     letGo: () => {
       holding = false;
       const now = held;
@@ -181,7 +188,79 @@ const replaceBy = {
   },
 };
 
-const run = async (way) => {
+/** A message from before the newest ones, which a new backend reads on its own. */
+const EARLY = 'Note 30';
+
+/** Types half of something, has a new backend come, and types the other half. */
+const goOnWriting = async ({ page, scene, menuOf, message, box, composer, anew, letGo }) => {
+  const inEdit = scene === 'editing';
+  if (scene === 'phone') {
+    await message('To edit').dispatchEvent('contextmenu');
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Edit Message', exact: true }).tap();
+    await sheet.waitFor({ state: 'detached', ...SOON });
+    await page.getByText('Editing Message').waitFor(SOON);
+    await composer.tap();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' before');
+  } else {
+    await menuOf(scene === 'later' ? EARLY : 'To edit', 'Edit Message');
+    await box.waitFor(SOON);
+    await box.click();
+    await page.keyboard.press('End');
+    if (scene === 'writing' || scene === 'later') await page.keyboard.type(' and more');
+    if (inEdit) await page.keyboard.type(' before');
+    else if (scene !== 'later') {
+      await composer.click();
+      await page.keyboard.type('Said before');
+    }
+  }
+  await anew();
+  if (scene === 'later') {
+    await page.evaluate(() => /** @type {any} */ (window).numbersTest.letFirstGo());
+    await box.waitFor({ state: 'detached', ...SOON });
+    await composer.click();
+    await page.keyboard.type('Said before');
+  }
+  await letGo();
+  if (scene === 'later') {
+    await page.getByTestId('timeline').hover();
+    await eventually(async () => {
+      await page.mouse.wheel(0, -400);
+      return box.isVisible();
+    }, SOON);
+  }
+  await page.waitForTimeout(1_000);
+  if (scene === 'phone') await page.getByText('Editing Message').waitFor(SOON);
+  else await box.waitFor(SOON);
+  // Without a click: the caret is where it was.
+  await page.keyboard.type(' and after');
+  if (scene === 'phone') await page.getByRole('button', { name: 'Send', exact: true }).tap();
+  else await page.keyboard.press('Enter');
+};
+
+/** A phone, as the app tells one: its message box is where a message is edited. */
+const PHONE = {
+  viewport: { width: 390, height: 780 },
+  hasTouch: true,
+  // Firefox has no such mode, only the size and the touches.
+  ...(browserName === 'firefox' ? {} : { isMobile: true }),
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36',
+};
+
+/**
+ * `pressed`: messages are asked for something before the new backend has told
+ * of them. The others have an edit open and go on typing as its messages come:
+ * in the message box (`writing`), in the edit (`editing`), in an edit that is
+ * not written in yet, with the caret in the message box (`untouched`), in the
+ * message box once the edit's box is gone, as its message comes later than the
+ * newest ones (`later`), and on a phone (`phone`).
+ */
+const SCENES = ['pressed', 'writing', 'editing', 'untouched', 'later', 'phone'];
+
+const run = async (way, scene) => {
+  const onPhone = scene === 'phone';
   const server =
     way === 'server'
       ? await diracServer({
@@ -191,7 +270,9 @@ const run = async (way) => {
         })
       : undefined;
   const base = server?.base ?? devServer;
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const context = await browser.newContext(
+    onPhone ? PHONE : { viewport: { width: 1280, height: 900 } }
+  );
   try {
     await server?.start();
     await context.addInitScript(holdMessages);
@@ -228,15 +309,19 @@ const run = async (way) => {
     await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
     await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
     await page.getByRole('button', { name: 'Sign In', exact: true }).click();
-    const openRoom = () =>
-      page
-        .locator(`[data-room-id="${roomId}"]:not([data-testid])`)
-        .getByText(title)
-        .click(PATIENCE);
-    await openRoom();
+    await page
+      .locator(`[data-room-id="${roomId}"]:not([data-testid])`)
+      .getByText(title)
+      .click(PATIENCE);
     const timeline = page.getByTestId('timeline');
     const message = (text) => timeline.getByText(text, { exact: true }).first();
     await message('Note 53').waitFor(PATIENCE);
+    // It is asked once, and would close a menu.
+    await page
+      .getByTestId('verify-later')
+      .waitFor({ timeout: 15_000 })
+      .catch(() => undefined);
+    await message('Note 53').hover();
 
     // These come while the room is open: a backend that starts now reads the
     // newest messages, so what it counts as its first ones are others.
@@ -247,7 +332,7 @@ const run = async (way) => {
 
     /** What was done to messages, by this account, as the homeserver has it. */
     const done = async () => {
-      const events = await me.latest(roomId, 40);
+      const events = await me.latest(roomId, 100);
       const names = Object.fromEntries(Object.entries(sent).map(([name, id]) => [id, name]));
       const of = (id) => names[id] ?? 'ANOTHER MESSAGE';
       return events
@@ -268,8 +353,45 @@ const run = async (way) => {
       await message(text).click({ button: 'right' });
       await windows.getByRole('button', { name: action, exact: true }).click(SOON);
     };
-    await menuOf('To edit', 'Edit Message');
     const box = timeline.locator('[data-slate-editor]');
+    const composer = page.locator('[data-editable-name="RoomInput"]');
+    const anew = async () => {
+      await page.evaluate(() => /** @type {any} */ (window).numbersTest.hold());
+      await replaceBy[way](page, server);
+      await eventually(
+        () => page.evaluate(() => /** @type {any} */ (window).numbersTest.held() > 0),
+        PATIENCE
+      );
+    };
+    const letGo = () => page.evaluate(() => /** @type {any} */ (window).numbersTest.letGo());
+    if (scene !== 'pressed') {
+      await goOnWriting({
+        page,
+        scene,
+        menuOf,
+        message,
+        box,
+        composer,
+        anew,
+        letGo,
+      });
+      const isSent = scene !== 'editing' && scene !== 'phone';
+      const texts = async () =>
+        (await me.latest(roomId, 100))
+          .filter(({ type, content }) => type === 'm.room.message' && content.body)
+          .map(({ content }) => content['m.new_content']?.body ?? content.body);
+      const written = isSent ? 'Said before and after' : 'To edit before and after';
+      await eventually(async () => (await texts()).includes(written), SOON);
+      assert.deepEqual(await done(), isSent ? [] : ['edited: To edit']);
+      if (isSent) {
+        const kept = { later: `${EARLY} and more`, untouched: 'To edit' }[scene];
+        const inBox = (await box.innerText()).replace(/\uFEFF/g, '').trim();
+        assert.equal(inBox, kept ?? 'To edit and more', 'the edit is as it was');
+      }
+      console.log(`passed: ${way}, ${scene}`);
+      return;
+    }
+    await menuOf('To edit', 'Edit Message');
     await box.waitFor(SOON);
     await box.click();
     await page.keyboard.press('End');
@@ -279,12 +401,7 @@ const run = async (way) => {
     await question.waitFor(SOON);
     const confirm = windows.getByRole('button', { name: 'Delete', exact: true }).last();
 
-    await page.evaluate(() => /** @type {any} */ (window).numbersTest.hold());
-    await replaceBy[way](page, server);
-    await eventually(
-      () => page.evaluate(() => /** @type {any} */ (window).numbersTest.held() > 0),
-      PATIENCE
-    );
+    await anew();
     assert.deepEqual(await done(), [], 'nothing is done yet');
 
     // All three are asked of the new backend, about what the page still shows.
@@ -316,26 +433,28 @@ const run = async (way) => {
     // in a window that was open all along.
     await menuOf('To delete', 'Delete');
     await question.waitFor(SOON);
-    await page.evaluate(() => /** @type {any} */ (window).numbersTest.letGo());
+    await letGo();
     await page.waitForTimeout(1_000);
     await confirm.click();
     await question.waitFor({ state: 'hidden', ...SOON });
-    // The edit waits for its room to be opened again.
-    await page.goto(`${base}/#/home/`);
-    await openRoom();
     await box.waitFor(SOON);
     assert.match(await box.innerText(), /To edit and more/, 'the words of the edit stay');
     await timeline.getByText('Save', { exact: true }).click();
     await message('To edit and more').waitFor(SOON);
+    // The rows move as the box closes: a press waits until they stand.
+    await box.waitFor({ state: 'detached', ...SOON });
+    await page.waitForTimeout(1_000);
     await chip.click();
     const all = ['deleted: To delete', 'edited: To edit', 'reacted: To react to'];
     await eventually(async () => (await done()).length >= all.length, SOON);
     assert.deepEqual(await done(), all);
-    console.log(`passed: ${way}`);
+    console.log(`passed: ${way}, ${scene}`);
   } catch (error) {
     if (server) console.error(server.tail());
     const shown = context.pages()[0];
-    await shown?.screenshot({ path: `tests/message-numbers-${way}.png` }).catch(() => undefined);
+    await shown
+      ?.screenshot({ path: `tests/message-numbers-${way}-${scene}.png` })
+      .catch(() => undefined);
     throw error;
   } finally {
     await context.close();
@@ -344,12 +463,17 @@ const run = async (way) => {
 };
 
 const failures = [];
+// What the page does with the keyboard is the same whatever ended the backend.
+const scenesOf = (way) => (way === 'ended' ? SCENES : ['pressed']);
+const only = process.env.NUMBERS_SCENE;
 for (const way of WAYS) {
-  try {
-    await run(way);
-  } catch (error) {
-    failures.push(way);
-    console.error(`FAILED: ${way}`, error);
+  for (const scene of scenesOf(way).filter((one) => !only || one === only)) {
+    try {
+      await run(way, scene);
+    } catch (error) {
+      failures.push(`${way}, ${scene}`);
+      console.error(`FAILED: ${way}, ${scene}`, error);
+    }
   }
 }
 await browser.close();

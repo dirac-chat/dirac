@@ -24,12 +24,17 @@ export const useRoomEdit = (scope: string, showHidden: boolean) => {
     [setEdit, showHidden]
   );
 
-  /** The message as it is now. In its row the row itself sees to that. */
+  /**
+   * The message as it is now. In its row the row itself sees to that, but for
+   * the name it has in the timeline: a backend that started anew gives it
+   * another, by which its row is found.
+   */
   const renew = useCallback(
-    (item: EventItem) => {
-      if (!mobileOrTablet()) return;
-      setEdit((last) => (last && last.item !== item ? { ...last, item } : last));
-    },
+    (item: EventItem) =>
+      setEdit((last) => {
+        if (!last || last.item === item) return last;
+        return mobileOrTablet() || last.item.id !== item.id ? { ...last, item } : last;
+      }),
     [setEdit]
   );
 
