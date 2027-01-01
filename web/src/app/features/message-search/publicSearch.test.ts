@@ -10,7 +10,7 @@ import {
   recheckPublicHits,
 } from './publicSearch';
 import type { ChangeWatch, ServerSearchPage } from './publicSearch';
-import type { ResultGroup } from './useMessageSearch';
+import type { RoomFindings } from './searchResults';
 import { changesSince, resultChanged } from './usePublicSearchChanges';
 
 const kept = (id: string) => ({
@@ -243,11 +243,11 @@ test('a hit that shows an edit names the edit, so that its deletion is noticed',
   assert.equal(hit.result.event_id, '$original');
   assert.equal(hit.editId, '$replacement');
   const item = { rank: 1, event: hit.result, context: hit.context ?? {}, editId: hit.editId };
-  const groups = [{ roomId: hit.result.room_id, items: [item] }] as unknown as ResultGroup[];
+  const groups = [{ roomId: hit.result.room_id, messages: [item] }] as unknown as RoomFindings[];
   // The deletion names the edit, not the message shown.
   const room = item.event.room_id;
-  assert.equal(resultChanged(groups[0].items[0], new Set(['$replacement'])), true);
-  assert.equal(resultChanged(groups[0].items[0], new Set(['$other'])), false);
+  assert.equal(resultChanged(groups[0].messages[0], new Set(['$replacement'])), true);
+  assert.equal(resultChanged(groups[0].messages[0], new Set(['$other'])), false);
   assert.equal(groups[0].roomId, room);
 });
 
@@ -275,10 +275,10 @@ test('a change the search saw while it checked a page is checked again before it
   deleted = true;
   seq = 5;
   changed.push('$doomed');
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: '!room:example.org',
-      items: (page.results ?? []).map((hit) => ({
+      messages: (page.results ?? []).map((hit) => ({
         rank: hit.rank,
         event: hit.result,
         context: { events_before: [], events_after: [], profile_info: {} },
@@ -292,7 +292,7 @@ test('a change the search saw while it checked a page is checked again before it
     'lighthouse'
   );
   assert.deepEqual(
-    checked.flatMap(({ items }) => items.map(({ event }) => event.event_id)),
+    checked.flatMap(({ messages: items }) => items.map(({ event }) => event.event_id)),
     ['$kept']
   );
 });
@@ -345,10 +345,10 @@ test('a hit known to have changed stays hidden while it cannot be checked again'
   const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
   // Deleted elsewhere while the page was named, and the connection drops.
   offline = true;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: '!room:example.org',
-      items: (page.results ?? []).map((hit) => ({
+      messages: (page.results ?? []).map((hit) => ({
         rank: hit.rank,
         event: hit.result,
         context: { events_before: [], events_after: [], profile_info: {} },
@@ -362,7 +362,7 @@ test('a hit known to have changed stays hidden while it cannot be checked again'
     'lighthouse'
   );
   assert.deepEqual(
-    checked.flatMap(({ items }) => items.map(({ event }) => event.event_id)),
+    checked.flatMap(({ messages: items }) => items.map(({ event }) => event.event_id)),
     ['$kept']
   );
 });

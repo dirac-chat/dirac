@@ -1,7 +1,8 @@
 import React, { memo } from 'react';
-import { Avatar, Box, Icon, Icons, Text, config } from 'folds';
+import classNames from 'classnames';
+import { Avatar, Icon, Icons, Text } from 'folds';
 import type { Member } from '../../../backend/protocol.gen';
-import { AvatarBase, ModernLayout, Time, Username, UsernameBold } from '../../components/message';
+import { Time } from '../../components/message';
 import { PowerIcon } from '../../components/power';
 import { SequenceCard } from '../../components/sequence-card';
 import { UserAvatar } from '../../components/user-avatar';
@@ -15,11 +16,16 @@ import { DebugContext, OpenResult } from './OpenResult';
 import { MessageLook, ResultMessage } from './ResultMessage';
 import { ResultQuote } from './ResultQuote';
 import { ResultReactions } from './ResultReactions';
+import * as css from './ResultRow.css';
 import { OpenMessage, quotedBy } from './resultTarget';
-import type { ResultItem, SearchProfile } from './useMessageSearch';
+import type { FoundMessage } from './searchResults';
+import type { SearchProfile } from './useMessageSearch';
+
+/** The size a picture is asked for in, in px. */
+const PICTURE = 48;
 
 type ResultRowProps = {
-  item: ResultItem;
+  item: FoundMessage;
   /** Who wrote it, as the room has them now. */
   member?: Member;
   /** Who wrote it, as the search has them. */
@@ -38,112 +44,77 @@ type ResultRowProps = {
 };
 
 /** One message found: who wrote it and when, what it says, and the way to it. */
-export const ResultRow = memo(
-  ({
-    item,
-    member,
-    profile,
-    nameShared,
-    senderLook,
-    look,
-    debug,
-    narrow,
-    quotes,
-    hour24Clock,
-    dateFormatString,
-    openLabel,
-    onOpen,
-  }: ResultRowProps) => {
-    const { event, indexed } = item;
-    const { roomId } = debug;
-    const userId = event.sender;
-    // As their name: the member list hears of a change, the search's answer does
-    // not. Of somebody who left, the answer still has the picture.
-    const avatarUrl = member?.membership === 'joined' ? member.avatarUrl : profile?.avatar_url;
-    const name = senderNameOf(member, { userId, displayName: profile?.displayname }, userId);
-    const roomLook = senderLook(userId);
-    const nameColor = useMemberNameColor(
-      roomId,
-      userId,
-      roomLook,
-      { avatarUrl },
-      event.origin_server_ts
-    );
-    const mediaUrl = useMediaUrl();
-    const quote = quotes ? quotedBy(event) : undefined;
+export const ResultRow = memo((props: ResultRowProps) => {
+  const { item, member, profile, nameShared, senderLook, look, debug } = props;
+  const { narrow, quotes, hour24Clock, dateFormatString, openLabel, onOpen } = props;
+  const { event, indexed } = item;
+  const { event_id: eventId, sender, origin_server_ts: sentAt } = event;
+  const { roomId } = debug;
+  const mediaUrl = useMediaUrl();
 
-    return (
-      <SequenceCard
-        variant="SurfaceVariant"
-        direction="Column"
-        style={{ padding: narrow ? config.space.S300 : config.space.S400 }}
-        data-testid="search-result"
-        data-event-id={event.event_id}
-      >
-        <ModernLayout
-          before={
-            <AvatarBase>
-              <Avatar size="300">
-                <UserAvatar
-                  userId={userId}
-                  src={mediaUrl(avatarUrl, 48)}
-                  alt={name}
-                  renderFallback={() => <Icon size="200" src={Icons.User} filled />}
-                />
-              </Avatar>
-            </AvatarBase>
-          }
-        >
-          <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
-            <Box
-              gap="200"
-              alignItems="Baseline"
-              {...(nameShared ? { wrap: 'Wrap', style: { minWidth: 0, rowGap: 0 } } : {})}
-            >
-              <Box alignItems="Center" gap="200">
-                <Username style={{ color: nameColor }}>
-                  <Text as="span" truncate>
-                    <UsernameBold>{name}</UsernameBold>
-                  </Text>
-                </Username>
-                {roomLook.tagIcon && (
-                  <PowerIcon size="100" iconSrc={roomLook.tagIcon} name={roomLook.tagName} />
+  const name = senderNameOf(member, { userId: sender, displayName: profile?.displayname }, sender);
+  // Of a member it is their own, also where they have none any more.
+  const picture = member?.membership === 'joined' ? member.avatarUrl : profile?.avatar_url;
+  const role = senderLook(sender);
+  const color = useMemberNameColor(roomId, sender, role, { avatarUrl: picture }, sentAt);
+  const quoted = quotes ? quotedBy(event) : undefined;
+
+  return (
+    <SequenceCard
+      variant="SurfaceVariant"
+      direction="Column"
+      className={narrow ? css.NarrowCard : css.Card}
+      data-testid="search-result"
+      data-event-id={eventId}
+    >
+      <div className={css.Result}>
+        <Avatar size="300" className={css.Picture}>
+          <UserAvatar
+            userId={sender}
+            src={mediaUrl(picture, PICTURE)}
+            alt={name}
+            renderFallback={() => <Icon size="200" src={Icons.User} filled />}
+          />
+        </Avatar>
+        <div className={css.Parts}>
+          <div className={css.FirstLine}>
+            <div className={classNames(css.WhoAndWhen, nameShared && css.Wraps)}>
+              <div className={css.NameAndRole}>
+                <Text as="span" dir="auto" className={css.Name} style={{ color }} truncate>
+                  {name}
+                </Text>
+                {role.tagIcon && (
+                  <PowerIcon size="100" iconSrc={role.tagIcon} name={role.tagName} />
                 )}
-              </Box>
-              {nameShared && <IdBeside userId={userId} />}
-              <Time
-                ts={event.origin_server_ts}
-                hour24Clock={hour24Clock}
-                dateFormatString={dateFormatString}
-              />
-            </Box>
-            <Box shrink="No" gap="200" alignItems="Center">
+              </div>
+              {nameShared && <IdBeside userId={sender} />}
+              <Time ts={sentAt} hour24Clock={hour24Clock} dateFormatString={dateFormatString} />
+            </div>
+            <div className={css.Open}>
               <OpenResult
                 item={item}
                 debug={debug}
                 narrow={narrow}
-                label={openLabel?.(nameWithId(name, userId, nameShared))}
+                label={openLabel?.(nameWithId(name, sender, nameShared))}
                 onOpen={onOpen}
               />
-            </Box>
-          </Box>
-          {quote && (
+            </div>
+          </div>
+          {quoted && (
             <ResultQuote
               roomId={roomId}
-              eventId={quote.eventId}
-              threadRootId={quote.threadRootId}
+              eventId={quoted.eventId}
+              threadRootId={quoted.threadRootId}
               senderLook={senderLook}
               onOpen={onOpen}
             />
           )}
-          <MediaShownForProvider roomId={roomId} eventId={event.event_id}>
+          <MediaShownForProvider roomId={roomId} eventId={eventId}>
             <ResultMessage event={event} look={look} senderName={name} nameShared={nameShared} />
           </MediaShownForProvider>
-          {indexed && indexed.reactions.length > 0 && (
-            <ResultReactions reactions={indexed.reactions} />
-          )}
-        </ModernLayout>
-      </SequenceCard>
-    );
-  }
-);
+          {!!indexed?.reactions.length && <ResultReactions reactions={indexed.reactions} />}
+        </div>
+      </div>
+    </SequenceCard>
+  );
+});

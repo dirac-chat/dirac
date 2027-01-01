@@ -14,7 +14,7 @@ import { stopPropagation } from '../../utils/keyboard';
 import { OpenMessage, resultTarget, threadOf } from './resultTarget';
 import { debugCopy, heldHit, useSearchIndexStateRef } from './searchIndex';
 import { withCursor } from './searchPlace';
-import type { ResultItem } from './useMessageSearch';
+import type { FoundMessage } from './searchResults';
 
 /** What a copy for developers says besides the result itself. */
 export type DebugContext = {
@@ -31,7 +31,7 @@ function CopyDebugData({
   context,
   onDone,
 }: {
-  item: ResultItem;
+  item: FoundMessage;
   context: DebugContext;
   onDone: () => void;
 }) {
@@ -81,7 +81,7 @@ const placeNow = () => withCursor(window.location.href, undefined);
 let opened = 0;
 
 type OpenResultProps = {
-  item: ResultItem;
+  item: FoundMessage;
   debug: DebugContext;
   /** Beside a room, where there is no room for the word. */
   narrow: boolean;

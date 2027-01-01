@@ -2,10 +2,11 @@ import { useMemo } from 'react';
 import type { Member } from '../../../backend/protocol.gen';
 import { senderNameShared, useMembersKnown, useMembersOf } from '../../hooks/useMembers';
 import { useNamesShared } from '../../hooks/useNamesShared';
-import type { ResultItem, SearchProfile } from './useMessageSearch';
+import type { FoundMessage } from './searchResults';
+import type { SearchProfile } from './useMessageSearch';
 
 /** What the results say of the people in them: the last that says anything counts. */
-export const profilesOf = (items: readonly ResultItem[]): ReadonlyMap<string, SearchProfile> => {
+export const profilesOf = (items: readonly FoundMessage[]): ReadonlyMap<string, SearchProfile> => {
   const profiles = new Map<string, SearchProfile>();
   items.forEach(({ context }) =>
     Object.entries(context.profile_info).forEach(([userId, told]) => {
@@ -22,7 +23,7 @@ export const profilesOf = (items: readonly ResultItem[]): ReadonlyMap<string, Se
 /** Who wrote the results of a room, as its members, and whose name does not tell who they are. */
 export const useSenders = (
   roomId: string,
-  items: readonly ResultItem[],
+  items: readonly FoundMessage[],
   profiles: ReadonlyMap<string, SearchProfile>
 ): { memberOf: (userId: string) => Member | undefined; shared: (userId: string) => boolean } => {
   const senders = useMemo(() => [...new Set(items.map(({ event }) => event.sender))], [items]);

@@ -1,18 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
+import type { RoomFindings, FoundMessage } from '../../message-search/searchResults';
 import { MergeSide, mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import type { StoredRow } from './resultStore';
 
-const item = (id: string, ts: number): ResultItem =>
+const item = (id: string, ts: number): FoundMessage =>
   ({
     rank: 0,
     event: { event_id: id, origin_server_ts: ts },
     context: {},
-  } as unknown as ResultItem);
-const page = (roomId: string, ...rows: Array<[string, number]>): ResultGroup => ({
+  } as unknown as FoundMessage);
+const page = (roomId: string, ...rows: Array<[string, number]>): RoomFindings => ({
   roomId,
-  items: rows.map(([id, ts]) => item(id, ts)),
+  messages: rows.map(([id, ts]) => item(id, ts)),
 });
 const ids = (sides: MergeSide[]) => mergeNewest(sides).rows.map((row) => row.item.event.event_id);
 

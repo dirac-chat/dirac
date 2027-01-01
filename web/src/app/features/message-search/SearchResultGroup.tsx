@@ -1,70 +1,21 @@
 import React, { ReactNode, memo, useMemo } from 'react';
-import { Avatar, Box, Header, Text, toRem } from 'folds';
+import { Box } from 'folds';
 import type { RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
-import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
-import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useSenderLook } from '../../hooks/usePowerTags';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
-import { chatPerson, roomAvatarMxc } from '../../state/rooms';
 import type { DebugContext } from './OpenResult';
+import { ResultGroupHead } from './ResultGroupHead';
 import { ResultRow } from './ResultRow';
 import type { OpenMessage } from './resultTarget';
-import type { ResultItem } from './useMessageSearch';
+import type { FoundMessage } from './searchResults';
 import { useMessageLook } from './useMessageLook';
 import { profilesOf, useSenders } from './useSenders';
-
-const COMPACT_PICTURE = { width: toRem(18), height: toRem(18) };
-
-/** The room whose results follow. */
-function GroupHead({
-  room,
-  direct,
-  compact,
-  action,
-}: {
-  room: RoomSummary;
-  direct: boolean;
-  compact: boolean;
-  action?: ReactNode;
-}) {
-  const mediaUrl = useMediaUrl();
-  return (
-    <Header size="300" style={compact ? { minHeight: 0 } : undefined}>
-      <Box gap="200" grow="Yes" alignItems="Center" style={{ minWidth: 0 }}>
-        <Avatar size="200" radii="300" style={compact ? COMPACT_PICTURE : undefined}>
-          <RoomAvatar
-            roomId={room.roomId}
-            src={mediaUrl(roomAvatarMxc(room, direct), 96)}
-            alt={room.name}
-            person={chatPerson(room, direct)}
-            renderFallback={() => (
-              <RoomIcon
-                size="50"
-                filled
-                roomType={room.roomType}
-                joinRule={room.joinRule ?? 'restricted'}
-              />
-            )}
-          />
-        </Avatar>
-        <Text size={compact ? 'L400' : 'H4'} priority={compact ? '300' : undefined} truncate>
-          {room.name}
-        </Text>
-      </Box>
-      {action && (
-        <Box shrink="No" alignItems="Center">
-          {action}
-        </Box>
-      )}
-    </Header>
-  );
-}
 
 type SearchResultGroupProps = {
   room: RoomSummary;
   direct: boolean;
   /** All of this room. */
-  items: ResultItem[];
+  items: FoundMessage[];
   /** The words to mark. */
   highlights: string[];
   onOpen: OpenMessage;
@@ -120,7 +71,12 @@ export const SearchResultGroup = memo(
 
     return (
       <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={roomId}>
-        <GroupHead room={room} direct={direct} compact={compactHeader} action={headerAction} />
+        <ResultGroupHead
+          room={room}
+          direct={direct}
+          compact={compactHeader}
+          action={headerAction}
+        />
         <Box direction="Column" gap="100">
           {items.map((item) => {
             const userId = item.event.sender;

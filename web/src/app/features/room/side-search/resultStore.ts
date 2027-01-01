@@ -7,7 +7,7 @@
 // its interface has no way to. A row goes only when its message is deleted
 // (`redact`) or its room is left (`leaveRoom`). A new query gets a new store.
 import type { RoomSummary } from '../../../../backend/protocol.gen';
-import type { ResultItem } from '../../message-search/useMessageSearch';
+import type { FoundMessage } from '../../message-search/searchResults';
 import type { MergeRow } from './mergeSearch';
 
 /** Which way a store lays its rows out, fixed for its query. */
@@ -18,7 +18,7 @@ export type StoredRow = Readonly<{
   /** The message the row shows: an edit's row is its message's. */
   key: string;
   roomId: string;
-  item: ResultItem;
+  item: FoundMessage;
   /** The search that found it: 0 this device's index, 1 the homeserver. */
   side: number;
 }>;
@@ -34,7 +34,7 @@ export type SideFacts = Readonly<{ answered: boolean; more: boolean; filling: bo
 const NO_ANSWER: SideFacts = { answered: false, more: true, filling: false };
 
 /** The message a result shows: an edit stands for the message it edits. */
-export const rowKey = (item: ResultItem): string => {
+export const rowKey = (item: FoundMessage): string => {
   const relation = item.event.content?.['m.relates_to'] as
     | { rel_type?: string; event_id?: string }
     | undefined;
@@ -79,7 +79,7 @@ export class ResultStore {
    * are merged on every render) brings nothing new, and never puts back
    * what a later answer or a reread updated.
    */
-  readonly #merged = new WeakSet<ResultItem>();
+  readonly #merged = new WeakSet<FoundMessage>();
 
   /**
    * Messages deleted and rooms left: answers read before the deletion or
