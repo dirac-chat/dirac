@@ -448,6 +448,8 @@ pub(crate) struct Active {
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
     pub ended: SharedObservable<bool>,
+    /// See `auth::EndedAsks`.
+    ended_asks: auth::EndedAsks,
     /// Why the homeserver cannot be reached, found while the sync is
     /// offline or failing (`summary_task`), when it is a reason the user can
     /// act on.

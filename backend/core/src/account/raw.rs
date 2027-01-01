@@ -391,6 +391,17 @@ impl Active {
 
         let sends_body = body.is_some() || matches!(method, Method::POST | Method::PUT);
         let http = self.client.http_client();
+        if http.is_session_over() {
+            return Err(BackendError {
+                code: ErrorCode::Matrix,
+                message: "the homeserver ended this session".to_owned(),
+                matrix: Some(MatrixErrorInfo {
+                    errcode: "M_UNKNOWN_TOKEN".to_owned(),
+                    status: 401,
+                    retry_after_ms: None,
+                }),
+            });
+        }
         // A body goes over the client whose redirects never send it to
         // another origin.
         let client = if sends_body {
