@@ -6,6 +6,7 @@ import { Act } from '../../components/act';
 import * as box from '../../components/app-question/appQuestion.css';
 import { DialogTrap } from '../../components/DialogTrap';
 import { OverlayCenter } from '../../components/OverlayCenter';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { callRefusedAtom } from '../../state/callEmbed';
 import { useDoing } from '../person-card/useDoing';
 import { WHY, listed, useCalled, useReplacedPeople, useVerifyAgain } from './useReplaced';
@@ -71,9 +72,12 @@ function Question({
                 <Act disabled={busy} onClick={onClose}>
                   Cancel
                 </Act>
-                <Act disabled={busy} onClick={joinAnyway}>
-                  Join Anyway
-                </Act>
+                {/* It is asked once the call was refused, and can be about others than before. */}
+                <MeantPresses comes offered={userIds}>
+                  <Act acts disabled={busy} onClick={joinAnyway}>
+                    Join Anyway
+                  </Act>
+                </MeantPresses>
                 <Act tone="Primary" busy={busy} onClick={again}>
                   Verify Again
                 </Act>

@@ -19,6 +19,7 @@ import {
   words,
 } from './support/composer.mjs';
 import { inMacApp } from './support/mainView.mjs';
+import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
 
 const quote = (view) => view.button('Cancel reply');
 /** The other account of the same person, which is in the same rooms. */
@@ -508,8 +509,15 @@ composerSuite((check) => {
           true
         );
 
-        await restart.click();
-        await question.getByRole('button', { name: 'Restart anyway' }).click();
+        // It is asked a while after: a press then was meant for something else.
+        await pressAsItComes(
+          view.page,
+          'Restart anyway',
+          `[...document.querySelectorAll('button')].find((one) => one.textContent.trim() === 'Restart').click()`
+        );
+        await view.page.waitForTimeout(400);
+        assert.equal(await question.count(), 1);
+        await pressSettled(question.getByRole('button', { name: 'Restart anyway' }));
         await restarted(view);
         await composer.holds('For the harbor');
         assert.equal(await composer.board.count(), 0);
@@ -547,7 +555,7 @@ composerSuite((check) => {
         { exact: true }
       )
       .waitFor();
-    await question.getByRole('button', { name: 'Restart anyway' }).click();
+    await pressSettled(question.getByRole('button', { name: 'Restart anyway' }));
     await restarted(view);
     await composer.holds('Written since');
     assert.deepEqual(asked, []);

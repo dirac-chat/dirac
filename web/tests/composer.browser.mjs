@@ -13,6 +13,7 @@ import {
   png,
 } from './support/homeserver.mjs';
 import { rightClick } from './support/rightClick.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -1107,7 +1108,7 @@ const run = async (page) => {
     await card.getByRole('button', { name: 'Cancel message' }).click();
     // It waits beside the newer draft instead of going back into it.
     await card.getByRole('button', { name: 'Put back' }).waitFor(PATIENCE);
-    await card.getByRole('button', { name: 'Delete' }).click();
+    await pressSettled(card.getByRole('button', { name: 'Delete' }));
     await card.waitFor({ state: 'detached', ...PATIENCE });
     await page.evaluate(() => window.refuse('timeline.sendAttachment'));
   };

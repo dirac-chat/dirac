@@ -9,6 +9,7 @@ import path from 'node:path';
 import { unevenButtons } from './support/unevenButtons.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { apart, pressTwice } from './support/pressTwice.mjs';
+import { pressAsItComes, settled } from './support/pressAsItComes.mjs';
 
 const origin = process.env.SPACE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8098';
 const browser = await openHarnessBrowser(process.env.SPACE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -141,6 +142,7 @@ const menuOf = async ({ main, page }, name) => {
 };
 const choose = async (at, name, item) => {
   await menuOf(at, name);
+  if (item.startsWith('Remove from ')) await settled(at.page);
   await at.page.getByRole('menuitem', { name: item }).click();
   await at.page.getByRole('menu').waitFor({ state: 'detached' });
 };
@@ -495,6 +497,17 @@ check('suggesting and removing change their own part of what the homeserver has'
   await at.row('general').getByText('Suggested').waitFor();
   assert.deepEqual(await child('general'), { ...before, suggested: true });
   assert.equal(before.note, 'kept');
+  // Whether people may be invited is known late, and pushes the rest down.
+  await pressAsItComes(
+    at.page,
+    'Remove from Night Sky',
+    `document.querySelector('[aria-label="Options for General"]').click()`,
+    'Invite people'
+  );
+  await at.page.waitForTimeout(400);
+  assert.deepEqual(await at.calls('room.setState'), []);
+  await at.page.keyboard.press('Escape');
+  await at.page.getByRole('menu').waitFor({ state: 'detached' });
   await choose(at, 'General', 'Remove from Night Sky');
   await eventually(at.rows, [...TOP_ROOMS.filter((id) => id !== 'general'), 'gone']);
   assert.deepEqual(await child('general'), {});

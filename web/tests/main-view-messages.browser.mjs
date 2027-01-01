@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const HARBOR = '!harbor:example.org';
 const ADA = '@ada:example.org';
@@ -611,7 +612,7 @@ await mainViewSuite((check) => {
       await view.button('Retry').first().click();
       await view.askedFor('timeline.retry', { ...live, itemId: 'one' }, { ...live, itemId: 'two' });
       await eventually(() => view.button('Delete').count(), 1, 'one is left unsent');
-      await view.button('Delete').click();
+      await pressSettled(view.button('Delete'));
       await view.message('Leave this one').waitFor({ state: 'detached' });
 
       assert.ok(
@@ -627,6 +628,29 @@ await mainViewSuite((check) => {
       await view.sees(view.message('Never left'));
     }
   );
+
+  check('a press made before the messages moved deletes none', { at }, async (view) => {
+    await view.world('push', HARBOR, {
+      id: 'one',
+      eventId: null,
+      sender: ME,
+      text: 'Never left',
+      sendState: { t: 'failed', reason: { t: 'other' }, error: '' },
+    });
+    await view.sees(view.message('Never left'));
+    await settled(view.page);
+    // Another message pushes it up.
+    await pressAsItComes(
+      view.page,
+      'Delete',
+      `window.world.push('${HARBOR}', { id: 'two', eventId: '$two', sender: '@ada:example.org', text: 'Just in' })`,
+      'Just in'
+    );
+    await view.page.waitForTimeout(400);
+    assert.deepEqual(await view.asked('timeline.cancel'), []);
+    await pressSettled(view.button('Delete'));
+    await view.message('Never left').waitFor({ state: 'detached' });
+  });
 
   /** Asks for a message that failed to be sent again, and leaves that unanswered. */
   const retryUnanswered = async (view) => {
@@ -644,7 +668,7 @@ await mainViewSuite((check) => {
   };
   const SAID = /^(Failed to (resend|cancel) the message|Too late to cancel)/;
   [
-    { from: 'its line', call: (view) => view.button('Delete').click() },
+    { from: 'its line', call: (view) => pressSettled(view.button('Delete')) },
     { from: 'its menu', call: (view) => view.act('Never left', 'Delete') },
   ].forEach(({ from, call }) => {
     check(

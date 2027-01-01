@@ -2,6 +2,7 @@ import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { Icon, IconSrc, Icons, Line, Menu, MenuItem, RectCords, Text, toRem } from 'folds';
 import { PopOut } from '../../components/popout';
+import { ACT, MeantPresses } from '../../hooks/useMeantPress';
 import { stopPropagation } from '../../utils/keyboard';
 import type { Entry } from './rules';
 import * as css from './card.css';
@@ -124,40 +125,44 @@ export function MoreMenu({
         </button>
       )}
     >
-      {(choose) =>
-        groups.map((group, index) => (
-          <React.Fragment key={group[0]}>
-            {index > 0 && <Line variant="Surface" size="300" />}
-            <div className={css.MenuGroup}>
-              {index === groups.length - 1 && (
-                <Text size="L400" className={css.MenuHeading}>
-                  In <bdi>{roomName}</bdi>
-                </Text>
-              )}
-              {group.map((entry) => {
-                const { icon, words, critical } = itemOf(entry);
-                return (
-                  <MenuItem
-                    key={entry}
-                    type="button"
-                    role="menuitem"
-                    size="300"
-                    radii="300"
-                    variant={critical ? 'Critical' : 'Surface'}
-                    fill="None"
-                    before={<Icon size="100" src={icon} />}
-                    onClick={() => choose(() => onChoose(entry))}
-                  >
-                    <Text as="span" size="T300">
-                      {words}
-                    </Text>
-                  </MenuItem>
-                );
-              })}
-            </div>
-          </React.Fragment>
-        ))
-      }
+      {(choose) => (
+        // What is known of a person can come, or change, while it is open.
+        <MeantPresses offered={groups.flat()}>
+          {groups.map((group, index) => (
+            <React.Fragment key={group[0]}>
+              {index > 0 && <Line variant="Surface" size="300" />}
+              <div className={css.MenuGroup}>
+                {index === groups.length - 1 && (
+                  <Text size="L400" className={css.MenuHeading}>
+                    In <bdi>{roomName}</bdi>
+                  </Text>
+                )}
+                {group.map((entry) => {
+                  const { icon, words, critical } = itemOf(entry);
+                  return (
+                    <MenuItem
+                      key={entry}
+                      type="button"
+                      role="menuitem"
+                      size="300"
+                      radii="300"
+                      variant={critical ? 'Critical' : 'Surface'}
+                      fill="None"
+                      before={<Icon size="100" src={icon} />}
+                      onClick={() => choose(() => onChoose(entry))}
+                      {...ACT}
+                    >
+                      <Text as="span" size="T300">
+                        {words}
+                      </Text>
+                    </MenuItem>
+                  );
+                })}
+              </div>
+            </React.Fragment>
+          ))}
+        </MeantPresses>
+      )}
     </CardMenu>
   );
 }

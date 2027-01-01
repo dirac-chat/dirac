@@ -11,6 +11,7 @@ import {
   unresolvedDeletion,
 } from '../../features/preferences/account/DeletionNotKnown';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
+import { ACT, MeantPresses } from '../../hooks/useMeantPress';
 import {
   type ClientConfig,
   clientListedServer,
@@ -44,6 +45,8 @@ type CardButtonProps = {
   variant?: 'Primary' | 'Secondary' | 'Critical';
   fill?: 'Solid' | 'Soft';
   busy?: boolean;
+  /** It does something for good at once: see `useMeantPress`. */
+  acts?: boolean;
   onClick: () => void;
 };
 
@@ -52,6 +55,7 @@ function CardButton({
   variant = 'Primary',
   fill = 'Solid',
   busy = false,
+  acts,
   onClick,
 }: CardButtonProps) {
   return (
@@ -61,6 +65,7 @@ function CardButton({
       onClick={onClick}
       disabled={busy}
       before={busy ? <Spinner size="100" variant={variant} fill={fill} /> : undefined}
+      {...(acts ? ACT : undefined)}
     >
       <Text as="span" size="B400">
         {children}
@@ -161,14 +166,18 @@ function SessionEnded({ summary, signIn }: ProblemProps) {
         <Failure>{`Couldn’t remove the account from this device. ${removal.problem}`}</Failure>
       )}
       <CardButton onClick={signInAgain}>Sign In Again</CardButton>
-      <CardButton
-        variant={unresolved ? 'Critical' : 'Secondary'}
-        fill="Soft"
-        busy={removal.busy}
-        onClick={removal.start}
-      >
-        Remove from This Device
-      </CardButton>
+      {/* The session can end at any time: the card comes where the chat was. */}
+      <MeantPresses comes offered="remove">
+        <CardButton
+          acts
+          variant={unresolved ? 'Critical' : 'Secondary'}
+          fill="Soft"
+          busy={removal.busy}
+          onClick={removal.start}
+        >
+          Remove from This Device
+        </CardButton>
+      </MeantPresses>
     </Card>
   );
 }

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { largestGap } from './support/mainView.mjs';
 import { PASSWORD, ROBIN, WREN, eventually, refusal, signInSuite } from './support/signIn.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const ONE = { id: 'one', name: 'Lantern' };
 const servers = { 'example.org': { sso: [ONE] }, 'other.example': {} };
@@ -889,12 +890,12 @@ await signInSuite((check) => {
         .getByText(`Your session for ${ROBIN} has expired. Sign in again to continue.`)
         .waitFor();
       await view.play('refuse', 'accounts.remove', { code: 'network', message: 'No answer.' });
-      await view.button('Remove from This Device').click();
+      await pressSettled(view.button('Remove from This Device'));
       await view.page
         .getByText('Couldn’t remove the account from this device. No answer.')
         .waitFor();
       await view.play('allow', 'accounts.remove');
-      await view.button('Remove from This Device').click();
+      await pressSettled(view.button('Remove from This Device'));
       await view.username.waitFor();
       assert.match(await view.at(), /^\/login\/example\.org/);
       assert.deepEqual(await signedIn(view), []);

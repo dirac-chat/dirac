@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.SIGN_OUT_TEST_URL ?? 'http://127.0.0.1:8096';
 const browserName = process.env.SIGN_OUT_TEST_BROWSER ?? 'msedge';
@@ -150,7 +151,7 @@ try {
     );
   assert.equal(await removals(), 0, 'signed out without being asked');
   const removeHere = endedScreen.getByRole('button', { name: 'Remove from This Device' });
-  await removeHere.click();
+  await pressSettled(removeHere);
   await shown(
     ended,
     endedScreen
@@ -172,7 +173,7 @@ try {
       }
     )
     .waitFor(PATIENCE);
-  await removeHere.click();
+  await pressSettled(removeHere);
   await ended.waitForFunction(
     () =>
       window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length === 2

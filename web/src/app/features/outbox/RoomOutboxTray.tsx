@@ -6,6 +6,7 @@ import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text
 import * as css from './RoomOutboxTray.css';
 import { Announced } from '../../components/Announced';
 import { useFilePreview } from '../../hooks/useFilePreview';
+import { ACT, useMeantPress } from '../../hooks/useMeantPress';
 import {
   MediaOutboxEntry,
   OutboxEntry,
@@ -206,7 +207,7 @@ function OutboxEntryCard({
                 Put back
               </Text>
             </button>
-            <button className={css.OutboxAction} type="button" onClick={handleDelete}>
+            <button className={css.OutboxAction} type="button" onClick={handleDelete} {...ACT}>
               <Text as="span" size="T200">
                 Delete
               </Text>
@@ -327,12 +328,15 @@ export function RoomOutboxTray({
     onCardsChanged?.();
   }, [onCardsChanged, visibleCardIds]);
 
+  // "Delete" comes where "Remove" was, and the cards below one that goes move up.
+  const onlyMeant = useMeantPress(visibleEntries.map(({ entry }) => `${entry.id} ${entry.status}`));
+
   return (
     // There without a card too: a send can fail before it has one. Another
     // room has its own, as what failed there before is not news.
     <Announced key={roomId} aria-atomic={false}>
       {visibleEntries.length > 0 && (
-        <div className={css.OutboxTray}>
+        <div className={css.OutboxTray} onClickCapture={onlyMeant}>
           <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
             <div className={css.OutboxTrayContent}>
               {visibleEntries.map(({ entry, waiting }) => (

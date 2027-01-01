@@ -40,6 +40,7 @@ import path from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
 import { openSettings, settingRow } from './support/openSettings.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -645,7 +646,7 @@ const run = async (page, context) => {
   await shoot(page, 'log-in-again-deactivated');
   await page.goBack();
   await ended.waitFor(PATIENCE);
-  await ended.getByRole('button', { name: 'Remove from This Device' }).click();
+  await pressSettled(ended.getByRole('button', { name: 'Remove from This Device' }));
   await notice.waitFor(PATIENCE);
   const toldLost = await notice.innerText();
   assert.match(toldLost, /Account Removed/);
@@ -792,7 +793,7 @@ const run = async (page, context) => {
   ].forEach((words) => assert.ok(cutText.includes(words), cutText));
   await shoot(restarted, 'closed-while-asked');
   assert.ok((await storesOf(restarted, cutId)).slot, 'removed before anyone asked');
-  await cutEnded.getByRole('button', { name: 'Remove from This Device' }).click();
+  await pressSettled(cutEnded.getByRole('button', { name: 'Remove from This Device' }));
   const cutNotice = restarted.getByTestId('session-left-notice');
   await cutNotice.waitFor(PATIENCE);
   assert.match(await cutNotice.innerText(), /Account Removed/);
@@ -911,7 +912,7 @@ const runProvider = async (page, context) => {
   await shoot(page, 'provider-session-ended');
   await page.waitForTimeout(5_000);
   assert.ok((await storesOf(page, deletedId)).slot, 'removed without the press');
-  await ended.getByRole('button', { name: 'Remove from This Device' }).click();
+  await pressSettled(ended.getByRole('button', { name: 'Remove from This Device' }));
   const notice = page.getByTestId('session-left-notice');
   await notice.waitFor(PATIENCE);
   assert.match(await notice.innerText(), /Account Removed/);

@@ -4,6 +4,7 @@
 // pictures of it.
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const HARBOR = '!harbor:example.org';
 const LEDGER = '!ledger:example.org';
@@ -399,7 +400,7 @@ await mainViewSuite((check) => {
   check('a held message can be deleted', { at }, async (view) => {
     await replace(view, DOV);
     await send(view, TEXT);
-    await held(view).getByRole('button', { name: 'Delete', exact: true }).click();
+    await pressSettled(held(view).getByRole('button', { name: 'Delete', exact: true }));
     await view.message(TEXT).waitFor({ state: 'detached' });
     assert.equal(await lines(view), 1, 'the line stays');
   });
