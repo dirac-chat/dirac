@@ -180,7 +180,7 @@ export function RoomTimeline(props: RoomTimelineProps) {
     hideMembershipEvents,
     hideNickAvatarEvents,
   });
-  const searching = useOpeningSearch(inThread, eventId, items);
+  const { searching, seekInstead } = useOpeningSearch(inThread, eventId, items);
   const allRows = searching ? NO_ROWS : madeRows;
 
   const win = useRowWindow({ params, allRows, live, editId });
@@ -278,6 +278,7 @@ export function RoomTimeline(props: RoomTimelineProps) {
     rootId,
     atStart,
     onJump,
+    seekInstead,
     viewPlace,
     pages,
   });

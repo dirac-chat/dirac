@@ -1,4 +1,4 @@
-import { MouseEvent, RefObject, useCallback, useEffect, useRef } from 'react';
+import { MouseEvent, RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { TimelineItem } from '../../../../backend/protocol.gen';
 import type { useStreamStatus } from '../../../../backend/hooks';
 import { useSteady } from '../../../hooks/useSteady';
@@ -21,6 +21,8 @@ type GoToMessageOptions = {
   atStart: boolean;
   /** Opens the room at a message that is not here. */
   onJump: (eventId: string) => void;
+  /** A thread that has shown nothing yet opens at this message, not at that of the address. */
+  seekInstead: (eventId: string) => void;
   viewPlace: TimelineView;
   pages: TimelinePages;
 };
@@ -31,7 +33,8 @@ type GoToMessageOptions = {
  * comes, for a message that was asked for here as for the one of the address.
  */
 export const useGoToMessage = (options: GoToMessageOptions) => {
-  const { items, itemsRef, status, eventId, rootId, atStart, onJump, viewPlace, pages } = options;
+  const { items, itemsRef, status, eventId, rootId, atStart, onJump, seekInstead } = options;
+  const { viewPlace, pages } = options;
   const { scrollRef, placedLinkRef, routeJump, manualSeek } = viewPlace;
   const { setReveal, setManualSeek } = viewPlace;
   const { isOlderAwaited, loadOlder, loadRetry, loadingBack } = pages;
@@ -41,6 +44,7 @@ export const useGoToMessage = (options: GoToMessageOptions) => {
     manualSeek?.jump.cancel();
     setManualSeek(undefined);
     if (rootId !== undefined && placedLinkRef.current !== routeJump.target()) routeJump.cancel();
+    seekInstead(id);
     const asked = { route: eventId, jump: timelineJump(id) };
     if (eventIn(itemsRef.current, id)) setReveal(asked);
     else if (rootId !== undefined) setManualSeek(asked);
@@ -57,6 +61,14 @@ export const useGoToMessage = (options: GoToMessageOptions) => {
   /** When the thread is left for the message, unless another one comes first. */
   const leaveRef = useRef<{ messages: number; jump: typeof routeJump; at: number }>(undefined);
   const asked = manualSeek?.route === eventId ? manualSeek : undefined;
+  const isFound = status === 'ready' && !!eventIn(items, asked?.jump.target());
+  // Before the page is seen: a thread that opens at it shows nothing else first.
+  useLayoutEffect(() => {
+    if (!isFound) return;
+    setManualSeek(undefined);
+    setReveal(asked);
+  }, [isFound, asked, setManualSeek, setReveal]);
+
   useEffect(() => {
     if (rootId === undefined || status !== 'ready') return undefined;
     const jump = asked?.jump ?? routeJump;
@@ -65,14 +77,6 @@ export const useGoToMessage = (options: GoToMessageOptions) => {
 
     const isLoading = loadingBack || isOlderAwaited(Infinity);
     const next = nextInSearch({ items, targetId, rootId, atStart, isLoading });
-    if (next === 'found') {
-      // Placing looks for the message of the address by itself.
-      if (asked) {
-        setManualSeek(undefined);
-        setReveal(asked);
-      }
-      return undefined;
-    }
     if (next === 'loadOlder') loadOlder(true);
     if (typeof next === 'string') return undefined;
 
@@ -107,8 +111,6 @@ export const useGoToMessage = (options: GoToMessageOptions) => {
     loadOlder,
     // A refusal was waited out, or a page that brought nothing.
     loadRetry,
-    setManualSeek,
-    setReveal,
     scrollRef,
     onJump,
   ]);
