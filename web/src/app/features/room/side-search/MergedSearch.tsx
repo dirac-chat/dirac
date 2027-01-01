@@ -22,9 +22,9 @@ import { Announced } from '../../../components/Announced';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { useOpenSettings } from '../../preferences/useSettingsPlace';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../../components/page';
+import type { FoundMessage } from '../../message-search/searchResults';
 import {
   MessageSearchParams,
-  ResultItem,
   SearchOrderBy,
   SearchOrderOldest,
   historyFilling,
@@ -495,7 +495,7 @@ export function MergedSearch({
     refetchOnMount: (query: { queryHash: string }) => !restored?.keys.includes(query.queryHash),
     queryFn: ({ pageParam, signal }) => searchEncrypted(pageParam, signal),
     initialPageParam: '',
-    getNextPageParam: (lastPage) => lastPage.nextToken,
+    getNextPageParam: (lastPage) => lastPage.next,
   });
   const homeserver = useInfiniteQuery({
     enabled: publicOn,
@@ -504,7 +504,7 @@ export function MergedSearch({
     refetchOnMount: (query: { queryHash: string }) => !restored?.keys.includes(query.queryHash),
     queryFn: ({ pageParam, signal }) => searchPublic(pageParam, signal),
     initialPageParam: '',
-    getNextPageParam: (lastPage) => lastPage.nextToken,
+    getNextPageParam: (lastPage) => lastPage.next,
   });
   const sides = [encrypted, homeserver];
   const on = [encryptedOn, publicOn];
@@ -530,8 +530,8 @@ export function MergedSearch({
   const arrived = useMemo(
     () =>
       answers.flatMap((data, side) =>
-        (data?.pages.flatMap((page) => page.groups) ?? [])
-          .flatMap((group) => group.items.map((item) => ({ roomId: group.roomId, item, side })))
+        (data?.pages.flatMap((page) => page.rooms) ?? [])
+          .flatMap((group) => group.messages.map((item) => ({ roomId: group.roomId, item, side })))
           // By relevance, a row's turn: its place among its own search's.
           .map((row, place) => ({ ...row, place }))
       ),
@@ -547,7 +547,7 @@ export function MergedSearch({
           undefined
         );
         return {
-          groups: data?.pages.flatMap((page) => page.groups) ?? [],
+          groups: data?.pages.flatMap((page) => page.rooms) ?? [],
           // A side not loaded yet holds the rows back until its first page;
           // by relevance, one stopped short does not.
           hasMore:
@@ -954,7 +954,7 @@ export function MergedSearch({
   // A group whose rows did not change keeps its list of them, so that it is
   // not drawn again when rows come in elsewhere.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const runItems = useMemo(() => new Map<string, ResultItem[]>(), [shown]);
+  const runItems = useMemo(() => new Map<string, FoundMessage[]>(), [shown]);
   const runs = useMemo(
     () =>
       runsOf(shownRows, runKeys).map((run) => {

@@ -2,12 +2,7 @@
 // that are not encrypted, or of this device's index of those that are.
 import { useMemo } from 'react';
 import { RunCommand, useAccount, useCommand, useReplica, useSignIn } from '../../../backend/hooks';
-import type {
-  IndexState,
-  ReactionCount,
-  SearchFilter,
-  SearchOrder,
-} from '../../../backend/protocol.gen';
+import type { IndexState, SearchFilter, SearchOrder } from '../../../backend/protocol.gen';
 import { ChangeWatch, readPublicSearchPage, recheckPublicHits } from './publicSearch';
 import { watchChanges } from './changeWatch';
 import {
@@ -20,6 +15,7 @@ import {
   useSearchIndexEnabled,
   useSearchIndexStateRef,
 } from './searchIndex';
+import type { RoomFindings, FoundMessage, FoundPage } from './searchResults';
 import { withStoredProfiles } from './searchProfiles';
 import { resultChanged } from './usePublicSearchChanges';
 
@@ -35,37 +31,6 @@ export type SearchContext = {
   events_after: SearchEvent[];
   /** What people were called, by user ID. */
   profile_info: Record<string, SearchProfile>;
-};
-
-export type ResultItem = {
-  rank: number;
-  event: SearchEvent;
-  context: SearchContext;
-  /** What the index knows besides the message. */
-  indexed?: { reactions: ReactionCount[]; editedBy?: string };
-  /** From the homeserver: the edit whose text is shown. */
-  editId?: string;
-  /** From the homeserver: shows a latest edit that is not known by its ID. */
-  edited?: boolean;
-};
-
-/** Results of one room that follow one another. */
-export type ResultGroup = { roomId: string; items: ResultItem[] };
-
-export type SearchResult = {
-  /** Where the next page begins; absent on the last. */
-  nextToken?: string;
-  /** The words to mark in what was found. */
-  highlights: string[];
-  groups: ResultGroup[];
-  /** Of the index: the history of a room searched was still being fetched. */
-  filling?: boolean;
-  /** Of the homeserver: per room, the change up to which its results were checked. */
-  seen?: Record<string, number>;
-  /** Of the homeserver: when the oldest message it gave was sent. */
-  reached?: number;
-  /** Of the homeserver: it stopped short, and more may match further back. */
-  bounded?: boolean;
 };
 
 export type MessageSearchParams = {
@@ -132,13 +97,13 @@ export const resultCountText = (rows: number, more: boolean): string => {
   return rows === 1 ? '1 result' : `${rows} results`;
 };
 
-const grouped = (items: ResultItem[]): ResultGroup[] => {
-  const groups: ResultGroup[] = [];
+const grouped = (items: FoundMessage[]): RoomFindings[] => {
+  const groups: RoomFindings[] = [];
   items.forEach((item) => {
     const roomId = item.event.room_id;
     const last = groups[groups.length - 1];
-    if (last?.roomId === roomId) last.items.push(item);
-    else groups.push({ roomId, items: [item] });
+    if (last?.roomId === roomId) last.messages.push(item);
+    else groups.push({ roomId, messages: [item] });
   });
   return groups;
 };
@@ -159,7 +124,7 @@ const readIndexPage = async (
   stateNow: () => IndexState | undefined,
   cursor?: string,
   signal?: AbortSignal
-): Promise<SearchResult> => {
+): Promise<FoundPage> => {
   // Told before the page is read: a room that is done meanwhile has the
   // search asked once more, rather than once too few.
   const filling = historyFilling(stateNow(), params.rooms);
@@ -172,7 +137,7 @@ const readIndexPage = async (
   signal?.throwIfAborted();
   if (!stampHolds(page.stamp, stateNow())) throw new StaleSearchReply();
   const items = page.results.map(
-    ({ event, reactions, editedBy }): ResultItem => ({
+    ({ event, reactions, editedBy }): FoundMessage => ({
       rank: 0,
       event: event as unknown as SearchEvent,
       context: { events_before: [], events_after: [], profile_info: {} },
@@ -181,7 +146,7 @@ const readIndexPage = async (
   );
   const groups = await withStoredProfiles(command, grouped(items));
   signal?.throwIfAborted();
-  return { nextToken: page.next, highlights: searchedWords(params.term), groups, filling };
+  return { next: page.next, highlights: searchedWords(params.term), rooms: groups, filling };
 };
 
 const readHomeserverPage = async (
@@ -191,7 +156,7 @@ const readHomeserverPage = async (
   watch: ChangeWatch,
   cursor?: string,
   signal?: AbortSignal
-): Promise<SearchResult> => {
+): Promise<FoundPage> => {
   const { term, order, rooms, senders, ignoredSenders } = params;
   const page = await readPublicSearchPage(
     command,
@@ -202,7 +167,7 @@ const readHomeserverPage = async (
   );
   signal?.throwIfAborted();
   const items = (page.results ?? []).map(
-    ({ rank, result, context, editId, edited }): ResultItem => ({
+    ({ rank, result, context, editId, edited }): FoundMessage => ({
       rank,
       event: result,
       context: {
@@ -230,9 +195,9 @@ const readHomeserverPage = async (
   );
   signal?.throwIfAborted();
   return {
-    nextToken: page.next_batch,
+    next: page.next_batch,
     highlights: page.highlights ?? [],
-    groups,
+    rooms: groups,
     seen,
     reached: page.reached,
     bounded: page.bounded,
@@ -260,8 +225,8 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 
   return useMemo(() => {
     const search = JSON.parse(asked) as MessageSearchParams;
-    return async (cursor?: string, signal?: AbortSignal): Promise<SearchResult> => {
-      if (asksForNothing(search, indexOn)) return { highlights: [], groups: [] };
+    return async (cursor?: string, signal?: AbortSignal): Promise<FoundPage> => {
+      if (asksForNothing(search, indexOn)) return { highlights: [], rooms: [] };
       const from = cursor || undefined;
       if (search.kind === 'encrypted') {
         return readIndexPage(command, search, () => indexState.current, from, signal);

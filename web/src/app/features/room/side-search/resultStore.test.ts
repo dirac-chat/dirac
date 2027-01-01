@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ResultItem } from '../../message-search/useMessageSearch';
+import type { FoundMessage } from '../../message-search/searchResults';
 import type { MergeRow } from './mergeSearch';
 import {
   ResultStore,
@@ -11,7 +11,7 @@ import {
   storeFor,
 } from './resultStore';
 
-const item = (id: string, ts: number, body?: string, replaces?: string): ResultItem =>
+const item = (id: string, ts: number, body?: string, replaces?: string): FoundMessage =>
   ({
     rank: 0,
     event: {
@@ -22,7 +22,7 @@ const item = (id: string, ts: number, body?: string, replaces?: string): ResultI
         : { body: body ?? id },
     },
     context: {},
-  } as unknown as ResultItem);
+  } as unknown as FoundMessage);
 const row = (roomId: string, id: string, ts: number, side?: number, body?: string): MergeRow => ({
   roomId,
   item: item(id, ts, body ?? id),

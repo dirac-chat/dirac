@@ -2,13 +2,13 @@
 // encrypted rooms and the homeserver's for the others. Each answers newest
 // first, a page at a time; the list shows a row only once nothing still
 // unloaded on either side can be newer, so rows shown never move.
-import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
+import type { RoomFindings, FoundMessage } from '../../message-search/searchResults';
 import type { StoredRow } from './resultStore';
 import type { IndexState } from '../../../../backend/protocol.gen';
 
 export type MergeRow = {
   roomId: string;
-  item: ResultItem;
+  item: FoundMessage;
   side: number;
   /** By relevance: the row's place among its own search's rows. */
   place?: number;
@@ -16,7 +16,7 @@ export type MergeRow = {
 
 export type MergeSide = {
   /** The pages loaded so far, newest first. */
-  groups: ResultGroup[];
+  groups: RoomFindings[];
   /** Whether the side has pages still to load. */
   hasMore: boolean;
   /**
@@ -51,7 +51,7 @@ export const mergeNewest = (sides: MergeSide[], oldestFirst = false): Merged => 
   const oldest: Array<number | undefined> = sides.map(() => undefined);
   sides.forEach((side, index) => {
     side.groups.forEach((group) =>
-      group.items.forEach((item) => {
+      group.messages.forEach((item) => {
         const at = oldestFirst ? -item.event.origin_server_ts : item.event.origin_server_ts;
         oldest[index] = oldest[index] === undefined ? at : Math.min(oldest[index] as number, at);
         if (seen.has(item.event.event_id)) return;
@@ -93,7 +93,7 @@ export const mergeNewest = (sides: MergeSide[], oldestFirst = false): Merged => 
 export const mergeTurns = (sides: MergeSide[]): Merged => {
   const lists = sides.map((side, index) =>
     side.groups.flatMap((group) =>
-      group.items.map((item): MergeRow => ({ roomId: group.roomId, item, side: index }))
+      group.messages.map((item): MergeRow => ({ roomId: group.roomId, item, side: index }))
     )
   );
   const seen = new Set<string>();

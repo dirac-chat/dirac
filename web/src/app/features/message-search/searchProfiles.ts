@@ -3,7 +3,8 @@ import { parseMatrixToUser } from '../../plugins/matrix-to';
 import { StateEvent } from '../../../types/matrix/room';
 import { homeserverStateReader } from '../../utils/homeserverState';
 import type { SearchEvent } from './searchIndex';
-import type { ResultGroup, ResultItem, SearchProfile } from './useMessageSearch';
+import type { RoomFindings, FoundMessage } from './searchResults';
+import type { SearchProfile } from './useMessageSearch';
 
 const MATRIX_TO_LINK = /https?:\/\/matrix\.to\/#\/[^\s"'<>]+/g;
 
@@ -86,8 +87,8 @@ const readHistoricalMember = async (
  */
 export const withStoredProfiles = async (
   command: RunCommand,
-  groups: ResultGroup[]
-): Promise<ResultGroup[]> => {
+  groups: RoomFindings[]
+): Promise<RoomFindings[]> => {
   const memberReads = new Map<string, MemberRead>();
   const readHomeserverState = homeserverStateReader(command);
   const readMember = (roomId: string, userId: string): MemberRead => {
@@ -105,19 +106,19 @@ export const withStoredProfiles = async (
   };
 
   return Promise.all(
-    groups.map(async (group): Promise<ResultGroup> => {
+    groups.map(async (group): Promise<RoomFindings> => {
       const knownNames = new Set<string>();
       const senders = new Map<string, SearchEvent>();
-      group.items.forEach((item) => {
+      group.messages.forEach((item) => {
         if (!senders.has(item.event.sender)) senders.set(item.event.sender, item.event);
         Object.entries(item.context.profile_info).forEach(([userId, profile]) => {
           if (profile?.displayname) knownNames.add(userId);
         });
       });
-      const named = (item: ResultItem) => [item.event.sender, ...mentionedUsers(item.event)];
+      const named = (item: FoundMessage) => [item.event.sender, ...mentionedUsers(item.event)];
       const wanted = new Set([
         ...senders.keys(),
-        ...group.items
+        ...group.messages
           .flatMap((item) => mentionedUsers(item.event))
           .filter((id) => !knownNames.has(id)),
       ]);
@@ -157,7 +158,7 @@ export const withStoredProfiles = async (
           if (sender && departed(content) && (!content.avatar_url || !content.displayname)) {
             // Each hit as its sender was when they sent it: their profile
             // can have changed between two hits.
-            const hits = group.items.filter((item) => item.event.sender === userId);
+            const hits = group.messages.filter((item) => item.event.sender === userId);
             await Promise.all(
               hits.map(async ({ event }) => {
                 let read = member.historical.get(event.event_id);
@@ -176,7 +177,7 @@ export const withStoredProfiles = async (
       if (found.size === 0) return group;
       return {
         ...group,
-        items: group.items.map((item) => {
+        messages: group.messages.map((item) => {
           const profiles = { ...item.context.profile_info };
           new Set([...Object.keys(profiles), ...named(item)]).forEach((userId) => {
             const current =

@@ -4,20 +4,20 @@ import { ListedNotification } from '../../../../backend/protocol.gen';
 import * as page from '../../../features/explore-rooms/explore.css';
 import { SearchResultGroup } from '../../../features/message-search/SearchResultGroup';
 import type { SearchEvent } from '../../../features/message-search/searchIndex';
-import type { ResultItem } from '../../../features/message-search/useMessageSearch';
+import type { FoundMessage } from '../../../features/message-search/searchResults';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { useSetting } from '../../../state/preferences';
 import { markAsReadFailure } from '../../../utils/markRoomsRead';
 import * as css from './inbox.css';
 
-const items = new WeakMap<ListedNotification, ResultItem>();
+const items = new WeakMap<ListedNotification, FoundMessage>();
 
 /** A row as the shared search results take it: the same one for the same row. */
-const itemOf = (row: ListedNotification): ResultItem => {
+const itemOf = (row: ListedNotification): FoundMessage => {
   const known = items.get(row);
   if (known) return known;
   const event = { ...(row.event as unknown as SearchEvent), room_id: row.roomId };
-  const item: ResultItem = {
+  const item: FoundMessage = {
     rank: 0,
     event,
     context: {

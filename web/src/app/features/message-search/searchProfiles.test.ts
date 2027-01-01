@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { RunCommand } from '../../../backend/hooks';
 import type { SearchEvent } from './searchIndex';
-import type { ResultGroup } from './useMessageSearch';
+import type { RoomFindings } from './searchResults';
 import { mentionedUsers, withStoredProfiles } from './searchProfiles';
 
 const ROOM = '!harbor:example.org';
@@ -61,10 +61,10 @@ test('names mentioned users and senders the results came without', async () => {
     '@marta:example.org': 'Marta Quill',
     '@ines:example.org': 'Ines Varga',
   });
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: mention('@marta:example.org', 'Marta', 'the rope is short'),
@@ -74,7 +74,7 @@ test('names mentioned users and senders the results came without', async () => {
     },
   ];
   const [group] = await withStoredProfiles(command, groups);
-  assert.deepEqual(group.items[0].context.profile_info, {
+  assert.deepEqual(group.messages[0].context.profile_info, {
     '@ines:example.org': { displayname: 'Ines Varga' },
     '@marta:example.org': { displayname: 'Marta Quill' },
   });
@@ -90,10 +90,10 @@ test('uses the current room profile even when the homeserver gives a complete ol
       ? [{ content: { membership: 'join', displayname: 'Ines North', avatar_url: avatarUrl } }]
       : [];
   }) as unknown as RunCommand;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: mention('@ola:example.org', 'Ola', 'hello'),
@@ -113,7 +113,7 @@ test('uses the current room profile even when the homeserver gives a complete ol
   ];
   const [group] = await withStoredProfiles(command, groups);
   // Ola is not stored: the pill falls back to the user ID, as before.
-  assert.deepEqual(group.items[0].context.profile_info, {
+  assert.deepEqual(group.messages[0].context.profile_info, {
     '@ines:example.org': {
       displayname: 'Ines North',
       avatar_url: avatarUrl,
@@ -129,10 +129,10 @@ test('does not resurrect a removed room picture from a search result', async () 
       content: { membership: 'join', displayname: 'Ines Varga' },
     },
   ]) as unknown as RunCommand;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: message(sender, { body: 'the rope is short' }),
@@ -146,7 +146,7 @@ test('does not resurrect a removed room picture from a search result', async () 
     },
   ];
   const [group] = await withStoredProfiles(command, groups);
-  assert.deepEqual(group.items[0].context.profile_info, {
+  assert.deepEqual(group.messages[0].context.profile_info, {
     [sender]: { displayname: 'Ines Varga' },
   });
 });
@@ -166,9 +166,9 @@ test('reads an uncached sender once for the page, without reading the whole memb
     return { displayname: 'Ines Varga', avatar_url: avatarUrl };
   }) as unknown as RunCommand;
   const groups = ['the rope', 'the lantern'].map(
-    (body, index): ResultGroup => ({
+    (body, index): RoomFindings => ({
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: message(sender, { body }),
@@ -184,7 +184,7 @@ test('reads an uncached sender once for the page, without reading the whole memb
   const results = await withStoredProfiles(command, groups);
   assert.deepEqual(asked, ['room.getState', 'raw.request']);
   results.forEach((result) => {
-    assert.deepEqual(result.items[0].context.profile_info, {
+    assert.deepEqual(result.messages[0].context.profile_info, {
       [sender]: { displayname: 'Ines Varga', avatar_url: avatarUrl },
     });
   });
@@ -196,10 +196,10 @@ test('keeps the previous portrait and name when a leave event omits them', async
   const command = (async () => [
     { content: { membership: 'leave' }, unsigned: { prev_content: previous } },
   ]) as unknown as RunCommand;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: message(sender, { body: 'the rope is short' }),
@@ -209,7 +209,7 @@ test('keeps the previous portrait and name when a leave event omits them', async
     },
   ];
   const [group] = await withStoredProfiles(command, groups);
-  assert.deepEqual(group.items[0].context.profile_info, { [sender]: previous });
+  assert.deepEqual(group.messages[0].context.profile_info, { [sender]: previous });
 });
 
 test('reads the departed sender of an old hit when the leave has no previous profile', async () => {
@@ -222,10 +222,10 @@ test('reads the departed sender of an old hit when the leave has no previous pro
     assert.equal(params.query?.find(([key]) => key === 'limit')?.[1], '0');
     return { state: [{ type: 'm.room.member', state_key: sender, content: previous }] };
   }) as unknown as RunCommand;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: message(sender, { body: 'the rope is short' }),
@@ -235,7 +235,7 @@ test('reads the departed sender of an old hit when the leave has no previous pro
     },
   ];
   const [group] = await withStoredProfiles(command, groups);
-  assert.deepEqual(group.items[0].context.profile_info, { [sender]: previous });
+  assert.deepEqual(group.messages[0].context.profile_info, { [sender]: previous });
 });
 
 test('keeps the name and portrait the search supplied when no member event can be read', async () => {
@@ -247,10 +247,10 @@ test('keeps the name and portrait the search supplied when no member event can b
     // The stored state cannot be read, and the homeserver's answer fails.
     throw new Error(method === 'room.getState' ? 'unavailable' : 'the request failed');
   }) as unknown as RunCommand;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: message(sender, { body: 'the rope is short' }),
@@ -261,7 +261,7 @@ test('keeps the name and portrait the search supplied when no member event can b
   ];
   const [group] = await withStoredProfiles(command, groups);
   assert.deepEqual(asked, ['room.getState', 'raw.request']);
-  assert.deepEqual(group.items[0].context.profile_info, { [sender]: supplied });
+  assert.deepEqual(group.messages[0].context.profile_info, { [sender]: supplied });
 });
 
 test('keeps what the search supplied for a departed sender whose earlier profile cannot be read', async () => {
@@ -271,10 +271,10 @@ test('keeps what the search supplied for a departed sender whose earlier profile
     if (method === 'room.getState') return [{ content: { membership: 'leave' } }];
     throw new Error('the context request failed');
   }) as unknown as RunCommand;
-  const groups: ResultGroup[] = [
+  const groups: RoomFindings[] = [
     {
       roomId: ROOM,
-      items: [
+      messages: [
         {
           rank: 0,
           event: message(sender, { body: 'the rope is short' }),
@@ -284,7 +284,7 @@ test('keeps what the search supplied for a departed sender whose earlier profile
     },
   ];
   const [group] = await withStoredProfiles(command, groups);
-  assert.deepEqual(group.items[0].context.profile_info, { [sender]: supplied });
+  assert.deepEqual(group.messages[0].context.profile_info, { [sender]: supplied });
 });
 
 test('names a departed sender at each hit as they were then', async () => {
@@ -304,8 +304,8 @@ test('names a departed sender at each hit as they were then', async () => {
     context: { events_before: [], events_after: [], profile_info: {} },
   });
   const [group] = await withStoredProfiles(command, [
-    { roomId: ROOM, items: [hit('earlier'), hit('later')] },
+    { roomId: ROOM, messages: [hit('earlier'), hit('later')] },
   ]);
-  assert.deepEqual(group.items[0].context.profile_info, { [sender]: before });
-  assert.deepEqual(group.items[1].context.profile_info, { [sender]: after });
+  assert.deepEqual(group.messages[0].context.profile_info, { [sender]: before });
+  assert.deepEqual(group.messages[1].context.profile_info, { [sender]: after });
 });

@@ -1,5 +1,5 @@
 import type { EventChanges } from '../../../backend/protocol.gen';
-import type { ResultItem } from './useMessageSearch';
+import type { FoundMessage } from './searchResults';
 
 /**
  * The events of a room changed after `since` in a snapshot of its
@@ -28,7 +28,11 @@ export const changesSince = (
  * ID may be touched by any change in its room (`maybe`): it is read again,
  * and kept on screen meanwhile.
  */
-export const resultChanged = (item: ResultItem, ids: Set<string> | 'all', maybe = false): boolean =>
+export const resultChanged = (
+  item: FoundMessage,
+  ids: Set<string> | 'all',
+  maybe = false
+): boolean =>
   ids === 'all' ||
   ids.has(item.event.event_id) ||
   (item.editId !== undefined && ids.has(item.editId)) ||

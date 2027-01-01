@@ -1,12 +1,8 @@
 import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import type { EventItem } from '../../../backend/protocol.gen';
-import type {
-  MessageSearchParams,
-  ResultGroup,
-  ResultItem,
-  SearchContext,
-} from './useMessageSearch';
+import type { RoomFindings, FoundMessage } from './searchResults';
+import type { MessageSearchParams, SearchContext } from './useMessageSearch';
 import type { SearchEvent } from './searchIndex';
 import type { SearchFilterValues } from './filterValues';
 import { deviceFilterSet, holdsTo } from './filterValues';
@@ -415,16 +411,16 @@ export const readPublicSearchPage = async (
  */
 export const recheckPublicHits = async (
   command: RunCommand,
-  groups: ResultGroup[],
-  changed: (item: ResultItem, roomId: string) => boolean,
+  groups: RoomFindings[],
+  changed: (item: FoundMessage, roomId: string) => boolean,
   term: string
-): Promise<ResultGroup[]> => {
+): Promise<RoomFindings[]> => {
   const readMessage = (roomId: string, eventId: string) =>
     command('event.item', { roomId, eventId, fresh: true });
   const checked = await Promise.all(
     groups.map(async (group) => {
       const items = await Promise.all(
-        group.items.map(async (item): Promise<ResultItem | undefined> => {
+        group.messages.map(async (item): Promise<FoundMessage | undefined> => {
           if (!changed(item, group.roomId)) return item;
           const again = await currentSearchHit(
             { rank: item.rank, result: item.event, context: item.context },
@@ -444,9 +440,9 @@ export const recheckPublicHits = async (
       );
       return {
         ...group,
-        items: items.filter((item): item is ResultItem => item !== undefined),
+        messages: items.filter((item): item is FoundMessage => item !== undefined),
       };
     })
   );
-  return checked.filter(({ items }) => items.length > 0);
+  return checked.filter(({ messages: items }) => items.length > 0);
 };
