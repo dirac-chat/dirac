@@ -16,16 +16,37 @@ import { useSeenHidden } from './useSeenHidden';
 import * as css from './ownPack.css';
 import { PicturesAsked } from '../../state/hooks/picturesHeld';
 
-function Face({ mxc, name }: { mxc: string; name: string }) {
+/** What looks like it, in a line that has its place before anything is found: nothing moves for it. */
+function NearLine({ near }: { near: Near[] }) {
   return (
-    <span className={css.One}>
-      <PicturesAsked>
-        <PackMedia interactive={false} mxc={mxc} size={56} className={css.Face} alt="" />
-      </PicturesAsked>
-      <Text as="span" size="T200">
-        {name}
-      </Text>
-    </span>
+    <div className={css.Near} role="status">
+      {near.length > 0 && (
+        <>
+          <PicturesAsked>
+            {near.map(({ picture: { id, image } }) => (
+              <PackMedia
+                key={id}
+                interactive={false}
+                mxc={image.url}
+                size={40}
+                className={css.Face}
+                alt=""
+              />
+            ))}
+          </PicturesAsked>
+          <span className={css.NearWords}>
+            <Text as="span" size="T200">
+              {near.some(({ same }) => same)
+                ? 'This image is already in your pack.'
+                : 'You have a similar image in your pack.'}
+            </Text>
+            <Text as="span" size="T200" priority="300" truncate>
+              {near.map(({ picture: { name } }) => `:${name}:`).join(' ')}
+            </Text>
+          </span>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -83,21 +104,6 @@ function Adding({
         disabled={adding.busy}
         onChange={(typed) => setName(nameOfPicture(typed))}
       />
-      {near.length > 0 && (
-        <div className={css.Near} role="status">
-          <Text size="T300">
-            {near.some(({ same }) => same)
-              ? 'This image is already in your pack.'
-              : 'You have a similar image in your pack.'}
-          </Text>
-          <div className={css.Pair}>
-            <Face mxc={mxc} name="Selected" />
-            {near.map(({ picture: { id, name: own, image } }) => (
-              <Face key={id} mxc={image.url} name={`:${own}:`} />
-            ))}
-          </div>
-        </div>
-      )}
       <Problem>{adding.problem}</Problem>
       <div className={css.Buttons}>
         <Act submit tone="Primary" busy={adding.busy} disabled={!!problem}>
@@ -107,6 +113,7 @@ function Adding({
           Cancel
         </Act>
       </div>
+      <NearLine near={near} />
     </form>
   );
 }

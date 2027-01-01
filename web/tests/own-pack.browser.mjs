@@ -59,11 +59,14 @@ const check = async (name, body, { phone = false, pack = PACK } = {}) => {
   page.setDefaultTimeout(15_000);
   const errors = [];
   const asked = [];
+  /** The files of pictures wait for it; their thumbnails do not. */
+  let files = Promise.resolve();
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.route('**/__media/**', (route) => {
+  await page.route('**/__media/**', async (route) => {
     const { pathname, search } = new URL(route.request().url());
     const picture = decodeURIComponent(pathname.split('/').at(-1));
     asked.push(`${picture}${search}`);
+    if (!search) await files;
     const image = PICTURES[picture] ?? PICTURES.bird;
     return route.fulfill({
       contentType: image === PICTURES.parrot ? 'image/gif' : 'image/png',
@@ -88,6 +91,14 @@ const check = async (name, body, { phone = false, pack = PACK } = {}) => {
       if (view === 'message') await button('View emojis').click();
       await button('Add to your pack').first().click();
       await nameField.waitFor();
+    },
+    /** Keeps the files of pictures back until what it answers is called. */
+    holdFiles: () => {
+      let release = () => undefined;
+      files = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => release();
     },
     images: async () => (await run('writes')).at(-1)?.images,
     /** Waits until `count` uploads or more were asked for. */
@@ -292,7 +303,7 @@ try {
       await ui.begin('reactions');
       await ui.says('You have a similar image in your pack.');
       const hint = ui.page.getByRole('status');
-      assert.match(await hint.innerText(), /Selected\s+:grin:$/, 'and only that one');
+      assert.match(await hint.innerText(), /pack\.\s+:grin:$/, 'and only that one');
       await ui.button('Add').click();
       await ui.says('Saved to your pack');
     },
@@ -306,6 +317,43 @@ try {
     },
     { pack: withImages({ grin: { url: mine('smile-again') } }) }
   );
+  // It is told once the files were compared, which can be as Add is pressed.
+  for (const { where, view, phone } of [
+    { where: 'in a window', view: 'sticker', phone: false },
+    { where: 'among the reactions', view: 'reactions', phone: false },
+    { where: 'in a sheet', view: 'sticker', phone: true },
+    { where: 'in the sheet of the reactions', view: 'reactions', phone: true },
+  ]) {
+    await check(
+      `what looks like it moves nothing, ${where}`,
+      async (ui) => {
+        const release = ui.holdFiles();
+        await ui.begin(view);
+        const add = ui.button('Add');
+        // Once the window or the sheet is at rest.
+        const place = () => add.evaluate((one) => JSON.stringify(one.getBoundingClientRect()));
+        let before;
+        for (let last; before === undefined || before !== last; ) {
+          last = before;
+          before = await place();
+          await ui.page.waitForTimeout(200);
+        }
+        const { x, y, width, height } = await add.boundingBox();
+        await ui.page.mouse.move(x + width / 2, y + height / 2);
+        await ui.page.mouse.down();
+        release();
+        await ui.says('This image is already in your pack.');
+        await ui.page.waitForTimeout(300);
+        assert.equal(await place(), before, 'Add is where it was');
+        await ui.page.mouse.up();
+        await ui.says('Saved to your pack');
+      },
+      {
+        phone,
+        pack: withImages({ grin: { url: mine(view === 'sticker' ? 'bird' : 'smile-again') } }),
+      }
+    );
+  }
   await check(
     'one with another mouth is not taken for it',
     async (ui) => {
@@ -313,7 +361,7 @@ try {
       // Once the last one has been looked at.
       while (!ui.asked.includes('bird?small')) await ui.page.waitForTimeout(50);
       await ui.page.waitForTimeout(500);
-      assert.equal(await ui.page.getByText('already have this').count(), 0);
+      assert.equal(await ui.page.getByRole('status').innerText(), '');
     },
     { pack: withImages({ line: { url: mine('other-mouth') }, zebra: { url: mine('bird') } }) }
   );
