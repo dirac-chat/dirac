@@ -2972,7 +2972,11 @@ impl Inner {
         {
             tracing::warn!(%error, "could not delete what replaced logins left");
         }
-        self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        // Taking them in waits for the homeserver: while the session is over
+        // they stay for the next start.
+        if over.is_none() {
+            self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        }
         self.activate(client, changes, sign_in, stored.stores, false)
             .await?;
         Ok(())
@@ -5462,7 +5466,11 @@ impl Inner {
             .restore_session(AuthSession::from(stored.auth))
             .await
             .context("restoring the session")?;
-        self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        // Taking them in waits for the homeserver: while the session is over
+        // they stay for the next start.
+        if over.is_none() {
+            self.take_kept_keys(&client, &sign_in, stored.secrets).await;
+        }
         super::cache::drop_positions(&client).await?;
         super::cache::check(&client, &dropped.kept).await?;
         // What the pre-fetch keeps for the account goes with the media cache.
@@ -7743,22 +7751,58 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A start after the session was shown as over shows it so at once, and
-    /// asks for nothing: on a phone each push may start the app. Once
-    /// somebody sees it, it is asked about first.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_start_after_the_session_ended_asks_only_whether_it_is_over() {
+    /// The account's data after its session was shown as over and the app
+    /// closed, the log of its homeserver, and what makes that refuse the
+    /// session.
+    async fn ended_and_closed() -> (
+        Arc<DirHost>,
+        std::path::PathBuf,
+        fake::Log,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let refusing = Arc::new(AtomicBool::new(false));
-        let (account, active, dir, log) =
-            signed_in_asking(|_| None, refusing_homeserver(refusing.clone())).await;
-        let slot = account.slot().to_owned();
+        let answer = refusing_homeserver(refusing.clone());
+        let (account, active, dir, log) = signed_in_asking(
+            |_| None,
+            move |received| {
+                // The login sets up as far as the device's keys.
+                let keys = match received.path.as_str() {
+                    "/_matrix/client/v3/keys/upload" => Some((
+                        200,
+                        json!({ "one_time_key_counts": { "signed_curve25519": 50 } }),
+                    )),
+                    "/_matrix/client/v3/keys/query" => Some((200, json!({ "device_keys": {} }))),
+                    "/_matrix/client/v3/keys/device_signing/upload" => {
+                        Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "no" })))
+                    }
+                    _ => None,
+                };
+                answer(received).or(keys)
+            },
+        )
+        .await;
+        // The homeserver has the device's keys, as it does of any that ran.
+        tokio::time::timeout(WAIT, async {
+            while !log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|one| one.contains("/keys/upload"))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            // And this device knows it.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        })
+        .await
+        .expect("the device's keys were uploaded");
         refusing.store(true, SeqCst);
         let _ = active.client.whoami().await;
         shown_ended(&account, true).await;
         let host = Arc::new(DirHost::new(&dir, "Dirac test"));
         for _ in 0..500 {
-            if let Ok(Some(_)) = host.load(&over_key(&slot)).await {
+            if let Ok(Some(_)) = host.load(&over_key("slot")).await {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -7767,7 +7811,16 @@ pub(super) mod tests {
         account.shutdown().await;
         drop(account);
         log.lock().unwrap().clear();
+        (host, dir, log, refusing)
+    }
 
+    /// A start after the session was shown as over shows it so at once, and
+    /// asks for nothing: on a phone each push may start the app. Once
+    /// somebody sees it, it is asked about first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_after_the_session_ended_asks_only_whether_it_is_over() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (host, dir, log, refusing) = ended_and_closed().await;
         let start = async |background| {
             let (account, phase) = start_in(host.clone(), background).await;
             let Phase::Active(active) = phase else {
@@ -7817,9 +7870,15 @@ pub(super) mod tests {
         let asked = std::mem::take(&mut *log.lock().unwrap());
         let about = |one: &String| one.contains("/whoami") || one.contains("/refresh");
         assert!(!asked.is_empty() && asked.iter().all(about), "{asked:?}");
+        // Nothing that waits for the session holds the client, which a
+        // removal and the next run wait for.
+        let client = active.client.clone();
         drop(active);
         account.shutdown().await;
         drop(account);
+        let patience = std::time::Duration::from_secs(5);
+        assert!(crate::account::cache::let_go(&client, patience).await);
+        drop(client);
 
         // The homeserver takes it again, and the next start finds out. What
         // is done once at a start is done then, the pusher among it.
@@ -7839,9 +7898,44 @@ pub(super) mod tests {
         }
         let first = log.lock().unwrap()[0].clone();
         assert!(about(&first), "{first} before it was known to be valid");
-        assert_eq!(host.load(&over_key(&slot)).await.unwrap(), None);
+        assert_eq!(host.load(&over_key("slot")).await.unwrap(), None);
         assert!(released(&active, WAIT).await);
         drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same with keys of the account that an earlier run could not take
+    /// in: taking them in waits for the homeserver, and the start does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_after_the_session_ended_does_not_wait_for_kept_keys() {
+        use matrix_sdk::ruma::serde::{Base64, base64::Standard};
+        use std::sync::atomic::Ordering::SeqCst;
+        let (host, dir, _, refusing) = ended_and_closed().await;
+        let key = |byte: u8| {
+            let key = Base64::<Standard, _>::new([byte; 32]).encode();
+            key.trim_end_matches('=').to_owned()
+        };
+        let kept = host.load("session/slot").await.unwrap().expect("stored");
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        kept["secrets"] = json!({ "cross_signing": {
+            "master_key": key(1), "self_signing_key": key(2), "user_signing_key": key(3),
+        } });
+        let _: StoredSession = serde_json::from_value(kept.clone()).expect("kept keys");
+        host.save("session/slot", &kept.to_string()).await.unwrap();
+
+        let (account, phase) = start_on(host.clone()).await;
+        assert!(
+            matches!(phase, Phase::Active(_)),
+            "the account did not start"
+        );
+        drop(phase);
+        refusing.store(false, SeqCst);
+        shown_ended(&account, false).await;
+        // They wait for the next start.
+        let stored = host.load("session/slot").await.unwrap().expect("stored");
+        let stored: StoredSession = serde_json::from_str(&stored).unwrap();
+        assert!(stored.secrets.is_some());
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
