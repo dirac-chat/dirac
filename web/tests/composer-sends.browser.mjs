@@ -532,7 +532,10 @@ composerSuite((check) => {
     await settled(view.page);
     await eventually(
       () => composer.waiting(),
-      [waits('The first'), ['In the box', 'Failed — The room is closed', 'Retry', 'Remove']]
+      [
+        ['The first', 'Not sent', 'Put back', 'Delete'],
+        ['In the box', 'Failed — The room is closed', 'Retry', 'Remove'],
+      ]
     );
     await pressSettled(view.button('Delete'));
     await eventually(async () => (await composer.waiting()).length, 1);

@@ -365,7 +365,7 @@ await mainViewSuite((check) => {
 
   check('nor one made before its sheet grew at the end', { at, phone: true }, async (view) => {
     await view.world('setPowers', HARBOR, { users: { [ADA]: 100 } });
-    await open(view, 'Bram Tenfold');
+    await face(view, 'Bram Tenfold').tap();
     await menuOf(view, 'Bram Tenfold');
     const item = (name) => view.page.getByRole('menuitem', { name, exact: true });
     assert.equal(await item('Kick…').count(), 0);
