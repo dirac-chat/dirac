@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
  * Runs `change` in the page (its source, as a function's body) and presses the
  * button of this name in the very moment it can be pressed: as somebody does
  * whose press was meant for what stood there. With `once` the button may be
- * there before, and is pressed as soon as the page shows that text.
+ * there before, and is pressed as soon as the page, or its open menu, shows
+ * that text.
  */
 export const pressAsItComes = (page, name, change, once) =>
   page.evaluate(
@@ -12,7 +13,8 @@ export const pressAsItComes = (page, name, change, once) =>
       // eslint-disable-next-line no-new-func
       new Function(act)();
       const find = () =>
-        (!text || document.body.innerText.includes(text)) &&
+        (!text ||
+          (document.querySelector('[role="menu"]') ?? document.body).innerText.includes(text)) &&
         [...document.querySelectorAll('button')].find(
           (one) =>
             one.textContent?.trim() === words && !one.disabled && one.getClientRects().length > 0

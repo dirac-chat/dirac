@@ -1306,7 +1306,7 @@ for (const from of ['the menu', 'its page']) {
     await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
     await inWorld(page, `window.refuseRemoval()`);
     await leaving.getByText('Couldn’t log out. the disk is full').waitFor();
-    await logOut.click();
+    await pressSettled(logOut);
     await eventually(async () => (await asked(page, 'accounts.remove')).length, 2);
     assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [true, true]);
     await inWorld(page, `window.answerRemoval()`);

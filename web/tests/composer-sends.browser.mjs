@@ -500,14 +500,14 @@ composerSuite((check) => {
   check('a press made for what stood there deletes none', {}, async (composer, view) => {
     await composer.open('Attic');
     await view.world('refuse', 'timeline.send', 'The room is closed');
-    const refused = async (text, next) => {
-      await composer.write(text);
+    const refused = async (next) => {
       await composer.send();
       await view.button('Remove').waitFor();
       await composer.write(next);
     };
     const waits = (text) => [text, WAITS, 'Put back', 'Delete'];
-    await refused('The first', 'In the box');
+    await composer.write('The first');
+    await refused('The second');
     // By the length of the reason, "Delete" comes where "Remove" is.
     await pressAsItComes(
       view.page,
@@ -516,7 +516,7 @@ composerSuite((check) => {
     );
     await settled(view.page);
     assert.deepEqual(await composer.waiting(), [waits('The first')]);
-    await refused('The second', 'In the box');
+    await refused('In the box');
     await view.button('Remove').click();
     await eventually(() => composer.waiting(), [waits('The first'), waits('The second')]);
     // The one above comes down where the last one was.
