@@ -26,7 +26,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { inspected } from '../support/iosInspector.mjs';
-import { looksIn, offTimes, offsIn } from '../support/offLog.mjs';
+import { looksIn, offTimes, offsIn, wordsIn } from '../support/offLog.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
 import { directWay } from './directWay.mjs';
@@ -149,6 +149,15 @@ const press = (name) =>
     { ...PATIENCE, what: `the button ${name}` }
   );
 const clock = () => js('return Date.now()');
+/** By how much its clock is before this one's, which is asked while its page runs. */
+let ahead = 0;
+const setClock = async () => {
+  const from = Date.now();
+  const there = await clock();
+  ahead = there - (from + Date.now()) / 2;
+};
+/** The same where the page may stand still, off the screen. */
+const now = () => Math.floor(Date.now() + ahead) - 50;
 
 const signIn = async ({ user, password }, userId) => {
   await waitFor('input, button', 'the first login page');
@@ -389,7 +398,15 @@ try {
         ).catch(() => {});
         const still = await comes(1_000);
         all = timed();
-        const isLate = all.some(({ afterPress, late }) => afterPress >= LIMIT || late >= LIMIT);
+        // Where the app stood still so long that the second press came first, the line of the first is
+        // missing: then the second says for how long, and the page when it showed the first.
+        const words = wordsIn(await logSince(from)).slice(1);
+        const stood = Math.max(0, ...words.map(({ longest }) => longest));
+        const unseen = pressed.some(({ at, shown }) => !(shown - at < 1_000 * SLOW));
+        const isLate =
+          stood >= LIMIT ||
+          unseen ||
+          all.some(({ afterPress, late }) => afterPress >= LIMIT || late >= LIMIT);
         // One that is late counts, whatever else is missing.
         if (all.length < wanted && !isLate && !still.sound) {
           throw new Error(`the log has ${all.length} of ${wanted}`);
@@ -401,6 +418,7 @@ try {
         }));
         const right =
           !still.sound &&
+          !isLate &&
           rows.every(
             ({ last, late, shown }) =>
               last < LIMIT && late < LIMIT && shown >= last && shown < 1_000 * SLOW
@@ -414,8 +432,10 @@ try {
           )
           .join('; ');
         if (!heard) told += '; the second person heard nothing before (a quiet room)';
+        if (stood >= LIMIT) told += `; THE APP STOOD STILL FOR ${stood} ms`;
+        if (unseen) told += '; NOT SHOWN AS MUTED IN TIME';
         if (still.sound) told += '; STILL HEARD';
-        (right ? good : slow).push(Math.max(...rows.map(({ last }) => last)));
+        (right ? good : slow).push(Math.max(-1, ...rows.map(({ last }) => last)));
         console.log(`${right ? '   ok' : ' OVER'}  start ${nth}: ${told}`);
         await leave();
       } catch (error) {
@@ -455,19 +475,27 @@ try {
     };
     const outside = (what) => simctl('spawn', udid, 'notifyutil', '-p', `chat.dirac.test.${what}`);
     const settings = () => launch('com.apple.Preferences');
+    const onScreen = () => js('return document.visibilityState === "visible"');
     const heard = (wanted) => async () => (await comes(1_500)).sound === wanted;
     const logged = (from, what) => async () => (await logSince(from)).includes(what);
+    let broken = false;
     const step = async (name, act) => {
       say(name);
       const wrong = [];
       const check = (right, what) => !right && wrong.push(what);
       try {
+        if (broken) {
+          // After one that failed the next begins in a call again, on the screen.
+          await hand('unlock it and open Dirac Calls', () => launch(bundle), onScreen);
+          await leave();
+          await joinFirst();
+          await enter();
+          broken = false;
+        }
         await act(check);
       } catch (error) {
         wrong.push(error.message);
-        // The next step begins where it would have.
-        await launch(bundle).catch(() => {});
-        await leave().catch(() => {});
+        broken = true;
       }
       verdict(name, wrong.length === 0, wrong.length === 0 ? 'right' : wrong.join('; '));
       if (shots)
@@ -479,6 +507,7 @@ try {
     await start();
     await waitFor(`[data-room-id="${room}"]`, 'the room in the list');
     await toRoom();
+    await setClock();
 
     await step('a call with sound and picture', async (check) => {
       await joinFirst();
@@ -514,24 +543,20 @@ try {
     await step('locked while muted', async (check) => {
       await press('Mute Microphone');
       await pause(1_500);
-      const from = await clock();
+      const from = now();
       await hand(
         'lock the iPad and wake its screen: it shows the call, as muted',
         settings,
         logged(from, 'a call goes on off the screen')
       );
       check(!(await comes(8_000)).sound, 'HEARD WHILE MUTED');
-      await hand(
-        'unlock it and open Dirac Calls',
-        () => launch(bundle),
-        () => js('return document.visibilityState === "visible"')
-      );
+      await hand('unlock it and open Dirac Calls', () => launch(bundle), onScreen);
       check(await inCall(), 'the call is gone');
       await press('Unmute Microphone');
       check(await reaches('sound'), 'not heard afterwards');
     });
     await step("the system's own call screen", async (check) => {
-      const from = await clock();
+      const from = now();
       await hand(
         'lock it again, and press Mute on the call screen',
         async () => {
@@ -549,7 +574,7 @@ try {
       await hand('press Mute there again, so that it is off', () => outside('unmute'), heard(true));
     });
     await step('a telephone call meanwhile', async (check) => {
-      const from = await clock();
+      const from = now();
       await hand(
         'from the other telephone call this iPad by FaceTime, take the call, and stay in it for a minute',
         () => outside('hold'),
@@ -567,18 +592,14 @@ try {
       );
     });
     await step('ended on the call screen', async (check) => {
-      const from = await clock();
+      const from = now();
       await hand(
         'press the red button on the call screen',
         () => outside('end'),
         logged(from, 'the app is ready to be suspended')
       );
       check(!(await comes(3_000)).picture, 'still seen');
-      await hand(
-        'unlock it and open Dirac Calls',
-        () => launch(bundle),
-        () => js('return document.visibilityState === "visible"')
-      );
+      await hand('unlock it and open Dirac Calls', () => launch(bundle), onScreen);
       check(
         await eventually(async () => !(await inCall()), PATIENCE).catch(() => false),
         'the app still shows the call'
@@ -590,7 +611,7 @@ try {
       check(await reaches('sound'), 'not heard');
       await press('Mute Microphone');
       await leaveFirst();
-      const from = await clock();
+      const from = now();
       await hand(
         `lock the iPad, and leave it alone for ${away / 1_000} seconds`,
         settings,
@@ -605,16 +626,13 @@ try {
         () => outside('unmute'),
         heard(true)
       );
-      await hand(
-        'unlock it and open Dirac Calls',
-        () => launch(bundle),
-        () => js('return document.visibilityState === "visible"')
-      );
+      await hand('unlock it and open Dirac Calls', () => launch(bundle), onScreen);
       check(await reaches('picture'), 'not seen');
       await leave();
       await leaveFirst();
     });
     await step('the second person calls', async (check) => {
+      await leave();
       await leaveFirst();
       await first.open(chat, 'direct');
       await first.join();
