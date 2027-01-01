@@ -41,6 +41,8 @@ const quiet = Object.fromEntries(
  */
 export const inspected = async ({ udid, device, isOurs }) => {
   if (!process.env.INSPECTOR) throw new Error('INSPECTOR names no library');
+  // Else it writes down all that is said to the page, with what it knows of the device.
+  process.env._TESTING = '1';
   const { createRemoteDebugger } = await import(process.env.INSPECTOR);
   const options = { additionalBundleIds: ['*'], isSafari: false, log: quiet, pageLoadMs: 30_000 };
   const debug = device

@@ -46,7 +46,7 @@ const PATIENCE = { timeout: 60_000 * SLOW };
 /** How long sound may go on after a press, in ms, and how late the app may look at a press. */
 const LIMIT = 200;
 /** What a hand may take, with the way to the telephone. */
-const HAND = { timeout: 600_000, interval: 2_000 };
+const HAND = { timeout: real ? 600_000 : 60_000 * SLOW, interval: 2_000 };
 if (!udid || !homeserver || accounts.length < 2) {
   console.error('own-call/iosDay: IOS_UDID and what scripts/ios-calls-stand.mjs gives are needed');
   process.exit(1);
@@ -110,8 +110,13 @@ const logSince = async (from) =>
     .filter((line) => Date.parse(line.slice(0, 27).replace(/(\.\d{3})\d*Z$/, '$1Z')) >= from)
     .join('\n');
 
+/** @type {Awaited<ReturnType<typeof inspected>> | undefined} */
 let page;
-const js = (...given) => page.js(...given);
+/** @type {(script: string, ...args: unknown[]) => Promise<any>} */
+const js = (script, ...args) => {
+  if (!page) throw new Error('the app was not started');
+  return page.js(script, ...args);
+};
 // What may lie over everything, answered as it comes.
 const QUESTIONS = `window.__answering ??= setInterval(() => {
     const off = document.body.innerText.includes('Show link previews here?') &&
@@ -194,7 +199,9 @@ const verdict = (name, right, told) => {
 let browser;
 try {
   const users = await Promise.all(accounts.slice(0, 2).map((each) => device(homeserver, each)));
-  const room = await callRoom(users[0], [users[1]], { direct: true });
+  // In a direct chat Element leaves the call as soon as the other one does: there only the ring is.
+  const room = await callRoom(users[0], [users[1]]);
+  const chat = await callRoom(users[0], [users[1]], { direct: true });
   await start();
   await signIn(accounts[0], users[0].userId);
   await waitFor(`[data-room-id="${room}"]`, 'the room in the list');
@@ -213,9 +220,9 @@ try {
   });
   say('the device and this Mac reach each other directly');
   const first = await made.makePeer('first', accounts[1], users[1].userId);
-  await first.open(room, 'direct');
+  await first.open(room);
   const toRoom = async () => {
-    await js('window.location.hash = arguments[0]', `#/direct/${encodeURIComponent(room)}/`);
+    await js('window.location.hash = arguments[0]', `#/home/${encodeURIComponent(room)}/`);
     await waitFor('[data-testid="room-call"]');
   };
   const inCall = () => js(`return !!document.querySelector('[data-testid="call-stage"]')`);
@@ -244,12 +251,18 @@ try {
     if (await inCall()) await press('End');
     await eventually(async () => !(await inCall()), { ...PATIENCE, what: 'the call to be gone' });
   };
-  const joinFirst = async () => {
-    await first.join();
-    await eventually(async () => (await first.outgoing()).some(({ sends }) => sends.length > 0), {
-      ...PATIENCE,
-      what: 'the second person to be in the call',
-    });
+  /** Has the second person be in the call and send, which a browser on a slow Mac may not at once. */
+  const joinFirst = async (times = 3) => {
+    if (await first.gaveUp()) await first.join();
+    const sends = async () => (await first.outgoing()).some((one) => one.sends.length > 0);
+    const there = await eventually(sends, { timeout: 20_000 * SLOW, interval: 500 }).catch(
+      () => false
+    );
+    if (there) return;
+    if (times === 1) throw new Error('the second person does not get into the call');
+    if (!(await first.gaveUp())) await first.leave();
+    await pause(2_000);
+    await joinFirst(times - 1);
   };
   const leaveFirst = async () => {
     if (!(await first.gaveUp())) await first.leave();
@@ -280,7 +293,12 @@ try {
       interval: 200,
     }).catch(() => false);
 
-  /** What turned the microphone off since `from`, each with its press, and how late the app looked. */
+  /**
+   * What turned the microphone off since `from`, each with its press, and how late the app looked.
+   *
+   * @type {(from: number, presses: number[]) => Promise<{ device: string, afterWord?: number,
+   *   afterPress?: number, late?: number }[]>}
+   */
   const offs = async (from, presses) => {
     const log = await logSince(from);
     const all = offsIn(log).filter((one) => one.device === 'microphone');
@@ -336,12 +354,18 @@ try {
       const nth = good.length + slow.length + 1;
       let told;
       try {
-        if (await first.gaveUp()) await joinFirst();
+        await joinFirst();
         await start();
         await waitFor(`[data-room-id="${room}"]`, 'the room in the list');
         await enter();
         await eventually(() => js(`${FIND} return !!named('Mute Microphone')`), PATIENCE);
         const heard = await reaches('sound');
+        // In a quiet room an iPad may send silence: it has to come, all the same.
+        const before = await got();
+        await pause(2_000);
+        if ((await got()).packets <= before.packets || !(heard || real)) {
+          throw new Error('the second person did not hear the app before');
+        }
         const from = await clock();
         if (process.env.BUSY && !real)
           await simctl('spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.busy');
@@ -441,6 +465,9 @@ try {
         await act(check);
       } catch (error) {
         wrong.push(error.message);
+        // The next step begins where it would have.
+        await launch(bundle).catch(() => {});
+        await leave().catch(() => {});
       }
       verdict(name, wrong.length === 0, wrong.length === 0 ? 'right' : wrong.join('; '));
       if (shots)
@@ -454,7 +481,7 @@ try {
     await toRoom();
 
     await step('a call with sound and picture', async (check) => {
-      if (await first.gaveUp()) await joinFirst();
+      await joinFirst();
       const from = await enter();
       check(await reaches('sound'), 'the second person does not hear the app');
       check(await reaches('picture'), 'the second person does not see the app');
@@ -558,6 +585,7 @@ try {
       );
     });
     await step('alone and locked, and the other one comes back', async (check) => {
+      await joinFirst();
       await enter();
       check(await reaches('sound'), 'not heard');
       await press('Mute Microphone');
@@ -587,8 +615,8 @@ try {
       await leaveFirst();
     });
     await step('the second person calls', async (check) => {
-      // Who was in the call a moment ago is not rung.
-      await pause(5_000);
+      await leaveFirst();
+      await first.open(chat, 'direct');
       await first.join();
       await waitFor('[role="alertdialog"][aria-label^="Call from "]', 'the ring in the app');
       await js(`[...document.querySelectorAll('[role="alertdialog"][aria-label^="Call from "] button')]
@@ -597,7 +625,6 @@ try {
       check(await reaches('sound'), 'not heard');
       check(await reaches('picture'), 'not seen');
       await leave();
-      await leaveFirst();
     });
   }
 } catch (error) {
