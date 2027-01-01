@@ -770,9 +770,15 @@ const ENDED_RECHECK_BACK: std::time::Duration = std::time::Duration::from_secs(5
 #[cfg(test)]
 const ENDED_RECHECK_BACK: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Asks the session's watcher to look whether a session shown as ended is
-/// taken again, for a push: each is told once that is done, or not due.
-pub(super) struct EndedAsks(tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>);
+/// Has the session's watcher look whether a session shown as ended is taken
+/// again.
+pub(super) struct EndedAsks {
+    /// For a push: each is told once that is done, or not due.
+    pushes: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+    /// The network changed or is back: as when somebody comes back to the
+    /// app.
+    pub network: Arc<tokio::sync::Notify>,
+}
 
 impl Active {
     /// Whether a push may ask the homeserver for anything: not while the
@@ -785,7 +791,7 @@ impl Active {
             return true;
         }
         let (sender, looked) = tokio::sync::oneshot::channel();
-        if self.ended_asks.0.send(sender).is_ok() {
+        if self.ended_asks.pushes.send(sender).is_ok() {
             let left = deadline.saturating_duration_since(matrix_sdk::ruma::time::Instant::now());
             let _ = matrix_sdk::timeout::timeout(looked, left).await;
         }
@@ -800,15 +806,24 @@ enum Woken {
     Ask(Option<tokio::sync::oneshot::Sender<()>>),
 }
 
-/// When a session shown as ended is asked about again: only while somebody
-/// can see the app, or for a push. It is the one request made for such a
-/// session by itself.
+/// What asking about a session shown as ended came to.
+enum Look {
+    Valid,
+    Refused,
+    /// Nothing answered, or not as a homeserver does that works.
+    Unanswered,
+}
+
+/// When a session shown as ended is asked about again: also while nobody sees
+/// the app, as no message is told of until then, but not in the background of
+/// a phone, where pushes come. It is the one request made for such a session
+/// by itself.
 struct EndedRecheck {
     pause: std::time::Duration,
     /// When it was refused, or last asked about.
     since: matrix_sdk::ruma::time::Instant,
-    /// The app was out of sight since.
-    was_hidden: bool,
+    /// Somebody may have come back to the app since, or the network has.
+    came_back: bool,
 }
 
 impl EndedRecheck {
@@ -816,13 +831,18 @@ impl EndedRecheck {
         Self {
             pause,
             since: matrix_sdk::ruma::time::Instant::now(),
-            was_hidden: false,
+            came_back: false,
         }
     }
 
-    /// The one after this, which was refused as well.
-    fn next(&self) -> Self {
-        Self::after((self.pause * 3).clamp(ENDED_RECHECK_FIRST, ENDED_RECHECK_LONGEST))
+    /// The one after this, which came to `look`. Without an answer the
+    /// session may be valid all the time: it does not wait as long.
+    fn next(&self, look: &Look) -> Self {
+        let longest = match look {
+            Look::Unanswered => self.pause.max(ENDED_RECHECK_BACK),
+            Look::Valid | Look::Refused => ENDED_RECHECK_LONGEST,
+        };
+        Self::after((self.pause * 3).clamp(ENDED_RECHECK_FIRST, longest))
     }
 
     /// Returns when it is time to ask.
@@ -830,21 +850,25 @@ impl EndedRecheck {
         &mut self,
         background: &mut watch::Receiver<bool>,
         in_view: &mut watch::Receiver<usize>,
+        network: &tokio::sync::Notify,
     ) {
+        let mut was_hidden = false;
         loop {
-            let hidden = *background.borrow_and_update() || *in_view.borrow_and_update() == 0;
-            self.was_hidden |= hidden;
-            let pause = if self.was_hidden {
+            let paused = *background.borrow_and_update();
+            let hidden = paused || *in_view.borrow_and_update() == 0;
+            self.came_back |= !hidden && was_hidden;
+            was_hidden = hidden;
+            let pause = if self.came_back {
                 self.pause.min(ENDED_RECHECK_BACK)
             } else {
                 self.pause
             };
             let left = pause.saturating_sub(self.since.elapsed());
-            if !hidden && left.is_zero() {
+            if !paused && left.is_zero() {
                 return;
             }
             let wait = async {
-                if hidden {
+                if paused {
                     std::future::pending::<()>().await;
                 }
                 matrix_sdk::sleep::sleep(left).await;
@@ -853,6 +877,7 @@ impl EndedRecheck {
                 () = wait => {}
                 Ok(()) = background.changed() => {}
                 Ok(()) = in_view.changed() => {}
+                () = network.notified() => self.came_back = true,
             }
         }
     }
@@ -863,7 +888,7 @@ impl EndedRecheck {
 /// watcher hears of as new tokens, stored first); without one, by asking
 /// who the access token belongs to. Neither ends anything: a refusal or no
 /// answer leaves the session as it is.
-async fn session_taken_again(client: &Client) -> bool {
+async fn session_taken_again(client: &Client) -> Look {
     let renews = client
         .session_tokens()
         .is_some_and(|tokens| tokens.refresh_token.is_some());
@@ -871,7 +896,14 @@ async fn session_taken_again(client: &Client) -> bool {
         let renewed =
             matrix_sdk::timeout::timeout(client.retry_rejected_refresh(), REFRESH_RECHECK_PATIENCE)
                 .await;
-        return matches!(renewed, Ok(Ok(())));
+        return match renewed {
+            Ok(Ok(())) => Look::Valid,
+            Ok(Err(error)) => match matrix_sdk::HttpError::RefreshToken(error).may_pass() {
+                true => Look::Unanswered,
+                false => Look::Refused,
+            },
+            Err(_) => Look::Unanswered,
+        };
     }
     token_known(client).await
 }
@@ -879,9 +911,9 @@ async fn session_taken_again(client: &Client) -> bool {
 /// Whether the homeserver says that the access token of `client` is its
 /// user's. One that ran out is renewed first, if it can be, as for any other
 /// request; that the session is over is told as for one.
-async fn token_known(client: &Client) -> bool {
+async fn token_known(client: &Client) -> Look {
     let Some(user_id) = client.user_id().map(ToOwned::to_owned) else {
-        return false;
+        return Look::Refused;
     };
     let asked = matrix_sdk::timeout::timeout(
         std::future::IntoFuture::into_future(
@@ -892,7 +924,12 @@ async fn token_known(client: &Client) -> bool {
         REFRESH_RECHECK_PATIENCE,
     )
     .await;
-    matches!(asked, Ok(Ok(answer)) if answer.user_id == user_id)
+    match asked {
+        Ok(Ok(answer)) if answer.user_id == user_id => Look::Valid,
+        Ok(Err(error)) if error.may_pass() => Look::Unanswered,
+        Ok(_) => Look::Refused,
+        Err(_) => Look::Unanswered,
+    }
 }
 
 /// Whether a request of the backend's own that the homeserver answered with
@@ -4134,7 +4171,7 @@ impl Inner {
         // what is stale.
         let queued = super::send_queue::prepare(&client).await;
         // The session was over when the app last ran: it is asked about
-        // first, once somebody sees the app or a push comes.
+        // first, in the background once a push comes.
         let over = Over::load(self.host.as_ref(), &self.slot, &sign_in).await;
         client.http_client().set_session_over(over.is_some());
         let user_id = client
@@ -4195,6 +4232,7 @@ impl Inner {
             super::settings::Settings::load(self.host.clone(), &self.slot, user_id.as_str(), fresh)
                 .await;
         let (ended_asks, mut pushes_ask) = tokio::sync::mpsc::unbounded_channel();
+        let network_news = Arc::new(tokio::sync::Notify::new());
         let active = Arc::new(Active {
             client: client.clone(),
             sync: sync.clone(),
@@ -4257,7 +4295,10 @@ impl Inner {
             witnessed: Default::default(),
             membership_writes: Default::default(),
             ended: eyeball::SharedObservable::new(over.is_some()),
-            ended_asks: EndedAsks(ended_asks),
+            ended_asks: EndedAsks {
+                pushes: ended_asks,
+                network: network_news.clone(),
+            },
             unreachable: eyeball::SharedObservable::new(None),
             reach: eyeball::SharedObservable::new(super::stall::Reach::Well),
             queue_gate: Default::default(),
@@ -4528,7 +4569,7 @@ impl Inner {
             loop {
                 let due = async {
                     match recheck.as_mut().filter(|_| ended.get()) {
-                        Some(recheck) => recheck.due(&mut front, &mut in_view).await,
+                        Some(recheck) => recheck.due(&mut front, &mut in_view, &network_news).await,
                         None => std::future::pending().await,
                     }
                 };
@@ -4549,16 +4590,16 @@ impl Inner {
                                 over.asked = Some(now_ms());
                                 over.keep(this.host.as_ref(), &this.slot).await;
                             }
-                            let taken = if told_before {
+                            let look = if told_before {
                                 token_known(&session_client).await
                             } else {
                                 session_taken_again(&session_client).await
                             };
-                            if taken {
+                            if matches!(look, Look::Valid) {
                                 told_before = false;
                                 recover().await;
                             }
-                            recheck = recheck.map(|recheck| recheck.next());
+                            recheck = recheck.map(|recheck| recheck.next(&look));
                         }
                         // The push is told by this: the session is back, or
                         // is over as before.
@@ -4649,8 +4690,8 @@ impl Inner {
                         // A homeserver or its auth service that is failing
                         // can refuse a session it takes again afterward: the
                         // session is asked about again and again, soon at
-                        // first, then less often, and when somebody comes
-                        // back to the app. A pair refused already when the
+                        // first, then less often, and when somebody or the
+                        // network comes back. A pair refused already when the
                         // app started is asked about later.
                         recheck = Some(EndedRecheck::after(if !definitive || may_recheck {
                             ENDED_RECHECK_FIRST
@@ -4753,9 +4794,10 @@ impl Inner {
         )));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();
-        active.keep(spawn(
-            async move { settling.settle_recovery_key_change().await },
-        ));
+        active.keep(spawn(async move {
+            settling.client.http_client().until_session_valid().await;
+            settling.settle_recovery_key_change().await
+        }));
         // An identity reset that the last run stopped before its recovery.
         let settling = active.clone();
         active.keep(spawn(async move { settling.settle_identity_reset().await }));
@@ -6281,7 +6323,12 @@ pub(super) mod tests {
 
     /// An account started on what `host` stores, and how far it came.
     pub(in crate::account) async fn start_on(host: Arc<dyn Host>) -> (AccountBackend, Phase) {
-        let account = AccountBackend::new_with(host, "slot", Arc::new(Recorded::default()), false);
+        start_in(host, false).await
+    }
+
+    async fn start_in(host: Arc<dyn Host>, background: bool) -> (AccountBackend, Phase) {
+        let claims = Arc::new(Recorded::default());
+        let account = AccountBackend::new_with(host, "slot", claims, background);
         let mut phase = account.inner.phase.subscribe();
         let started = tokio::time::timeout(
             WAIT,
@@ -7574,9 +7621,9 @@ pub(super) mod tests {
     }
 
     /// A session that ran out, with nothing to renew it, asks for nothing any
-    /// more: it is only asked about now and then, while somebody can see the
-    /// app, and at once when they come back to it after a while. So it comes
-    /// back where the homeserver was wrong.
+    /// more: it is only asked about now and then, also while nobody sees the
+    /// app, but for the background of a phone, where a push has it asked
+    /// about. So it comes back where the homeserver was wrong.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_that_ran_out_asks_for_nothing_but_whether_it_is_over() {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -7636,10 +7683,11 @@ pub(super) mod tests {
         let times = asked().await;
         assert!((2..=6).contains(&times), "asked {times} times");
 
-        // Out of sight, nothing is asked at all.
+        // A window that nobody sees goes on.
         active.in_view.send_replace(0);
-        assert_eq!(asked().await, 0);
-        // Nor in the background, whatever a window says.
+        let times = asked().await;
+        assert!((2..=6).contains(&times), "asked {times} times unseen");
+        // In the background nothing is asked at all, whatever a window says.
         account.set_background(true);
         active.in_view.send_replace(1);
         assert_eq!(asked().await, 0);
@@ -7682,13 +7730,12 @@ pub(super) mod tests {
         assert!(!active.ended.get());
 
         account.set_background(false);
-        // Over again, and wrong again: back once the app is in sight.
+        // Over again, and wrong again: back also while nobody sees it.
         over.store(true, SeqCst);
         active.in_view.send_replace(0);
         let _ = active.client.whoami().await;
         ended(true).await;
         over.store(false, SeqCst);
-        active.in_view.send_replace(1);
         ended(false).await;
         assert_eq!(account.inner.summary.get().attention, None);
         drop(active);
@@ -7721,14 +7768,30 @@ pub(super) mod tests {
         drop(account);
         log.lock().unwrap().clear();
 
-        let start = async || {
-            let (account, phase) = start_on(host.clone()).await;
+        let start = async |background| {
+            let (account, phase) = start_in(host.clone(), background).await;
             let Phase::Active(active) = phase else {
                 panic!("the account did not start");
             };
             (account, active)
         };
-        let (account, active) = start().await;
+        // A phone has a new push token meanwhile.
+        let token = dirac_protocol::push::SetPushTokenParams {
+            platform: dirac_protocol::push::PushPlatform::Fcm,
+            app_id: "chat.dirac.dev".to_owned(),
+            token: Some("push-token".to_owned()),
+            gateway: None,
+            sandbox: false,
+            silent: false,
+            quiet: Vec::new(),
+        };
+        let has_token = |account: &AccountBackend| {
+            let accounts = [account.current_summary()];
+            let target = crate::account::pushers::Target::of_account(&token, &accounts, "slot");
+            account.set_push_target(Some(Arc::new(target.expect("a target"))));
+        };
+        let (account, active) = start(true).await;
+        has_token(&account);
         assert!(active.ended.get());
         let shown = account.inner.summary.get();
         assert!(shown.attention.is_some() && shown.why_ended.is_some());
@@ -7758,12 +7821,24 @@ pub(super) mod tests {
         account.shutdown().await;
         drop(account);
 
-        // The homeserver takes it again: so does the next start.
+        // The homeserver takes it again, and the next start finds out. What
+        // is done once at a start is done then, the pusher among it.
         refusing.store(false, SeqCst);
-        let (account, active) = start().await;
-        assert!(active.ended.get());
-        active.in_view.send_replace(1);
+        let (account, active) = start(false).await;
+        has_token(&account);
         shown_ended(&account, false).await;
+        for path in ["/pushers", "/room_keys/version"] {
+            let asked = || log.lock().unwrap().iter().any(|one| one.contains(path));
+            tokio::time::timeout(WAIT, async {
+                while !asked() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{path} was not asked: {:?}", log.lock().unwrap()));
+        }
+        let first = log.lock().unwrap()[0].clone();
+        assert!(about(&first), "{first} before it was known to be valid");
         assert_eq!(host.load(&over_key(&slot)).await.unwrap(), None);
         assert!(released(&active, WAIT).await);
         drop(active);

@@ -968,6 +968,7 @@ impl Active {
     /// expired token is refreshed once and 429 `Retry-After` is parsed.
     pub(super) async fn preview_url_response(&self, url: &str, ts: u64) -> Result<Response> {
         let http = self.client.http_client();
+        super::raw::unless_over(http)?;
         let client = http.raw();
         let mut refreshed = false;
         loop {
@@ -1017,6 +1018,7 @@ impl Active {
         authenticated_only: bool,
     ) -> Result<Response> {
         let http = self.client.http_client();
+        super::raw::unless_over(http)?;
         let mut refreshed = false;
         loop {
             let request = self

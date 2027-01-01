@@ -927,6 +927,7 @@ const ASKED_AT_MOST: usize = 3;
 pub(super) async fn look_for_reactions(active: Arc<Active>) {
     let mut wait = ASK_AGAIN;
     for asked in 1.. {
+        active.client.http_client().until_session_valid().await;
         let silent = match look(&active, asked >= ASKED_AT_MOST).await {
             Ok(Asked::All) => return,
             Ok(left) => left == Asked::Silent,

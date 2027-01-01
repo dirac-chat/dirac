@@ -391,17 +391,7 @@ impl Active {
 
         let sends_body = body.is_some() || matches!(method, Method::POST | Method::PUT);
         let http = self.client.http_client();
-        if http.is_session_over() {
-            return Err(BackendError {
-                code: ErrorCode::Matrix,
-                message: "the homeserver ended this session".to_owned(),
-                matrix: Some(MatrixErrorInfo {
-                    errcode: "M_UNKNOWN_TOKEN".to_owned(),
-                    status: 401,
-                    retry_after_ms: None,
-                }),
-            });
-        }
+        unless_over(http)?;
         // A body goes over the client whose redirects never send it to
         // another origin.
         let client = if sends_body {
@@ -480,6 +470,24 @@ impl Active {
             }),
         })
     }
+}
+
+/// For a request that does not go over the SDK: refused as the SDK refuses
+/// its own while the homeserver has ended the session
+/// (`HttpClient::set_session_over`).
+pub(super) fn unless_over(http: &matrix_sdk::HttpClient) -> Result<()> {
+    if !http.is_session_over() {
+        return Ok(());
+    }
+    Err(BackendError {
+        code: ErrorCode::Matrix,
+        message: "the homeserver ended this session".to_owned(),
+        matrix: Some(MatrixErrorInfo {
+            errcode: "M_UNKNOWN_TOKEN".to_owned(),
+            status: 401,
+            retry_after_ms: None,
+        }),
+    })
 }
 
 /// Whether the room must never get plaintext, from what the store keeps of
