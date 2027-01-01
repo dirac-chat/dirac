@@ -4,6 +4,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Fixes
+
+- In earlier 2.0 alphas, pressing Delete just as Dirac restarted in the background could delete a different message in the same room. Edits and reactions could also go to the wrong message. This could happen on the web or with a self-hosted server, and in the desktop and phone apps only after you cleared the cache. Dirac now either acts on the message you chose or tells you it can’t. If the Delete dialog or the list of reactions was already open, it now stays with the original message too.
+- Search results and Recent Mentions now reflect edits and deletions made during a restart.
+- If Dirac restarts in the background after you’ve scrolled to the start of a room, older messages now load again as you scroll up. You no longer have to switch rooms and come back.
+- When Dirac recovers from an error loading a room’s messages without restarting, the room name and creator stay in view at the start of the conversation, so the messages don’t jump. If older messages failed to load, the option to try again stays in view too.
+- A room you read just as Dirac starts now stays read while you wait for the first sync. If your server refuses to mark it as read, Dirac shows it as unread right away.
+
 ## [v2.0.0-alpha.42] - 2026-12-31
 
 ### Fixes
