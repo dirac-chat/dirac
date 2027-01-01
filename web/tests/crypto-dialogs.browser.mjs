@@ -28,7 +28,7 @@
 
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
-import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 import { placeOf, pressTwice } from './support/pressTwice.mjs';
 
 const base =
@@ -207,6 +207,43 @@ try {
     ['flow-d', 'flow-d']
   );
 
+  // --- The other side begins the comparison: a press made before that says
+  // nothing about the emoji. One by key does once they stand there.
+  const choice = shown({ flowId: 'flow-c', phase: 'ready', qrCode: { width: 1, modules: '1' } });
+  await show(verify, choice);
+  await verify.getByRole('button', { name: 'Compare Emoji Instead' }).waitFor(PATIENCE);
+  const compare = {
+    ...choice,
+    phase: 'compare',
+    qrCode: undefined,
+    emojis: [{ symbol: '🐶', description: 'Dog' }],
+  };
+  await pressAsItComes(
+    verify,
+    'They Match',
+    `window.cryptoDialogs.show(${JSON.stringify(compare)})`
+  );
+  await settled(verify);
+  assert.deepEqual(await callsOf(verify, 'verification.confirm'), []);
+  // Another verification in the same place is another question.
+  await pressAsItComes(
+    verify,
+    'They Match',
+    `window.cryptoDialogs.show(${JSON.stringify({
+      ...compare,
+      flowId: 'flow-c2',
+      otherDeviceId: 'ANOTHER',
+    })})`,
+    'ANOTHER'
+  );
+  await settled(verify);
+  assert.deepEqual(await callsOf(verify, 'verification.confirm'), []);
+  await verify.getByRole('button', { name: 'They Match' }).focus();
+  await verify.keyboard.press('Enter');
+  await waitingFor(verify, 'verification.confirm');
+  assert.deepEqual(await callsOf(verify, 'verification.confirm'), [{ flowId: 'flow-c2' }]);
+  await answer(verify, 'verification.confirm', null);
+
   // --- A verification that ended here by taking too long is shown: the
   // user saw it under way.
   await show(verify, shown({ flowId: 'flow-e', incoming: true, otherDeviceId: 'THIRDDEVICE' }));
@@ -308,7 +345,7 @@ try {
     `window.cryptoDialogs.answer('${method}', ${JSON.stringify(value)})`;
   await waitingFor(late, 'crypto.backupDeletionPlan');
   await pressAsItComes(late, 'Delete Backup', answers('crypto.backupDeletionPlan', plan('5')));
-  await late.waitForTimeout(400);
+  await settled(late);
   assert.deepEqual(await callsOf(late, 'crypto.deleteBackup'), []);
   await pressSettled(late.getByRole('button', { name: 'Delete Backup' }));
   await waitingFor(late, 'crypto.deleteBackup');
@@ -318,7 +355,7 @@ try {
     answers('crypto.deleteBackup', { kind: 'changed', now: plan('6') })
   );
   await late.getByText('Your backup changed after you confirmed.', { exact: false }).waitFor();
-  await late.waitForTimeout(400);
+  await settled(late);
   assert.equal((await callsOf(late, 'crypto.deleteBackup')).length, 1);
   await closeChecked(late);
 

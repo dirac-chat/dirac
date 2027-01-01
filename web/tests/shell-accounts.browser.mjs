@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
-import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const WREN = '@wren:example.net';
 /** Another account of the person's, with two rooms of its own. */
@@ -172,7 +172,7 @@ await mainViewSuite((check) => {
     await view.openRoom('Attic');
     await view.sees(view.message('Boxes are upstairs'));
     await pressAsItComes(page, 'Remove from This Device', 'window.shell.sessionEnded()');
-    await page.waitForTimeout(400);
+    await settled(page);
     assert.deepEqual(await view.asked('accounts.remove'), []);
     await pressSettled(view.button('Remove from This Device'));
     await eventually(async () => (await view.asked('accounts.remove')).length, 1);

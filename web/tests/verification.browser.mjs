@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { cameraFilm, shownCode } from './support/cameraFilm.mjs';
 import { holdRequests, matrixProxy } from './support/matrixProxy.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 import {
   continueForNow,
   device,
@@ -300,10 +301,10 @@ const run = async () => {
   assert.equal(await first.getByTestId('verification-emojis').locator('> *').count(), 7);
 
   // One says that they match and waits for the other; then both are done.
-  await dialogOf(second).getByRole('button', { name: 'They Match' }).click();
+  await pressSettled(dialogOf(second).getByRole('button', { name: 'They Match' }));
   await inPhase(second, 'confirmed').getByText('Waiting for your other device').waitFor(PATIENCE);
   secrets = holdRequests();
-  await dialogOf(first).getByRole('button', { name: 'They Match' }).click();
+  await pressSettled(dialogOf(first).getByRole('button', { name: 'They Match' }));
   await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
   await inPhase(second, 'done').getByText('This device is verified').waitFor(PATIENCE);
   await dialogOf(first).getByRole('button', { name: 'Done' }).click();
@@ -544,8 +545,8 @@ const run = async () => {
     await second.getByTestId('verification-emojis').innerText()
   );
   await assertFullPage(third);
-  await dialogOf(third).getByRole('button', { name: 'They Match' }).click();
-  await dialogOf(second).getByRole('button', { name: 'They Match' }).click();
+  await pressSettled(dialogOf(third).getByRole('button', { name: 'They Match' }));
+  await pressSettled(dialogOf(second).getByRole('button', { name: 'They Match' }));
   await inPhase(second, 'done').getByText('is verified').waitFor(PATIENCE);
   await inPhase(third, 'done').getByText('This device is verified').waitFor(PATIENCE);
   await dialogOf(second).getByRole('button', { name: 'Done' }).click();
@@ -594,7 +595,7 @@ const run = async () => {
     await inPhase(first, 'compare').getByText('show that the scan worked?').waitFor(PATIENCE);
     const heldBefore = encryptedHeld;
     secrets = holdRequests();
-    await dialogOf(first).getByRole('button', { name: 'Yes' }).click();
+    await pressSettled(dialogOf(first).getByRole('button', { name: 'Yes' }));
     await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
     await inPhase(fourth, 'done').getByText('This device is verified').waitFor(PATIENCE);
     assert.equal(answers.length, 2, `${answers}`);

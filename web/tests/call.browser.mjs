@@ -31,6 +31,7 @@ import {
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { report, scrubber } from './support/scrub.mjs';
 import { logOut } from './support/openSettings.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -939,7 +940,7 @@ const run = async (sessions) => {
   await caller.put(levelsPath, { ...lowLevels, events: { ...lowLevels.events, [MEMBER]: 0 } });
   await eventually(async () => ring.getByRole('button', { name: 'Voice' }).isEnabled(), PATIENCE);
   results.ringPermission = 'no answer without the level';
-  await ring.getByRole('button', { name: 'Decline' }).click();
+  await pressSettled(ring.getByRole('button', { name: 'Decline' }));
   await ring.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => (await dmMembership(caller, lowDmId)).length === 0, PATIENCE);
   const endLow = one.page.getByRole('button', { name: 'End', exact: true }).first();
@@ -992,7 +993,7 @@ const run = async (sessions) => {
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
   await rung();
-  await ring.getByRole('button', { name: 'Decline' }).click();
+  await pressSettled(ring.getByRole('button', { name: 'Decline' }));
   await ring.waitFor({ state: 'detached', ...PATIENCE });
   // The decline is encrypted in the chat; the caller's Element Call reads it
   // and ends the call it started.
@@ -1017,7 +1018,7 @@ const run = async (sessions) => {
     await two.page.evaluate(() => {
       /** @type {any} */ (window).__holdCallStarts = true;
     });
-    await ring.getByRole('button', { name: 'Voice' }).click();
+    await pressSettled(ring.getByRole('button', { name: 'Voice' }));
     await meanwhile();
     // Time for the callee's backend to see it (the homeserver is local).
     await pause(4_000);
@@ -1053,7 +1054,7 @@ const run = async (sessions) => {
   });
   results.staleAnswer = 'refused after a hang up and after a new ring; notice kept';
   // The new ring is still there to answer.
-  await ring.getByRole('button', { name: 'Voice' }).click();
+  await pressSettled(ring.getByRole('button', { name: 'Voice' }));
   await eventually(async () => (await dmMembership(callee, staleDmId)).length === 1, PATIENCE);
   await ring.waitFor({ state: 'detached', ...PATIENCE });
   await callBar(one.page, 2).waitFor(PATIENCE);

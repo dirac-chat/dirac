@@ -1133,7 +1133,7 @@ check('Account: a press made as the warning comes does not log out', async (view
   const leaving = page.getByTestId('logout-dialog');
   const logOut = leaving.getByRole('button', { name: 'Log Out', exact: true });
   await logOut.waitFor();
-  await page.waitForTimeout(400);
+  await settled(page);
   // In a window the warning moves "Log Out" to where "Cancel" was.
   const moved = await logOut.evaluate(async (button) => {
     const { top } = button.getBoundingClientRect();
@@ -1148,7 +1148,7 @@ check('Account: a press made as the warning comes does not log out', async (view
     return button.getBoundingClientRect().top - top;
   });
   if (view !== 'phone') assert.ok(moved > 0, `${moved} px`);
-  await page.waitForTimeout(400);
+  await settled(page);
   assert.deepEqual(await asked(page, 'accounts.remove'), []);
   await logOut.click();
   await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
@@ -1179,7 +1179,7 @@ check('Account: logging out that fails says why and can be tried again', async (
   // What went wrong moves "Log Out" as well.
   await pressAsItComes(page, 'Log Out', `window.answerRemoval('the disk is full')`);
   await leaving.getByText('Couldn’t log out. the disk is full').waitFor();
-  await page.waitForTimeout(400);
+  await settled(page);
   assert.equal((await asked(page, 'accounts.remove')).length, 1);
   assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [false, false]);
   await pressSettled(logOut);
@@ -1407,7 +1407,7 @@ check('Account: a press made before the question came deletes nothing', async (v
     'Delete account',
     'window.preferences.world.profile({ deletion: undefined })'
   );
-  await page.waitForTimeout(600);
+  await settled(page);
   assert.deepEqual(await asked(page, 'account.deactivate'), []);
   await press('Delete account');
   await eventually(async () => (await asked(page, 'account.deactivate')).length, 1);

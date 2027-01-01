@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { text } from 'node:stream/consumers';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.DEVICE_SETTINGS_TEST_URL ?? 'http://127.0.0.1:8099';
 const browserName = process.env.DEVICE_SETTINGS_TEST_BROWSER ?? 'msedge';
@@ -118,7 +119,7 @@ const controls = (page) => {
       await importing.getByLabel('File password').fill(password, PATIENCE);
       await press(importing, 'Import');
     },
-    inVerification: (name) => press(dialog, name),
+    inVerification: (name) => pressSettled(button(dialog, name), PATIENCE),
   };
 };
 

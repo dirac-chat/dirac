@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 /**
  * Runs `change` in the page (its source, as a function's body) and presses the
  * button of this name in the very moment it can be pressed: as somebody does
@@ -31,9 +33,34 @@ export const pressAsItComes = (page, name, change, once) =>
     [name, change, once]
   );
 
-/** How long a button has to stand there before a press on it surely counts, also on a slow page. */
-const SETTLED_MS = 600;
-export const settled = (page) => page.waitForTimeout(SETTLED_MS);
+const guard = readFileSync(
+  new URL('../../src/app/hooks/useMeantPress.tsx', import.meta.url),
+  'utf8'
+);
+const guardTime = (name) => Number(new RegExp(`^const ${name} = (\\d+);`, 'm').exec(guard)[1]);
+
+/**
+ * Waits until a press counts on all that is on the page now: as `useMeantPress`
+ * counts it, by the page's own frames and clock, and with the time it says.
+ */
+export const settled = (page) =>
+  page.evaluate(
+    ([reacts, drawn]) =>
+      new Promise((resolve) => {
+        let timer = 0;
+        const seen = () => {
+          clearTimeout(timer);
+          // Timers can come a little early.
+          timer = window.setTimeout(resolve, reacts + 5);
+        };
+        timer = window.setTimeout(seen, drawn);
+        requestAnimationFrame(() => {
+          clearTimeout(timer);
+          timer = window.setTimeout(seen);
+        });
+      }),
+    [guardTime('REACTS_MS'), guardTime('DRAWN_MS')]
+  );
 
 /** Presses what takes no press in the moment it comes, as a person does who has seen it. */
 export const pressSettled = async (locator, options) => {

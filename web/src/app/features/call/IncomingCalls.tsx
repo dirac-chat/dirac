@@ -5,6 +5,7 @@ import { notifier } from '../../host/ways';
 import { useAccount, useCommand, useSignIn, useStreamValue } from '../../../backend/hooks';
 import type { AccountSummary, IncomingCall as Ring } from '../../../backend/protocol.gen';
 import { useCallAttempt, useCallError, useCallStart } from '../../hooks/useCallEmbed';
+import { ACT, MeantPresses } from '../../hooks/useMeantPress';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
@@ -261,41 +262,47 @@ function IncomingCallCard({ ring, who, own }: IncomingCallCardProps) {
           Could not decline: {declineError}
         </Text>
       )}
-      <Box gap="200" justifyContent="End">
-        <Button
-          variant="Critical"
-          fill="Soft"
-          size="300"
-          radii="Pill"
-          onClick={decline}
-          disabled={declining}
-          before={<Icon size="100" src={Icons.PhoneDown} filled />}
-        >
-          <Text size="B300">{declining ? 'Declining…' : 'Decline'}</Text>
-        </Button>
-        <Button
-          variant="Success"
-          fill="Soft"
-          size="300"
-          radii="Pill"
-          disabled={blocked || answering !== undefined}
-          onClick={() => join(false)}
-          before={<Icon size="100" src={Icons.Phone} filled />}
-        >
-          <Text size="B300">Voice</Text>
-        </Button>
-        <Button
-          variant="Success"
-          fill="Solid"
-          size="300"
-          radii="Pill"
-          disabled={blocked || answering !== undefined}
-          onClick={() => join(true)}
-          before={<Icon size="100" src={Icons.VideoCamera} filled />}
-        >
-          <Text size="B300">Video</Text>
-        </Button>
-      </Box>
+      {/* The card comes by itself, and moves as others come and go. */}
+      <MeantPresses comes offered={ringRevision(ring)}>
+        <Box gap="200" justifyContent="End">
+          <Button
+            variant="Critical"
+            fill="Soft"
+            size="300"
+            radii="Pill"
+            onClick={decline}
+            disabled={declining}
+            before={<Icon size="100" src={Icons.PhoneDown} filled />}
+            {...ACT}
+          >
+            <Text size="B300">{declining ? 'Declining…' : 'Decline'}</Text>
+          </Button>
+          <Button
+            variant="Success"
+            fill="Soft"
+            size="300"
+            radii="Pill"
+            disabled={blocked || answering !== undefined}
+            onClick={() => join(false)}
+            before={<Icon size="100" src={Icons.Phone} filled />}
+            {...ACT}
+          >
+            <Text size="B300">Voice</Text>
+          </Button>
+          <Button
+            variant="Success"
+            fill="Solid"
+            size="300"
+            radii="Pill"
+            disabled={blocked || answering !== undefined}
+            onClick={() => join(true)}
+            before={<Icon size="100" src={Icons.VideoCamera} filled />}
+            {...ACT}
+          >
+            <Text size="B300">Video</Text>
+          </Button>
+        </Box>
+      </MeantPresses>
     </div>
   );
 }

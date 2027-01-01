@@ -494,7 +494,7 @@ check('a press made before the menu changed removes nothing', async (view) => {
     `document.querySelector('[aria-label="Options for General"]').click()`,
     'Invite people'
   );
-  await at.page.waitForTimeout(400);
+  await settled(at.page);
   assert.deepEqual(await at.calls('room.setState'), []);
   await pressSettled(at.page.getByRole('menuitem', { name: 'Remove from Night Sky' }));
   await eventually(async () => (await at.calls('room.setState')).length, 1);

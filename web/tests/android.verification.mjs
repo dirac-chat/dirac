@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import { _android as android, chromium } from 'playwright-core';
 import { device, signInPrompt } from './support/homeserver.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -206,10 +207,9 @@ const requestIn = async (page) => {
   await inPhase(page, 'requested').waitFor({ timeout: PATIENCE });
 };
 const press = (page, name) =>
-  page
-    .getByTestId('verification-dialog')
-    .getByRole('button', { name, exact: true })
-    .click({ timeout: PATIENCE });
+  pressSettled(page.getByTestId('verification-dialog').getByRole('button', { name, exact: true }), {
+    timeout: PATIENCE,
+  });
 
 /** The phone accepts, both compare the emoji, and both are done. */
 const verify = async (phonePage, other, name) => {

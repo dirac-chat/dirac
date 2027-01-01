@@ -31,6 +31,7 @@ import {
 } from './support/homeserver.mjs';
 import { closeDevices, keysState, openDevices, watchShield } from './support/messageKeys.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -304,8 +305,8 @@ const withEmoji = async (page, verified, others) => {
   if (await choice.isVisible()) await choice.click();
   await compare.waitFor(PATIENCE);
   await inPhase(page, 'compare').waitFor(PATIENCE);
-  await dialogOf(page).getByRole('button', { name: 'They Match' }).click();
-  await dialogOf(verified).getByRole('button', { name: 'They Match' }).click();
+  await pressSettled(dialogOf(page).getByRole('button', { name: 'They Match' }));
+  await pressSettled(dialogOf(verified).getByRole('button', { name: 'They Match' }));
   await inPhase(page, 'done').getByText('This device is verified').waitFor(PATIENCE);
   await dialogOf(page).getByRole('button', { name: 'Done' }).click();
   await inPhase(verified, 'done').waitFor(PATIENCE);
