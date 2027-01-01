@@ -22,6 +22,8 @@
 // something that leads to the media server: LINE_PORTS names both.
 // With PUBLIC_URL all three are also behind one port of this machine (GATE), for whatever leads from
 // that address to it: an iPad is no part of this machine, and the app talks to it over https alone.
+// With TUNNEL, which names Cloudflare's cloudflared, that address is a temporary one on the internet
+// (quick-tunnel.mjs), for as long as this runs. Nothing prints it.
 // The accounts are still made, and everything else asked, from here. Sound and pictures go to this
 // machine's own addresses. The command finds the address in APP_HOMESERVER.
 // MEDIA_LOG is where that server writes why it let somebody go.
@@ -35,17 +37,19 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import {
-  appendFileSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync,
+  appendFileSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { loadavg, networkInterfaces } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { pictureFilter, soundFilter, soundPackets } from '../web/tests/support/soundPackets.mjs';
 import { homeserverLine, mediaLine, newLines } from '../web/tests/support/serverLog.mjs';
 import { badMediaServer } from './bad-media-server.mjs';
+import { known, quickTunnel } from './quick-tunnel.mjs';
 
 const HOMESERVER = 24008;
 const SERVICE = 24090;
@@ -96,9 +100,12 @@ export const callService = ({ homeserver, livekit, key, secret }) =>
 /** The port behind the gate that answers for `path`, or none: nobody makes accounts from outside. */
 export const behindGate = (path) => {
   const { pathname } = new URL(path, 'http://gate');
-  if (pathname === '/sfu/get') return SERVICE;
+  // The newer request has no answer there, and is told so.
+  if (pathname === '/sfu/get' || pathname === '/get_token') return SERVICE;
   if (/^\/rtc(\/|$)/.test(pathname)) return LIVEKIT;
-  if (/^\/(_matrix|\.well-known\/matrix)\//.test(pathname)) return HOMESERVER;
+  // What a client asks, and that an account be made is not among it.
+  if (/^\/_matrix\/client\/[^/]+\/register(\/|$)/.test(pathname)) return undefined;
+  if (/^\/(_matrix\/client|\.well-known\/matrix)\//.test(pathname)) return HOMESERVER;
   return undefined;
 };
 
@@ -314,10 +321,21 @@ export const followSound = (port, to, filter = soundFilter) => {
 
 const run = async ([folder, separator, ...command]) => {
   const { LIVEKIT_SERVER: livekit, SYNAPSE_PYTHON: python } = process.env;
+  const running = [];
   if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
     throw new Error('ios-calls-stand.mjs <folder> -- <command>, with LIVEKIT_SERVER and SYNAPSE_PYTHON');
   }
-  const { PUBLIC_URL: outside } = process.env;
+  const { TUNNEL: program } = process.env;
+  const tunnel = program ? await quickTunnel({ program, port: GATE }) : undefined;
+  const outside = tunnel?.address ?? process.env.PUBLIC_URL;
+  // Whatever is printed from here on, by the test as well, is without it.
+  const without = (text) => (tunnel ? text.replaceAll(new URL(outside).hostname, '<address>') : text);
+  // The tunnel ends with this process in any case, and the servers with these.
+  const stop = () => {
+    running.forEach((one) => one.kill('SIGKILL'));
+    process.exit(1);
+  };
+  ['SIGHUP', 'SIGINT', 'SIGTERM'].forEach((signal) => process.once(signal, stop));
   if (outside && new URL(outside).origin !== outside) throw new Error('PUBLIC_URL is an origin, without a path');
   const data = resolve(folder);
   mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -351,7 +369,6 @@ const run = async ([folder, separator, ...command]) => {
   const endSound = process.env.PACKETS
     ? followSound(LIVEKIT + 2, soundLog, process.env.PACKETS === 'pictures' ? pictureFilter : soundFilter)
     : () => {};
-  const running = [];
   const start = (name, program, args) => {
     // A server that starts anew writes on.
     const log = openSync(join(data, `${name}.log`), 'a', 0o600);
@@ -361,6 +378,7 @@ const run = async ([folder, separator, ...command]) => {
     return one;
   };
   const freeze = join(data, 'freeze');
+  let closing = false;
   let watch;
   const { BAD_MEDIA: harmful } = process.env;
   const bad = harmful
@@ -435,14 +453,35 @@ const run = async ([folder, separator, ...command]) => {
     });
     watch = setInterval(follow, 200);
     service.listen(SERVICE, '127.0.0.1');
-    way?.listen(GATE, '127.0.0.1');
     bad?.server.listen(BAD_MEDIA, '127.0.0.1');
     await answers(`http://127.0.0.1:${HOMESERVER}/_matrix/client/versions`, 'Synapse');
     await answers(`http://127.0.0.1:${LIVEKIT}`, 'LiveKit');
     for (let i = 0; i < 3; i += 1) accounts.push(await account(registration));
+    if (outside) {
+      // Also past the gate: who finds the address makes no account.
+      const made = await fetch(`http://127.0.0.1:${HOMESERVER}/_matrix/client/v3/register`, {
+        method: 'POST',
+        body: JSON.stringify({ username: 'somebody', password: randomBytes(18).toString('base64url') }),
+      });
+      if (made.status !== 403) throw new Error(`registration is not closed: ${made.status}`);
+      way.listen(GATE, '127.0.0.1');
+    }
+    if (tunnel) {
+      await known(outside);
+      await answers(`${outside}/_matrix/client/versions`, 'the way from outside');
+      const shut = await Promise.all(
+        ['/_synapse/admin/v1/register', '/_matrix/client/v3/register', '/twirp/livekit.RoomService/ListRooms', '/'].map(
+          // An error of its own would name the address.
+          (path) => fetch(`${outside}${path}`).then(({ status }) => status, () => 'no answer')
+        )
+      );
+      if (shut.some((status) => status !== 404)) throw new Error(`too much is open: ${shut}`);
+      console.log('OPEN: the test servers can be reached from the internet, by a temporary address, until this ends');
+      tunnel.closed.then(() => !closing && console.log('the tunnel ended by itself'));
+    }
     const [program, ...args] = command;
     const test = spawn(program, args, {
-      stdio: 'inherit',
+      stdio: tunnel ? ['inherit', 'pipe', 'pipe'] : 'inherit',
       env: {
         ...process.env,
         DIRAC_TEST_HOMESERVER: `http://127.0.0.1:${HOMESERVER}`,
@@ -462,17 +501,27 @@ const run = async ([folder, separator, ...command]) => {
         LIVEKIT: `ws://127.0.0.1:${LIVEKIT},${key},${secret}`,
       },
     });
+    [[test.stdout, process.stdout], [test.stderr, process.stderr]].forEach(([from, to]) => {
+      if (from) createInterface({ input: from }).on('line', (line) => to.write(`${without(line)}\n`));
+    });
     return await new Promise((done, failed) => {
       test.once('error', failed);
-      test.once('exit', (code) => done(code ?? 1));
+      test.once('close', (code) => done(code ?? 1));
     });
   } catch (error) {
     // Never the configuration, which has the secrets, nor the servers' own words.
     logs.look();
     Object.entries(logs.last).forEach(([name, lines]) =>
-      console.error(`--- ${name}\n${lines.join('\n')}`));
+      console.error(without(`--- ${name}\n${lines.join('\n')}`)));
     throw error;
   } finally {
+    closing = true;
+    if (tunnel) {
+      await tunnel.close();
+      way.closeAllConnections();
+      const leads = await fetch(`${outside}/_matrix/client/versions`).then((one) => one.ok, () => false);
+      console.log(leads ? 'NOT CLOSED: the address still leads here' : 'CLOSED: the tunnel has ended, and its address leads nowhere');
+    }
     clearInterval(watch);
     endSound();
     service.closeAllConnections();
@@ -486,6 +535,14 @@ const run = async ([folder, separator, ...command]) => {
     await new Promise((next) => { setTimeout(next, 3_000); });
     clearInterval(keep);
     logs.look();
+    const { SHOTS: kept } = process.env;
+    // What the test kept, the app's log among it.
+    if (tunnel && kept) {
+      readdirSync(kept)
+        .filter((name) => name.endsWith('.log'))
+        .map((name) => join(kept, name))
+        .forEach((file) => writeFileSync(file, without(readFileSync(file, 'utf8'))));
+    }
   }
 };
 

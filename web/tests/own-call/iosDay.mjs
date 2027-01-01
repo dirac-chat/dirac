@@ -11,6 +11,7 @@
 //   PARTS                   mutes: STARTS times (10) the app is started anew, joins and is muted once,
 //                           every second time again right after; how long it still sent is told of
 //                           each. call: all else of a call, a step each
+//   APART=1                 only in a simulator: as in a network that keeps its devices apart
 //   AWAY                    how many seconds the screen is locked in the step `away` (300)
 //   BUSY=1                  only in a simulator: the app is kept busy at each mute, which must be found
 //   PEER, PEER_URL, SLOW    as ios.mjs
@@ -28,6 +29,7 @@ import { inspected } from '../support/iosInspector.mjs';
 import { looksIn, offTimes, offsIn } from '../support/offLog.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
+import { directWay } from './directWay.mjs';
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax */
 
@@ -199,6 +201,17 @@ try {
   say('the app is signed in to a throwaway account');
   const made = await peerMaker(chromium);
   browser = made.browser;
+  // Before anything else: in a guest's network, as in hotels, each device reaches the internet and none
+  // the other. Then everybody would be in the call, and nobody heard.
+  await directWay({
+    browser,
+    js,
+    address: process.env.PEER_URL,
+    apart: !real && process.env.APART === '1',
+    patience: real ? 120_000 : 20_000,
+    say: (what) => console.log(`\n>>>>>  ${what}\n`),
+  });
+  say('the device and this Mac reach each other directly');
   const first = await made.makePeer('first', accounts[1], users[1].userId);
   await first.open(room, 'direct');
   const toRoom = async () => {
@@ -294,11 +307,14 @@ try {
       all.push(one);
     };
     mute();
-    if (arguments[0]) setTimeout(() => {
-      named('Unmute Microphone')?.click();
+    const unmute = () => {
+      const off = named('Unmute Microphone');
+      if (!off) return requestAnimationFrame(unmute);
+      off.click();
       const turn = () => (named('Mute Microphone') ? mute() : requestAnimationFrame(turn));
-      turn();
-    }, 1500);
+      return turn();
+    };
+    if (arguments[0]) setTimeout(unmute, 1500);
     return true;`;
 
   if (parts.includes('mutes')) {
@@ -320,19 +336,29 @@ try {
         const from = await clock();
         if (process.env.BUSY && !real)
           await simctl('spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.busy');
-        await js(MUTE, nth % 2 === 0);
-        await pause(nth % 2 === 0 ? 5_000 : 3_500);
-        const pressed = await js('return window.__mutes;');
         const wanted = nth % 2 === 0 ? 2 : 1;
-        const all = await offs(
-          from,
-          pressed.map(({ at }) => at)
-        );
+        await js(MUTE, wanted === 2);
+        // The app writes what we need a second after each: later, if it is late, which is to be found.
+        let pressed = [];
+        let all = [];
+        const timed = () =>
+          all.filter((one) => one.afterPress !== undefined && one.late !== undefined);
+        await eventually(
+          async () => {
+            pressed = await js('return window.__mutes;');
+            all = await offs(
+              from,
+              pressed.map(({ at }) => at)
+            );
+            return timed().length >= wanted;
+          },
+          { timeout: 20_000, interval: 1_000 }
+        ).catch(() => {});
         const still = await comes(1_000);
-        if (
-          pressed.length !== wanted ||
-          all.filter((one) => one.afterPress !== undefined).length !== wanted
-        ) {
+        all = timed();
+        const isLate = all.some(({ afterPress, late }) => afterPress >= LIMIT || late >= LIMIT);
+        // One that is late counts, whatever else is missing.
+        if (all.length < wanted && !isLate && !still.sound) {
           throw new Error(`the log has ${all.length} of ${wanted}`);
         }
         const rows = all.map((one, i) => ({
@@ -344,7 +370,7 @@ try {
           !still.sound &&
           rows.every(
             ({ last, late, shown }) =>
-              last < LIMIT && late < LIMIT && shown >= last && shown < 1_000
+              last < LIMIT && late < LIMIT && shown >= last && shown < 1_000 * SLOW
           );
         told = rows
           .map(

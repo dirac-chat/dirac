@@ -557,9 +557,10 @@ test('from outside each server is reached by what is asked for, and nobody makes
   assert.equal(behindGate('/_matrix/client/versions'), 24008);
   assert.equal(behindGate('/.well-known/matrix/client'), 24008);
   assert.equal(behindGate('/sfu/get'), 24090);
+  assert.equal(behindGate('/get_token'), 24090);
   assert.equal(behindGate('/rtc?access_token=t'), 24880);
   assert.equal(behindGate('/rtc/v1/validate'), 24880);
-  for (const path of ['/_synapse/admin/v1/register', '/twirp/livekit.RoomService/ListRooms', '/rtcx', '/', '//x/_matrix/../_synapse/admin']) {
+  for (const path of ['/_matrix/client/v3/register', '/_matrix/client/r0/register/available', '/_matrix/federation/v1/version', '/_synapse/admin/v1/register', '/twirp/livekit.RoomService/ListRooms', '/rtcx', '/', '//x/_matrix/../_synapse/admin']) {
     assert.equal(behindGate(path), undefined, path);
   }
   const inner = http.createServer((asked, answer) => asked.pipe(answer));

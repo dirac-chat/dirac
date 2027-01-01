@@ -81,8 +81,9 @@ jobs:
             const all = Object.entries(devices).filter(([name]) => name.includes("iOS")).sort().reverse();
             console.log(all.flatMap(([, each]) => each).find(({ name }) => name.startsWith("iPad Pro 13")).udid);')"
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
-          for _ in $(seq 24); do [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break; sleep 10; done
-          export IOS_UDID="$udid" SLOW=3 SIGNAL_LEVEL=0.004 PUBLIC_URL=http://127.0.0.1:24885 AWAY=20
+          for _ in $(seq 72); do [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break; sleep 10; done
+          export IOS_UDID="$udid" SLOW=3 SIGNAL_LEVEL=0.004 AWAY=20
+          node --test scripts/quick-tunnel.test.mjs scripts/ios-calls-stand.test.mjs | tail -8
           try() {
             xcrun simctl uninstall "$udid" chat.dirac.dev || true
             xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
@@ -90,8 +91,14 @@ jobs:
             env "$@" bash "$HOME/elsewhere/kit/run.sh" "$RUNNER_TEMP/logs/$(echo "$*" | tr -c 'A-Za-z0-9\n' -)"
           }
           code=0
-          try PARTS=mutes,call || code=1
+          # As on the day, by a temporary address on the internet, which nothing prints.
+          try PARTS=mutes,call OPEN=1 || code=1
+          if pgrep -q cloudflared; then echo "RESULT tunnel: STILL THERE"; pkill -9 cloudflared; code=1; else echo "RESULT tunnel: gone"; fi
+          if grep -rqa trycloudflare "$RUNNER_TEMP/logs" --exclude-dir=stand; then echo "RESULT address: KEPT IN A LOG"; rm -rf "$RUNNER_TEMP/logs"; exit 1; fi
           xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/logs/end.png" || true
+          # A network that keeps its devices apart is said at once, and nothing is tried.
+          export PUBLIC_URL=http://127.0.0.1:24885
+          if try PARTS=mutes APART=1; then echo "RESULT apart: NOT FOUND"; code=1; else echo "RESULT apart: said, or no try"; fi
           # An app that is late has to be found.
           if try PARTS=mutes STARTS=2 BUSY=1; then echo "RESULT busy: NOT FOUND"; code=1; else echo "RESULT busy: found, or no try"; fi
           exit $code

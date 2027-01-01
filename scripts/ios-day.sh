@@ -3,7 +3,9 @@
 # a folder made by `ios-day.sh pack <folder>` on another one, which brings all of it along.
 #
 #   ios-day.sh pack <folder>     on a Mac with Node, Go and the internet
-#   <folder>/run.sh <logs>       with the variables of iosDay.mjs, and PUBLIC_URL (ios-calls-stand.mjs)
+#   <folder>/run.sh <logs>       with the variables of iosDay.mjs. With OPEN=1 the test servers can be
+#                                reached from the internet by a temporary address until it ends
+#                                (quick-tunnel.mjs), as an iPad needs it; else by PUBLIC_URL, if given
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -23,6 +25,10 @@ if [ "${1:-}" = pack ]; then
   curl --fail --silent --show-error --location \
     "https://github.com/element-hq/element-web/releases/download/$ELEMENT_WEB/element-$ELEMENT_WEB.tar.gz" \
     | tar -xz --strip-components=1 -C "$kit/element"
+  curl --fail --silent --show-error --location -o "$livekit/cloudflared.tgz" \
+    "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-darwin-arm64.tgz"
+  echo "9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3  $livekit/cloudflared.tgz" | shasum -a 256 -c -
+  tar -xzf "$livekit/cloudflared.tgz" -C "$kit/bin" cloudflared
   cp "$here/../web/tests/own-call/element.config.json" "$kit/element/config.json"
   cp -R "$here" "$kit/dirac/scripts"
   cp -R "$here/../web/tests" "$kit/dirac/web/tests"
@@ -42,7 +48,10 @@ export PLAYWRIGHT_BROWSERS_PATH="$here/browsers" LIVEKIT_SERVER="$here/bin/livek
 export SYNAPSE_PYTHON="$here/python/bin/python3"
 export INSPECTOR="$here/inspector/node_modules/appium-remote-debugger/build/lib/index.js"
 export PEER=element PEER_URL=http://127.0.0.1:24792 SHOTS="$logs"
-"$SYNAPSE_PYTHON" -m http.server 24792 --bind 127.0.0.1 --directory "$here/element" > "$logs/web.log" 2>&1 &
+unset TUNNEL; [ -z "${OPEN:-}" ] || export TUNNEL="$here/bin/cloudflared"
+# A Mac that falls asleep would cut everything.
+caffeinate -i -w $$ &
+"$SYNAPSE_PYTHON" -m http.server 24792 --bind 127.0.0.1 --directory "$here/element" < /dev/null > "$logs/web.log" 2>&1 &
 web=$!
 trap 'kill $web' EXIT
 node "$here/dirac/scripts/ios-calls-stand.mjs" "$logs/stand" -- node "$here/dirac/web/tests/own-call/iosDay.mjs"
