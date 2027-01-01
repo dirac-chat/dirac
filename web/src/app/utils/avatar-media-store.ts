@@ -55,7 +55,10 @@ const open = (): Promise<IDBDatabase> => {
   return database;
 };
 
-export const readAvatarMedia = async (key: string): Promise<{ blob?: Blob; epoch?: number }> => {
+/** How long a browser's store may take to answer before a picture is downloaded instead. */
+const READ_WAIT_MS = 3_000;
+
+const readKept = async (key: string): Promise<{ blob?: Blob; epoch?: number }> => {
   try {
     const db = await open();
     return await new Promise((resolve, reject) => {
@@ -80,6 +83,27 @@ export const readAvatarMedia = async (key: string): Promise<{ blob?: Blob; epoch
   } catch {
     return {};
   }
+};
+
+/** A read the store has not answered in time: until it does, no other waits for it. */
+let unanswered: Promise<unknown> | undefined;
+
+/** The saved picture, if any, and the epoch to save one under; neither where the store is silent. */
+export const readAvatarMedia = async (key: string): Promise<{ blob?: Blob; epoch?: number }> => {
+  if (unanswered) return {};
+  const read = readKept(key);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silence = new Promise<Record<string, never>>((resolve) => {
+    timer = setTimeout(() => {
+      unanswered = read.then(() => {
+        unanswered = undefined;
+      });
+      resolve({});
+    }, READ_WAIT_MS);
+  });
+  const answer = await Promise.race([read, silence]);
+  clearTimeout(timer);
+  return answer;
 };
 
 export const writeAvatarMedia = async (key: string, blob: Blob, epoch?: number): Promise<void> => {

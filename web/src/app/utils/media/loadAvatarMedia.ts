@@ -30,6 +30,8 @@ export class AvatarCorsError extends Error {
     super('Legacy thumbnail requires direct image loading');
   }
 }
+const isRefusal = (error: unknown): boolean =>
+  error instanceof AvatarLoadError && (error.status === 401 || error.status === 403);
 const failures = new Map<string, { until: number; error: Error }>();
 let failureGeneration = -1;
 const validations = new WeakMap<Blob, Map<string, Promise<void>>>();
@@ -174,10 +176,16 @@ export const loadAvatarMedia = async (
   for (const animated of modes) {
     const current = { ...options, animated };
     const keys = avatarKeys(mx, mxc, current);
+    if (options.retry) failures.delete(keys.memory);
+    const failed = failures.get(keys.memory);
+    if (failed && failed.until > Date.now()) {
+      // Told again, not anew: views that come and go would keep it for good.
+      lastError = failed.error;
+      if (isRefusal(lastError)) throw lastError;
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     try {
-      if (options.retry) failures.delete(keys.memory);
-      const failed = failures.get(keys.memory);
-      if (failed && failed.until > Date.now()) throw failed.error;
       const blob = await loadCachedMedia(
         options.original ? 'full' : 'avatar',
         keys.memory,
@@ -232,8 +240,8 @@ export const loadAvatarMedia = async (
             downloaded = await rasterAvatarPreview(downloaded, options.size);
           await validate(downloaded, !!options.original, animated);
           if (!active()) throw new AvatarLoadError('Avatar session ended');
-          if (!options.original) await writeAvatarMedia(keys.disk, downloaded, disk.epoch);
-          if (!active()) throw new AvatarLoadError('Avatar session ended');
+          // Shown without waiting for the disk.
+          if (!options.original) writeAvatarMedia(keys.disk, downloaded, disk.epoch);
           return downloaded;
         }
       );
@@ -255,8 +263,7 @@ export const loadAvatarMedia = async (
         error: error instanceof Error ? error : new Error('Avatar unavailable'),
       });
       while (failures.size > 512) failures.delete(failures.keys().next().value!);
-      if (error instanceof AvatarLoadError && (error.status === 401 || error.status === 403))
-        throw error;
+      if (isRefusal(error)) throw error;
     }
   }
   throw lastError;
