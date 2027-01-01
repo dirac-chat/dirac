@@ -20,6 +20,7 @@ const LONG = '!long:example.org';
 const ATTIC = '!attic:example.org';
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
+const ROBIN = '@robin:example.org';
 const at = `/home/${HARBOR}`;
 const PIER = 'See you at the pier';
 const TIDES = 'High tide is at noon';
@@ -224,7 +225,7 @@ await mainViewSuite((check) => {
     assert.doesNotMatch(await address(view), /thread=/);
   });
 
-  const inThread = (count) => [
+  const inThread = (count, sender = ADA, loaded = 100) => [
     ['addRoom', { roomId: LONG, name: 'Long Thread' }],
     [
       'history',
@@ -232,7 +233,7 @@ await mainViewSuite((check) => {
       Array.from({ length: count }, (_, index) => {
         const fields = {
           id: `$box-${index + 1}`,
-          sender: ADA,
+          sender,
           text: `Box ${index + 1}`,
           ts: NOW - (count + 1 - index) * 60_000,
           ...(index > 0 && { threadRoot: '$box-1' }),
@@ -242,7 +243,7 @@ await mainViewSuite((check) => {
           : fields;
       }),
     ],
-    ['loadThreadsBy', 100],
+    ['loadThreadsBy', loaded],
   ];
   check(
     'a quote of an older message of the thread is looked for in the thread',
@@ -261,6 +262,35 @@ await mainViewSuite((check) => {
       const frame = await view.timeline.boundingBox();
       const off = box.y + box.height / 2 - (frame.y + frame.height / 2);
       assert.ok(Math.abs(off) < 40, `${off} px from the middle`);
+    }
+  );
+
+  check(
+    'an edit gone on with while a thread looks for a message it does not hold is shown',
+    { at, world: inThread(400, ROBIN, 60) },
+    async (view) => {
+      const { page } = view;
+      await view.message(PIER).waitFor();
+      await goTo(view, `/home/${LONG}/$box-300?thread=$box-1`);
+      await view.sees(rowOf(view, 'box-300'));
+      await view.act('Box 300', 'Edit Message');
+      const editor = page.locator('[data-slate-editor]:not([data-editable-name])');
+      await editor.waitFor();
+      await page.keyboard.type(' and more');
+      await editor.getByText('Box 300 and more').waitFor();
+      await goTo(view, at);
+      await view.message(PIER).waitFor();
+      await page.reload();
+      await view.message(PIER).waitFor();
+      await view.world('hold', 'timeline.paginate');
+      await goTo(view, `/home/${LONG}/$box-lost?thread=$box-1`);
+      await view.button('Resume editing').click();
+      assert.equal(await view.timeline.locator('[data-message-id]').count(), 0, 'still looked for');
+      await view.world('release', 'timeline.paginate');
+      await editor.getByText('Box 300 and more').waitFor();
+      await view.sees(editor, 'the edit');
+      assert.equal(await page.locator('[data-timeline-loading]').count(), 0);
+      assert.match(await address(view), /thread=/);
     }
   );
 
@@ -364,6 +394,28 @@ await mainViewSuite((check) => {
       }
     );
   }
+
+  check('small copies keep their size while the page is zoomed', { at }, async (view) => {
+    const server = await mediaServer(view.page);
+    await view.message(TIDES).waitFor();
+    server.has('one', picture(1600, 1200));
+    await say(view, message('one', pictureContent('one', { w: 1600, h: 1200 })));
+    const shown = rowOf(view, 'one').locator('img[title]');
+    await shown.waitFor();
+    await view.page.evaluate(() => {
+      Object.defineProperty(window, 'devicePixelRatio', { value: 1.5, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+    await view.world('push', HARBOR, { id: '$later', sender: BRAM, text: 'Is it sharp?' });
+    await view.sees(view.message('Is it sharp?'));
+    await view.page.waitForTimeout(500);
+    assert.deepEqual(server.asked, ['one 300x400']);
+    // Chosen again, they are made for the screen as it is now.
+    await set(view, { timelineImageThumbnails: false });
+    await eventually(() => server.asked, ['one 300x400', 'one']);
+    await set(view, { timelineImageThumbnails: true });
+    await eventually(() => server.asked, ['one 300x400', 'one', 'one 450x600']);
+  });
 
   for (const [where, back] of [
     ['further up', true],
