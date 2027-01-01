@@ -378,7 +378,7 @@ const givePassword = async (page, password) => {
   const dialog = page.getByTestId('delete-account');
   const asks = page.locator('[data-testid="delete-account"][data-phase="password"]');
   if ((await asks.count()) === 0) {
-    await dialog.getByRole('button', { name: 'Delete account', exact: true }).click();
+    await pressSettled(dialog.getByRole('button', { name: 'Delete account', exact: true }));
   }
   await asks.waitFor(PATIENCE);
   await dialog.locator('input[name="passwordInput"]').fill(password);
@@ -458,7 +458,7 @@ const run = async (page, context) => {
   await shoot(page, 'dialog-confirm');
 
   // Given up at the password: nothing changes.
-  await button('Delete account').click();
+  await pressSettled(button('Delete account'));
   await phase('password');
   await page
     .getByText('Your homeserver asks for your password before it deletes your account.')
@@ -839,7 +839,7 @@ const runProvider = async (page, context) => {
   // The homeserver is asked first; it has no such request, and the
   // provider's page is offered, with nothing asked and nothing changed.
   await shoot(page, 'provider-confirm');
-  await button('Delete account').click();
+  await pressSettled(button('Delete account'));
   await page.locator('[data-testid="delete-account"][data-phase="page"]').waitFor(PATIENCE);
   await dialog.getByText(/leaves all its rooms/).waitFor(PATIENCE);
   const said = await dialog.innerText();
@@ -928,7 +928,7 @@ const runProvider = async (page, context) => {
   await addAccount(page, abandoned);
   const abandonedId = await shownAccount(page);
   await openDeletion(page);
-  await button('Delete account').click();
+  await pressSettled(button('Delete account'));
   await page.locator('[data-testid="delete-account"][data-phase="page"]').waitFor(PATIENCE);
   const openedAgain = context.waitForEvent('page', PATIENCE);
   await button(`Continue on ${host}`).click();
