@@ -9,7 +9,7 @@ import path from 'node:path';
 import { unevenButtons } from './support/unevenButtons.mjs';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { apart, pressTwice } from './support/pressTwice.mjs';
-import { pressAsItComes, settled } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const origin = process.env.SPACE_ROOMS_TEST_URL ?? 'http://127.0.0.1:8098';
 const browser = await openHarnessBrowser(process.env.SPACE_ROOMS_TEST_BROWSER ?? 'msedge');
@@ -484,6 +484,23 @@ check('the menus offer what the account may do, and nothing else', async (view) 
   await admin.done();
 });
 
+check('a press made before the menu changed removes nothing', async (view) => {
+  const at = await open(view, 'admin=1');
+  await at.row('general').waitFor();
+  // Whether people may be invited is known only after it opened, and pushes the rest down.
+  await pressAsItComes(
+    at.page,
+    'Remove from Night Sky',
+    `document.querySelector('[aria-label="Options for General"]').click()`,
+    'Invite people'
+  );
+  await at.page.waitForTimeout(400);
+  assert.deepEqual(await at.calls('room.setState'), []);
+  await pressSettled(at.page.getByRole('menuitem', { name: 'Remove from Night Sky' }));
+  await eventually(async () => (await at.calls('room.setState')).length, 1);
+  await at.done();
+});
+
 check('suggesting and removing change their own part of what the homeserver has', async (view) => {
   const at = await open(view, 'admin=1');
   const child = (id) =>
@@ -497,17 +514,6 @@ check('suggesting and removing change their own part of what the homeserver has'
   await at.row('general').getByText('Suggested').waitFor();
   assert.deepEqual(await child('general'), { ...before, suggested: true });
   assert.equal(before.note, 'kept');
-  // Whether people may be invited is known late, and pushes the rest down.
-  await pressAsItComes(
-    at.page,
-    'Remove from Night Sky',
-    `document.querySelector('[aria-label="Options for General"]').click()`,
-    'Invite people'
-  );
-  await at.page.waitForTimeout(400);
-  assert.deepEqual(await at.calls('room.setState'), []);
-  await at.page.keyboard.press('Escape');
-  await at.page.getByRole('menu').waitFor({ state: 'detached' });
   await choose(at, 'General', 'Remove from Night Sky');
   await eventually(at.rows, [...TOP_ROOMS.filter((id) => id !== 'general'), 'gone']);
   assert.deepEqual(await child('general'), {});
