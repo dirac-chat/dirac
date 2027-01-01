@@ -3488,25 +3488,7 @@ impl Active {
             let shown = content.get("m.new_content").unwrap_or(content);
             self.emoji.editing(target.as_str(), shown);
         }
-        // The top level of a replacement is what clients without edit
-        // support show.
-        let mut replacement = params.content.clone();
-        let object = replacement
-            .as_object_mut()
-            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
-        for key in ["body", "formatted_body"] {
-            if let Some(Value::String(text)) = object.get_mut(key) {
-                *text = format!("* {text}");
-            }
-        }
-        if let Some(mentions) = params.mentions {
-            object.insert("m.mentions".to_owned(), mentions);
-        }
-        object.insert("m.new_content".to_owned(), params.content.clone());
-        object.insert(
-            "m.relates_to".to_owned(),
-            json!({ "rel_type": "m.replace", "event_id": target }),
-        );
+        let replacement = replacement_of(&params.content, target.as_str(), params.mentions)?;
 
         // An earlier edit the send queue holds is not overtaken: this one
         // goes behind it, and shows at once as that one does. So does one
@@ -3787,14 +3769,23 @@ impl Active {
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
         let item = self.find(&timeline, &params.item_id).await?;
+        // What was taken over with it goes with it (`unsent`).
+        let room_id = timeline.room().room_id();
+        let along = item
+            .transaction_id()
+            .map(ToOwned::to_owned)
+            .or_else(|| Some(self.timelines.queued_request(item.event_id())?.into()))
+            .map(|message| self.queue_gate.waits.behind(room_id, &message))
+            .unwrap_or_default();
         timeline
             .retry_send(&item.identifier(), unsent_of(&item))
             .await
             .context("retrying")?;
+        let gone_along = super::send_queue::retry_taken_over(timeline.room(), &along).await;
         // A recoverable failure stopped the room's queue rather than the
         // request; retrying starts the queue at once.
         super::send_queue::resume(&self.queue_gate, timeline.room());
-        Ok(())
+        gone_along
     }
 
     /// Takes back what has not gone out. A message whose request is on its
@@ -4999,6 +4990,35 @@ fn gave_up(state: &EventSendState) -> bool {
             ..
         }
     )
+}
+
+/// The content of an edit that gives the event `target` the new `content`.
+/// `mentions`: those the edit itself names, if not the content's.
+pub(super) fn replacement_of(
+    content: &Value,
+    target: &str,
+    mentions: Option<Value>,
+) -> Result<Value> {
+    // The top level of a replacement is what clients without edit support
+    // show.
+    let mut replacement = content.clone();
+    let object = replacement
+        .as_object_mut()
+        .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
+    for key in ["body", "formatted_body"] {
+        if let Some(Value::String(text)) = object.get_mut(key) {
+            *text = format!("* {text}");
+        }
+    }
+    if let Some(mentions) = mentions {
+        object.insert("m.mentions".to_owned(), mentions);
+    }
+    object.insert("m.new_content".to_owned(), content.clone());
+    object.insert(
+        "m.relates_to".to_owned(),
+        json!({ "rel_type": "m.replace", "event_id": target }),
+    );
+    Ok(replacement)
 }
 
 /// What of the item the user sends again or takes back: the message, or

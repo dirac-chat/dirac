@@ -1,6 +1,7 @@
 import { BackendError } from '../../../backend/client';
 import type { AccountSummary } from '../../../backend/protocol.gen';
-import type { OutboxEntry } from '../../state/outbox/outbox';
+import { isToBeSent, type OutboxEntry } from '../../state/outbox/outbox';
+import { onSignInRecovered } from '../../state/signIns';
 
 /**
  * Whether `error` says the homeserver refused the account's session as the
@@ -113,7 +114,8 @@ export const parkEntries = (
 
 /**
  * Takes the entries kept for this sign-in, and forgets those of the
- * account's other sign-ins: they belong to a session that did not come back.
+ * account's other sign-ins: they belong to a session that did not come back,
+ * and that this one did not replace.
  */
 export const takeParkedEntries = (account: string, signIn: string | undefined): OutboxEntry[] => {
   const key = parkingKey(account, signIn);
@@ -123,3 +125,16 @@ export const takeParkedEntries = (account: string, signIn: string | undefined): 
   });
   return entries;
 };
+
+// The same user signed in again: as what is written down does (`journal.ts`),
+// what only this tab holds waits there until it is sent again.
+onSignInRecovered(({ account, signIn, previous }) => {
+  const entries = previous.flatMap((one) => parked.get(parkingKey(account, one)) ?? []);
+  if (entries.length === 0) return;
+  previous.forEach((one) => parked.delete(parkingKey(account, one)));
+  parkEntries(
+    account,
+    signIn,
+    entries.map((entry) => (isToBeSent(entry) ? { ...entry, status: 'failed' } : entry))
+  );
+});

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { BackendError } from '../../../backend/client';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import type { OutboxEntry } from '../../state/outbox/outbox';
+import { watchSignIns } from '../../state/signIns';
 import { parkEntries, sessionRefused, takeParkedEntries, untilSessionBack } from './sessionRefusal';
 
 const summary = (patch: Partial<AccountSummary>): AccountSummary =>
@@ -157,5 +158,23 @@ describe('parked entries', () => {
     parkEntries('@pat:example.org', 'sign-in-1', [entry('b')]);
     assert.deepEqual(takeParkedEntries('@pat:example.org', 'sign-in-2'), []);
     assert.deepEqual(takeParkedEntries('@pat:example.org', 'sign-in-1'), []);
+  });
+
+  it('wait for the user once the same user signed in again', () => {
+    parkEntries('@pat:example.org', 'sign-in-1', [entry('c'), entry('d', { status: 'withdrawn' })]);
+    const again = summary({ signIn: 'sign-in-2', deviceId: 'NEW', slot: 'slot' });
+    const stop = watchSignIns(
+      () => [{ ...again, replacedSignIns: ['sign-in-1'] }],
+      () => () => undefined
+    );
+    stop();
+    const back = takeParkedEntries('@pat:example.org', 'sign-in-2');
+    assert.deepEqual(
+      back.map(({ id, status }) => [id, status]),
+      [
+        ['c', 'failed'],
+        ['d', 'withdrawn'],
+      ]
+    );
   });
 });

@@ -199,6 +199,23 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Ok(())
     }
 
+    /// Whether the state store of one login of `slot` is there, as
+    /// `holds_crypto_store` for its crypto store.
+    async fn holds_state_store(&self, slot: &str, stores: Stores<'_>) -> Result<bool, String> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // The SDK's SQLite state store.
+            Ok(std::path::Path::new(&self.store_location(slot, stores))
+                .join("matrix-sdk-state.sqlite3")
+                .exists())
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (slot, stores);
+            Ok(true)
+        }
+    }
+
     /// Whether the crypto store of one login of `slot` is there. A replaced
     /// login's keys are read only from a store that is: opening one that is
     /// gone would make it anew, empty.

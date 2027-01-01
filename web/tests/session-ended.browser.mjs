@@ -374,6 +374,68 @@ const cases = {
     await page.getByTestId('timeline').getByText(message, { exact: true }).waitFor(PATIENCE);
   },
 
+  /**
+   * What the homeserver had not taken when it ended the session is there once
+   * the same user signs in again: it stands as failed, goes only when it is
+   * sent again, and then in the order it was written.
+   */
+  reloginKeepsUnsent: async ({ page, gate, account, who, room }) => {
+    await keepLinkPreviewsOff(page);
+    await signIn(page, account);
+    await row(page, room).first().click(PATIENCE);
+    const timeline = page.getByTestId('timeline');
+    gate.takesNothing = true;
+    await say(page, 'Written first');
+    const first = timeline.getByText('Written first', { exact: true });
+    await first.waitFor(PATIENCE);
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await chooser
+    ).setFiles([{ name: 'plank.png', mimeType: 'image/png', buffer: png(64, [90, 120, 60]) }]);
+    await page.getByTestId('upload-board').getByText('plank.png').waitFor(PATIENCE);
+    await say(page, 'A caption');
+    const caption = timeline.getByText('A caption', { exact: true });
+    await caption.waitFor(PATIENCE);
+    // The backend has it: nothing of it is the page's any more.
+    await page.locator('[data-outbox-entry]').waitFor({ state: 'detached', ...PATIENCE });
+    const token = JSON.parse((await kept(page, who.userId)).session).auth.access_token;
+    const revoked = await fetch(`${homeserver}/_matrix/client/v3/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.ok(revoked.ok, `the fixture could not end the app's session: ${revoked.status}`);
+
+    await page
+      .getByTestId('session-ended')
+      .getByRole('button', { name: 'Sign In Again', exact: true })
+      .click(PATIENCE);
+    gate.takesNothing = false;
+    const password = page.locator('input[name="passwordInput"]');
+    await password.waitFor(PATIENCE);
+    await password.fill(account.password);
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+    await row(page, room).first().click(PATIENCE);
+    await first.waitFor(PATIENCE);
+    await caption.waitFor(PATIENCE);
+    const failed = timeline.locator('[data-send-state="failed"]');
+    await failed.getByText(/^Failed to send/).waitFor(PATIENCE);
+    assert.equal(await failed.count(), 1, 'the second waits for the first');
+    const sent = async () =>
+      (await who.get(`/rooms/${encodeURIComponent(room)}/messages?dir=b&limit=50`)).chunk
+        .filter((event) => event.type === 'm.room.message')
+        .map((event) => event.content.body)
+        .reverse();
+    await sleep(5000);
+    assert.deepEqual(await sent(), [], 'sent without the user');
+    await failed.getByRole('button', { name: 'Retry' }).click();
+    await eventually(async () => (await sent()).length >= 2, PATIENCE);
+    await sleep(2000);
+    assert.deepEqual(await sent(), ['Written first', 'A caption']);
+    await timeline.locator('[data-send-state]').waitFor({ state: 'detached', ...PATIENCE });
+  },
+
   /** A replacement login retains the original slot, drafts and index. */
   reloginKeepsAccount: async ({ page, account, who, room }) => {
     await keepLinkPreviewsOff(page);
