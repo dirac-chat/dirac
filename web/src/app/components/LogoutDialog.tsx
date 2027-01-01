@@ -86,7 +86,7 @@ function Answers({
         </Text>
       )}
       <Box direction="Column" gap="200">
-        <MeantPresses opens offered={over}>
+        <MeantPresses opens offered={`${over} ${leaving.status === AsyncStatus.Error}`}>
           <Button
             variant="Critical"
             disabled={busy}
@@ -154,7 +154,7 @@ export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
         {atRisk && <InfoCard variant="Critical" {...atRisk} />}
         {question}
         <Answers
-          over={`${atRisk?.title ?? ''} ${notKnown}`}
+          over={`${atRisk?.title ?? ''} ${notKnown && deletion}`}
           signIn={signIn}
           deletionAcknowledged={notKnown}
           onClose={handleClose}

@@ -10,7 +10,7 @@ import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { largestGap } from './support/mainView.mjs';
 import { MIKA, OWL, flip, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 import { takeCut } from './support/takeCut.mjs';
-import { pressAsItComes } from './support/pressAsItComes.mjs';
+import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
 
 const {
   ROOM,
@@ -1176,10 +1176,13 @@ check('Account: logging out that fails says why and can be tried again', async (
   await logOut.click();
   await eventually(async () => (await asked(page, 'accounts.remove')).length, 1);
   assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [true, true]);
-  await inWorld(page, `window.answerRemoval('the disk is full')`);
+  // What went wrong moves "Log Out" as well.
+  await pressAsItComes(page, 'Log Out', `window.answerRemoval('the disk is full')`);
   await leaving.getByText('Couldn’t log out. the disk is full').waitFor();
+  await page.waitForTimeout(400);
+  assert.equal((await asked(page, 'accounts.remove')).length, 1);
   assert.deepEqual([await logOut.isDisabled(), await cancel.isDisabled()], [false, false]);
-  await logOut.click();
+  await pressSettled(logOut);
   await eventually(async () => (await asked(page, 'accounts.remove')).length, 2);
   const [first, second] = await asked(page, 'accounts.remove');
   assert.deepEqual(first, second);
