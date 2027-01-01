@@ -68,7 +68,10 @@ if (typeof document !== 'undefined') {
   document.addEventListener(
     'click',
     (evt) => {
-      if (last && isOfLast(madeAt(evt), evt.detail === 0)) last.acted = true;
+      if (!last || !isOfLast(madeAt(evt), evt.detail === 0)) return;
+      // A second click with no press between them: a busy page tells of both presses first.
+      if (last.acted && last.key === undefined) last.idle = false;
+      last.acted = true;
     },
     true
   );

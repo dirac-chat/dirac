@@ -127,6 +127,22 @@ test('the second press of a double click', async (t) => {
     assert.deepEqual(counted(quick(161_200), 161_100, enter, true), [], 'nor one that wrote');
   });
 
+  await t.test('is one also where a busy page tells of both presses first', () => {
+    now = 200_000;
+    down(170_000, 40, 40);
+    down(170_200, 40, 40);
+    const counts = [170_010, 170_210].map((at) => {
+      click(at);
+      const counted = !isSecondPress(at, false, undefined, 160_000);
+      if (!counted) pressRefused(at, false);
+      return counted;
+    });
+    assert.deepEqual(counts, [true, false]);
+    down(170_400, 40, 40);
+    click(170_410);
+    assert.equal(isSecondPress(170_410, false, undefined, 160_000), true, 'nor does a third');
+  });
+
   await t.test('is no click that nothing was pressed for', () => {
     down(209_000, 10, 10);
     down(209_100, 10, 10);
