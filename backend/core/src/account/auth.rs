@@ -758,6 +758,14 @@ pub(super) async fn renew_token(client: &Client, refused: &str) -> bool {
         && client.access_token().is_some_and(|token| token != refused)
 }
 
+/// Notes a password or SSO sign-in that got a refresh token, which Dirac does
+/// not ask for: its renewals are a risk that others do not have.
+fn note_renewing(tokens: &SessionTokens) {
+    if tokens.refresh_token.is_some() {
+        tracing::info!("the homeserver gave a refresh token nobody asked for");
+    }
+}
+
 /// Stores the new pair before the SDK uses it. Its renewal keeps the gate
 /// open while this runs: a homeserver can already have spent the old pair,
 /// and handing the session over before the write lands can lose it.
@@ -3054,6 +3062,7 @@ impl Inner {
                 refresh_token: response.refresh_token,
             },
         };
+        note_renewing(&session.tokens);
         let homeserver = discovered.info.base_url.clone();
         let (logged_in, active) = self
             .start_session(&homeserver, StoredAuth::Matrix(session), None)
@@ -3271,6 +3280,7 @@ impl Inner {
                 refresh_token: response.refresh_token,
             },
         };
+        note_renewing(&session.tokens);
         let homeserver = discovered.info.base_url.clone();
         self.start_session(&homeserver, StoredAuth::Matrix(session), None)
             .await

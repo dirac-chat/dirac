@@ -47,6 +47,18 @@ final class TestSignals {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
             MainActor.assumeIsolated { TestSignals.shared?.busy = true }
         }, "chat.dirac.test.busy" as CFString, nil, .deliverImmediately)
+        // As a phone call does: the system takes the app's sound, and with it what keeps it running.
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            MainActor.assumeIsolated {
+                CallSound.active(false)
+                do {
+                    try AVAudioSession.sharedInstance().setActive(false)
+                    log("the test took the call's sound")
+                } catch {
+                    log("the test could not take the call's sound")
+                }
+            }
+        }, "chat.dirac.test.quiet" as CFString, nil, .deliverImmediately)
         pulse.begin()
         #endif
     }
