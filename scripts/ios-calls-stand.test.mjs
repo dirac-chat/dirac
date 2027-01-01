@@ -538,6 +538,9 @@ test('how long a picture is not asked for begins anew whenever there is none to 
   assert.equal(unaskedFor(twice, 50, 9_000), 40);
   // Let go while it is there, and never asked for again.
   assert.equal(unaskedFor(log([100, there], [140, asked], [900, letGo]), 50, 9_000), 8_100);
+  // Out of the call again there is nothing to ask for.
+  const out = [[900, 'media 1 names that count in the call: 0'], [905, letGo]];
+  assert.equal(unaskedFor(log([100, there], [140, asked], ...out), 50, 9_000), 40);
   // It was there and asked for before, and stayed so.
   assert.equal(unaskedFor(log([10, there], [20, asked]), 50, 9_000), 0);
   // Without the line nobody can ask.

@@ -27,7 +27,9 @@ export const unaskedFor = (lines, from, until) => {
       else if (line.includes('a picture of somebody is ')) asked = line.endsWith('asked for');
       else if (line.endsWith('can be told things')) up = true;
       else if (line.endsWith('cannot be told anything')) up = false;
-      else if (!/names that count in the call/.test(line)) return;
+      // Who is out again is told of no more.
+      else if (line.endsWith('names that count in the call: 0')) there = false;
+      else if (!line.includes('names that count in the call: ')) return;
       // What was before only says how it was then.
       if (at >= from) look(at);
       else if (!(all[i + 1]?.at < from)) look(from);

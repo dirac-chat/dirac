@@ -1118,9 +1118,13 @@ try {
         }
       }
       const counts = await eventually(back, settled(60_000)).catch(() => undefined);
-      // The tile, as it is seen, until it has the picture.
+      // The tile, as it is seen, until it has the picture: they may take long to send one again.
       const tiles = [];
-      while (counts && !tiles.at(-1)?.red && Date.now() - counts < 30_000) {
+      const waits = () => {
+        const there = logged(since).findLast(({ line }) => line.endsWith('a picture is there'))?.at;
+        return Date.now() < Math.min(Math.max(counts, there ?? 0) + 30_000, counts + 90_000);
+      };
+      while (counts && !tiles.at(-1)?.red && waits()) {
         const seenAt = Date.now() - counts;
         tiles.push({ at: seenAt, red: await isRed() });
       }
