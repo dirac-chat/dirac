@@ -220,7 +220,7 @@ try {
   };
   const inCall = () => js(`return !!document.querySelector('[data-testid="call-stage"]')`);
   /** Into the call, until its sound runs; since when. */
-  const enter = async () => {
+  const enter = async (patience = PATIENCE) => {
     await toRoom();
     const from = await clock();
     await eventually(
@@ -236,7 +236,7 @@ try {
         const log = await logSince(from);
         return log.includes("the call's sound runs") && log.includes('microphone published');
       },
-      { ...PATIENCE, interval: 1_000, what: "the call's sound to run" }
+      { ...patience, interval: 1_000, what: "the call's sound to run" }
     );
     return from;
   };
@@ -317,8 +317,17 @@ try {
     if (arguments[0]) setTimeout(unmute, 1500);
     return true;`;
 
+  if (real) {
+    // The app asks the first time it needs them.
+    console.log(
+      '\n>>>>>  PLEASE: the iPad asks for the microphone and the camera: Allow, both times\n'
+    );
+  }
+  await joinFirst();
+  await enter(real ? HAND : PATIENCE);
+  say('the app is in a call with the second person');
+  await leave();
   if (parts.includes('mutes')) {
-    await joinFirst();
     say(`${starts} starts of the app, and a first mute in each`);
     const good = [];
     const slow = [];
@@ -402,7 +411,6 @@ try {
             slow.length
           } over; ${voids} void`
     );
-    await leaveFirst();
     if (slow.length > 0)
       throw new Error('A FINDING: the logs go to the reader, and the rest does not take place');
   }
@@ -446,7 +454,7 @@ try {
     await toRoom();
 
     await step('a call with sound and picture', async (check) => {
-      await joinFirst();
+      if (await first.gaveUp()) await joinFirst();
       const from = await enter();
       check(await reaches('sound'), 'the second person does not hear the app');
       check(await reaches('picture'), 'the second person does not see the app');
