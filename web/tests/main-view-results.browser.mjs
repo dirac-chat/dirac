@@ -218,6 +218,15 @@ await mainViewSuite((check) => {
       await rowOf(view, 'sticker').waitFor();
       await eventually(() => drawn('image'), true, 'the picture');
       await eventually(() => drawn('sticker'), true, 'the sticker');
+      // Nothing is left free below them but the edge of the card.
+      const below = (id) =>
+        rowOf(view, id).evaluate((row) => {
+          const images = [...row.querySelectorAll('img')].map((one) => one.getBoundingClientRect());
+          const lowest = Math.max(...images.map(({ bottom }) => bottom));
+          return Math.round(row.getBoundingClientRect().bottom - lowest);
+        });
+      assert.equal(await below('image'), 16);
+      assert.equal(await below('sticker'), 16);
       await rowOf(view, 'image').getByRole('button', { name: 'boat.png' }).click();
       const viewer = view.button('Close image viewer');
       await viewer.waitFor();
@@ -302,6 +311,56 @@ await mainViewSuite((check) => {
       await rowOf(view, 'two').locator(`[data-id-beside="${BRAM}"]`).waitFor();
     }
   );
+
+  for (const [where, at, phone] of [
+    ['on the page', onPage(), false],
+    ['beside a room', `/home/${TRAIL}?search=1&mode=unencrypted&term=pier`, false],
+    ['on a phone', onPage(), true],
+  ]) {
+    check(
+      `the icon of a role stays beside a long name that two people have, ${where}`,
+      {
+        at,
+        phone,
+        world: [
+          ...inIndex(HARBOR),
+          ['change', HARBOR, {}, { powerLevels: { users: { [ADA]: 100 } } }],
+          [
+            'setState',
+            HARBOR,
+            'in.cinny.room.power_level_tags',
+            '',
+            { 100: { name: 'Harbor Master', icon: { key: '⚓' } } },
+          ],
+          [
+            'changeMember',
+            HARBOR,
+            ADA,
+            { displayName: LONG_NAME.repeat(3), nameAmbiguous: true, powerLevel: 100 },
+          ],
+          ['setFindings', [found('one', 'The pier')]],
+        ],
+      },
+      async (view) => {
+        const row = rowOf(view, 'one');
+        const icon = row.getByRole('img', { name: 'Harbor Master' });
+        await icon.waitFor();
+        const id = row.locator(`[data-id-beside="${ADA}"]`);
+        await id.waitFor();
+        const boxes = async () => {
+          const [name, sign, below] = await Promise.all(
+            [row.getByText(LONG_NAME).first(), icon, id].map((one) => one.boundingBox())
+          );
+          return { name, sign, below };
+        };
+        const { name, sign, below } = await boxes();
+        assert.equal(Math.round(sign.x - name.x - name.width), 8, 'right after the name');
+        const off = sign.y + sign.height / 2 - (name.y + name.height / 2);
+        assert.ok(Math.abs(off) < 1, `${off} px from the middle of the name`);
+        assert.ok(below.y >= name.y + name.height - 1, 'the ID goes on below');
+      }
+    );
+  }
 
   check(
     'a member and a stranger of one name both have their IDs beside it',

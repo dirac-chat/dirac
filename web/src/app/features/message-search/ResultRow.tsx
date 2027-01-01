@@ -76,13 +76,17 @@ export const ResultRow = memo((props: ResultRowProps) => {
             renderFallback={() => <Icon size="200" src={Icons.User} filled />}
           />
         </Avatar>
-        <div>
+        <div className={css.Parts}>
           <div className={css.FirstLine}>
             <div className={classNames(css.WhoAndWhen, nameShared && css.Wraps)}>
-              <Text as="span" dir="auto" className={css.Name} style={{ color }} truncate>
-                {name}
-              </Text>
-              {role.tagIcon && <PowerIcon size="100" iconSrc={role.tagIcon} name={role.tagName} />}
+              <div className={css.NameAndRole}>
+                <Text as="span" dir="auto" className={css.Name} style={{ color }} truncate>
+                  {name}
+                </Text>
+                {role.tagIcon && (
+                  <PowerIcon size="100" iconSrc={role.tagIcon} name={role.tagName} />
+                )}
+              </div>
               {nameShared && <IdBeside userId={sender} />}
               <Time ts={sentAt} hour24Clock={hour24Clock} dateFormatString={dateFormatString} />
             </div>
