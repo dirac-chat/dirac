@@ -564,8 +564,9 @@ test('from outside each server is reached by what is asked for, and nobody makes
     assert.equal(behindGate(path), undefined, path);
   }
   const inner = http.createServer((asked, answer) => asked.pipe(answer));
-  inner.on('upgrade', (asked, socket) => {
+  inner.on('upgrade', (asked, socket, head) => {
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${asked.headers.upgrade}\r\n\r\n`);
+    socket.write(head);
     socket.pipe(socket);
   });
   const port = Number(new URL(await listen(t, inner)).port);
