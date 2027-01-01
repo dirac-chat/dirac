@@ -83,6 +83,39 @@ const markRows = (view) =>
 const stillThere = (rows) =>
   rows.evaluate((all) => [all.length, all.filter((row) => row.isConnected).length]);
 
+/**
+ * Counts the rows that are drawn, in `window.rowsDrawn`. React tells its tools
+ * of each change of the page, and marks what it drew for it.
+ */
+const countRows = ({ page }) =>
+  page.addInitScript(() => {
+    const DRAWN = 1;
+    const page = /** @type {any} */ (window);
+    page.rowsDrawn = 0;
+    const count = (fiber) => {
+      const before = fiber.alternate;
+      const { item, ctx } = fiber.memoizedProps ?? {};
+      if (item && ctx && typeof fiber.type !== 'string' && fiber.flags & DRAWN)
+        page.rowsDrawn += 1;
+      // The same children as before: nothing below was looked at.
+      if (before && before.child === fiber.child) return;
+      for (let child = fiber.child; child; child = child.sibling) count(child);
+    };
+    page.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      renderers: new Map(),
+      supportsFiber: true,
+      inject: () => 1,
+      onScheduleFiberRoot: () => {},
+      onCommitFiberRoot: (_, root) => count(root.current),
+      onCommitFiberUnmount: () => {},
+    };
+  });
+const rowsDrawn = (view) => view.page.evaluate(() => /** @type {any} */ (window).rowsDrawn);
+const goTo = (view, to) =>
+  view.page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, to);
+
 await mainViewSuite((check) => {
   check('a name goes where one writes, and one writes on behind it', { at }, async (view) => {
     await view.message(PIER).waitFor();
@@ -471,6 +504,95 @@ await mainViewSuite((check) => {
     await view.page.waitForTimeout(300);
     assert.equal(await view.page.getByText(/was not sent|was not pinned|Given up/).count(), 0);
   });
+
+  check('letters in the box draw no row', { at, before: countRows }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await view.ready();
+    await view.page.waitForTimeout(500);
+    const before = await rowsDrawn(view);
+    assert.ok(before > 0, 'the rows are counted');
+    await view.page.keyboard.type('See you there @ad', { delay: 20 });
+    await view.page.waitForTimeout(500);
+    assert.equal(await written(view), 'See you there @ad');
+    assert.equal(await rowsDrawn(view), before);
+    await set(view, { hour24Clock: true });
+    await eventually(async () => (await rowsDrawn(view)) > before, true, 'drawn for a setting');
+  });
+
+  check('a thread leads nowhere once another room is chosen', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world(
+      'push',
+      HARBOR,
+      answer('$oak', 'As the survey says', ['$survey', 'The dock survey is back'], {
+        threadRoot: '$lost',
+      })
+    );
+    await goTo(view, `/home/${HARBOR}?thread=$lost`);
+    await view.message('As the survey says').waitFor();
+    await rowOf(view, 'oak').getByText('The dock survey is back').click();
+    // It keeps the page until the other room has something to show.
+    await view.world('holdTimelines');
+    await view.row('Trail Notes').click();
+    await view.page.waitForTimeout(3500);
+    assert.doesNotMatch(await address(view), /survey/);
+    await view.world('releaseTimelines');
+    await view.sees(view.message('Trail note 260'));
+    assert.match(await address(view), /!trail/);
+    assert.doesNotMatch(await address(view), /survey/);
+  });
+
+  check('a thread that was shown is not told of once it is cut off', { at }, async (view) => {
+    await view.message(PIER).waitFor();
+    await view.world('push', HARBOR, {
+      id: '$oak',
+      sender: ADA,
+      text: 'Oak or pine?',
+      threadRoot: '$order',
+    });
+    await goTo(view, `/home/${HARBOR}?thread=$order`);
+    await view.sees(view.message('Oak or pine?'));
+    await view.settled('');
+    await view.world('cutOff', HARBOR);
+    await eventually(() => view.world('followed', HARBOR), 0);
+    await view.page.waitForTimeout(1000);
+    assert.equal(await view.page.getByText(/could not be opened/).count(), 0);
+    await view.sees(view.message('Oak or pine?'));
+    await view.world('resume', HARBOR);
+    await eventually(async () => (await view.world('followed', HARBOR)) > 0, true);
+    await view.sees(view.message('Oak or pine?'));
+    assert.match(await address(view), /thread=/);
+  });
+
+  check(
+    'the way to the unread messages is offered to each account',
+    { start: { secondAccount: true } },
+    async (view) => {
+      await view.world('unread', TRAIL, { messages: 110 });
+      await view.world('change', TRAIL, {}, { fullyReadEventId: '$note-150' });
+      await view.inUse(false);
+      const offer = view.button('Jump to Unread');
+      const open = async () => {
+        await view.row('Garden Club').click();
+        await view.message('Rain is due tonight').waitFor();
+        await view.row('Trail Notes').click();
+        await view.sees(view.message('Trail note 260'));
+      };
+      await open();
+      await offer.click();
+      await view.sees(view.message('Trail note 151'));
+      await offer.waitFor({ state: 'detached' });
+      await open();
+      await view.page.waitForTimeout(1000);
+      assert.equal(await offer.count(), 0, 'it was taken');
+      const home = view.page.getByLabel('Wren Vale: Home');
+      await view.page.getByTestId('account-home').and(home).click();
+      await view.page.getByTestId('home-tab').and(home).waitFor();
+      await open();
+      await offer.waitFor();
+    }
+  );
 
   for (const [where, screen, bar, settings] of [
     ['in a window', { viewport: { width: 1280, height: 720 } }, true],

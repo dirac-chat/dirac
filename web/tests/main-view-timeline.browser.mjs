@@ -1750,9 +1750,6 @@ await mainViewSuite((check) => {
   ];
   LOST.forEach(([lose, how]) =>
     OPENED.forEach(([what, options, open]) => {
-      // Once it has ended, the newest messages take the place of those around a
-      // linked one, and a notice moves those of a thread.
-      if (lose === 'cutOff' && /^(the messages around|a thread)/.test(what)) return;
       check(`${what} stays as it is while ${how}`, options, async (view) => {
         const roomId = decodeURIComponent(options.at).match(/![^/?]+/)[0];
         await view.timeline.waitFor();
