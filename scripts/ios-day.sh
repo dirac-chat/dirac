@@ -51,7 +51,5 @@ export PEER=element PEER_URL=http://127.0.0.1:24792 SHOTS="$logs"
 unset TUNNEL; [ -z "${OPEN:-}" ] || export TUNNEL="$here/bin/cloudflared"
 # A Mac that falls asleep would cut everything.
 caffeinate -i -w $$ &
-"$SYNAPSE_PYTHON" -m http.server 24792 --bind 127.0.0.1 --directory "$here/element" < /dev/null > "$logs/web.log" 2>&1 &
-web=$!
-trap 'kill $web' EXIT
-node "$here/dirac/scripts/ios-calls-stand.mjs" "$logs/stand" -- node "$here/dirac/web/tests/own-call/iosDay.mjs"
+export WEB="$here/element,24792"
+exec node "$here/dirac/scripts/ios-calls-stand.mjs" "$logs/stand" -- node "$here/dirac/web/tests/own-call/iosDay.mjs"

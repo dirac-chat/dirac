@@ -84,5 +84,5 @@ export const inspected = async ({ udid, device, isOurs }) => {
     await close();
     throw error;
   }
-  return { js, close };
+  return { js, close, connected: () => debug.isConnected };
 };

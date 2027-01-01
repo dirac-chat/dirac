@@ -8,9 +8,9 @@
 //                           does, and the app sends the test's signals
 //   INSPECTOR               see support/iosInspector.mjs
 //   APP_HOMESERVER          where the app reaches the homeserver, if not where this does
-//   PARTS                   mutes: STARTS times (10) the app is started anew, joins and is muted once,
-//                           every second time again right after; how long it still sent is told of
-//                           each. call: all else of a call, a step each
+//   PARTS                   mutes: STARTS times (10) the app is started anew, joins, and is muted,
+//                           unmuted and at once muted again; how long it still sent is told of each
+//                           (support/firstMute.mjs). call: all else of a call, a step each
 //   APART=1                 only in a simulator: as in a network that keeps its devices apart
 //   AWAY                    how many seconds the screen is locked in the step `away` (300)
 //   BUSY=1                  only in a simulator: the app is kept busy at each mute, which must be found
@@ -26,7 +26,8 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { inspected } from '../support/iosInspector.mjs';
-import { looksIn, offTimes, offsIn, wordsIn } from '../support/offLog.mjs';
+import { judgeStart, startInWords } from '../support/firstMute.mjs';
+import { looksIn, offTimes, offsIn } from '../support/offLog.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
 import { directWay } from './directWay.mjs';
@@ -160,6 +161,11 @@ const setClock = async () => {
 const now = () => Math.floor(Date.now() + ahead) - 50;
 
 const signIn = async ({ user, password }, userId) => {
+  // What an app kept in the system's keychain can outlive it: no older login may be found here.
+  await eventually(() => js("return window.location.hash.startsWith('#/login')"), {
+    ...PATIENCE,
+    what: 'THE APP TO BE SIGNED OUT, as one that was just installed has to be',
+  });
   await waitFor('input, button', 'the first login page');
   await js(
     'window.localStorage.setItem(arguments[0], arguments[1])',
@@ -319,12 +325,13 @@ try {
       .slice(0, all.length)
       .map((one, i) => ({ ...one, late: looks.find(({ at }) => at === all[i].at)?.late }));
   };
-  // Presses Mute, and with `again` a good second later Unmute and at once Mute: all in the page, so
-  // that the way there counts for nothing. Keeps when each was pressed and when the page showed it.
+  // Presses Mute, and as soon as the app has looked at that, a second later, Unmute and at once Mute:
+  // all in the page, so that the way there counts for nothing. Keeps when each was pressed and when the
+  // page showed it.
   const MUTE = `${FIND}
     const all = (window.__mutes = []);
-    const mute = () => {
-      const one = { at: Date.now() };
+    const mute = (on) => {
+      const one = { at: Date.now(), on };
       named('Mute Microphone').click();
       const look = () => {
         if (named('Unmute Microphone')) one.shown = Date.now();
@@ -337,11 +344,12 @@ try {
     const unmute = () => {
       const off = named('Unmute Microphone');
       if (!off) return requestAnimationFrame(unmute);
+      const on = Date.now();
       off.click();
-      const turn = () => (named('Mute Microphone') ? mute() : requestAnimationFrame(turn));
+      const turn = () => (named('Mute Microphone') ? mute(on) : requestAnimationFrame(turn));
       return turn();
     };
-    if (arguments[0]) setTimeout(unmute, 1500);
+    setTimeout(unmute, 1100);
     return true;`;
 
   if (real) {
@@ -353,109 +361,123 @@ try {
   await joinFirst();
   await enter(real ? HAND : PATIENCE);
   say('the app is in a call with the second person');
+  // That somebody hears nothing says something only where there is something to hear.
+  if (real) {
+    console.log(
+      '\n>>>>>  PLEASE: a radio, or somebody talking, beside the iPad, from now on to the end\n'
+    );
+    await eventually(async () => (await comes(1_500)).sound, {
+      ...HAND,
+      what: 'the second person to hear the app',
+    });
+  }
   await leave();
   if (parts.includes('mutes')) {
-    say(`${starts} starts of the app, and a first mute in each`);
+    say(`${starts} starts of the app, and a first mute and a second in each`);
+    if (real) say('how long the app stood still between two presses is not measured on a device');
     const good = [];
-    const slow = [];
+    const wrong = [];
     let voids = 0;
-    while (good.length + slow.length < starts && voids < 5) {
-      const nth = good.length + slow.length + 1;
-      let told;
+    while (good.length + wrong.length < starts) {
+      const nth = good.length + wrong.length + 1;
+      const keep = async () => {
+        const log = await appLog().catch(() => '');
+        if (shots) writeFileSync(join(shots, `app-first-${nth}-${voids}.log`), log);
+      };
+      const nothing = async (why) => {
+        voids += 1;
+        console.log(` void  start ${nth}, done again: ${why}`);
+        await keep();
+        if (voids < 5) return;
+        verdict('ten first mutes', false, `only ${nth - 1} of ${starts} starts count: no verdict`);
+        throw new Error('five starts were void: nothing more is tried');
+      };
+      // Before the press a start may fail for many reasons that say nothing of a mute.
+      let from;
       try {
         await joinFirst();
         await start();
         await waitFor(`[data-room-id="${room}"]`, 'the room in the list');
         await enter();
         await eventually(() => js(`${FIND} return !!named('Mute Microphone')`), PATIENCE);
-        const heard = await reaches('sound');
-        // In a quiet room an iPad may send silence: it has to come, all the same.
-        const before = await got();
-        await pause(2_000);
-        if ((await got()).packets <= before.packets || !(heard || real)) {
+        if (!(await reaches('sound')))
           throw new Error('the second person did not hear the app before');
-        }
-        const from = await clock();
         if (process.env.BUSY && !real)
           await simctl('spawn', udid, 'notifyutil', '-p', 'chat.dirac.test.busy');
-        const wanted = nth % 2 === 0 ? 2 : 1;
-        await js(MUTE, wanted === 2);
-        // The app writes what we need a second after each: later, if it is late, which is to be found.
-        let pressed = [];
-        let all = [];
-        const timed = () =>
-          all.filter((one) => one.afterPress !== undefined && one.late !== undefined);
+        from = await clock();
+      } catch (error) {
+        await nothing(error.message);
+        continue;
+      }
+      // From here on what is not known is a finding, unless the cable or the second person was lost.
+      const trouble = [];
+      let presses = [];
+      let still;
+      try {
+        await js(MUTE);
         await eventually(
           async () => {
-            pressed = await js('return window.__mutes;');
-            all = await offs(
-              from,
-              pressed.map(({ at }) => at)
-            );
-            return timed().length >= wanted;
+            presses = await js('return window.__mutes;');
+            return presses.length === 2;
           },
-          { timeout: 20_000, interval: 1_000 }
-        ).catch(() => {});
-        const still = await comes(1_000);
-        all = timed();
-        // Where the app stood still so long that the second press came first, the line of the first is
-        // missing: then the second says for how long, and the page when it showed the first.
-        const words = wordsIn(await logSince(from)).slice(1);
-        const stood = Math.max(0, ...words.map(({ longest }) => longest));
-        const unseen = pressed.some(({ at, shown }) => !(shown - at < 1_000 * SLOW));
-        const isLate =
-          stood >= LIMIT ||
-          unseen ||
-          all.some(({ afterPress, late }) => afterPress >= LIMIT || late >= LIMIT);
-        // One that is late counts, whatever else is missing.
-        if (all.length < wanted && !isLate && !still.sound) {
-          throw new Error(`the log has ${all.length} of ${wanted}`);
-        }
-        const rows = all.map((one, i) => ({
-          last: one.afterPress,
-          late: one.late,
-          shown: pressed[i].shown - pressed[i].at,
-        }));
-        const right =
-          !still.sound &&
-          !isLate &&
-          rows.every(
-            ({ last, late, shown }) =>
-              last < LIMIT && late < LIMIT && shown >= last && shown < 1_000 * SLOW
-          );
-        told = rows
-          .map(
-            ({ last, late, shown }, i) =>
-              `${
-                i === 0 ? 'press to last voice' : 'again'
-              } ${last} ms, shown after ${shown} ms, the app ${late} ms late`
-          )
-          .join('; ');
-        if (!heard) told += '; the second person heard nothing before (a quiet room)';
-        if (stood >= LIMIT) told += `; THE APP STOOD STILL FOR ${stood} ms`;
-        if (unseen) told += '; NOT SHOWN AS MUTED IN TIME';
-        if (still.sound) told += '; STILL HEARD';
-        (right ? good : slow).push(Math.max(-1, ...rows.map(({ last }) => last)));
-        console.log(`${right ? '   ok' : ' OVER'}  start ${nth}: ${told}`);
-        await leave();
+          { timeout: 20_000, interval: 100 }
+        );
       } catch (error) {
-        voids += 1;
-        console.log(` void  start ${nth}, done again: ${error.message}`);
+        trouble.push(`the page: ${error.message}`);
       }
-      if (shots)
-        writeFileSync(join(shots, `app-first-${nth}-${voids}.log`), await appLog().catch(() => ''));
+      await pause(1_000);
+      // The only witness that is not the app itself, so at once.
+      still = (await comes(1_500).catch(() => undefined))?.sound;
+      const judge = async () =>
+        judgeStart({
+          log: await logSince(from),
+          presses,
+          still,
+          limit: LIMIT,
+          shownBy: 1_000 * SLOW,
+        });
+      let told = await judge().catch((error) => ({
+        over: [],
+        missing: [`the log: ${error.message}`],
+        rows: [],
+      }));
+      // The app writes a second after each: later, if it is late, which is to be found.
+      for (let i = 0; i < 10 && told.missing.length > 0 && presses.length > 0; i += 1) {
+        await pause(1_000);
+        told = await judge().catch(() => told);
+      }
+      if (presses.length > 0) presses = await js('return window.__mutes;').catch(() => presses);
+      told = await judge().catch(() => told);
+      const unknown = [...trouble, ...told.missing];
+      const gone = [
+        !page?.connected() && 'the inspector was lost',
+        (await first.gaveUp().catch(() => true)) && 'the second person was lost',
+      ].filter(Boolean);
+      if (told.over.length === 0 && gone.length > 0) {
+        await nothing(gone.join(', '));
+        continue;
+      }
+      const right = told.over.length === 0 && unknown.length === 0;
+      (right ? good : wrong).push(told.last);
+      console.log(
+        `${right ? '   ok' : 'WRONG'}  start ${nth}: ${[
+          startInWords(told.rows),
+          ...told.over,
+          ...unknown,
+        ].join('; ')}`
+      );
+      await keep();
+      await leave().catch(() => {});
     }
-    const all = [...good, ...slow];
+    const lasts = [...good, ...wrong].filter((one) => one !== undefined);
     verdict(
       'ten first mutes',
       good.length === starts,
-      all.length < starts
-        ? `only ${all.length} of ${starts} starts count, ${voids} void: no verdict`
-        : `the slowest ${Math.max(...all)} ms from the press to the last voice, limit ${LIMIT}; ${
-            slow.length
-          } over; ${voids} void`
+      `the slowest ${
+        lasts.length > 0 ? Math.max(...lasts) : 'unknown'
+      } ms from the press to the last voice, limit ${LIMIT}; ${wrong.length} wrong; ${voids} void`
     );
-    if (slow.length > 0)
+    if (wrong.length > 0)
       throw new Error('A FINDING: the logs go to the reader, and the rest does not take place');
   }
 
@@ -475,6 +497,9 @@ try {
     };
     const outside = (what) => simctl('spawn', udid, 'notifyutil', '-p', `chat.dirac.test.${what}`);
     const settings = () => launch('com.apple.Preferences');
+    const HELD = real
+      ? /asked=Hold\(true\)|the system takes the call's sound/
+      : /the test asks from outside: hold, true/;
     const onScreen = () => js('return document.visibilityState === "visible"');
     const heard = (wanted) => async () => (await comes(1_500)).sound === wanted;
     const logged = (from, what) => async () => (await logSince(from)).includes(what);
@@ -578,7 +603,8 @@ try {
       await hand(
         'from the other telephone call this iPad by FaceTime, take the call, and stay in it for a minute',
         () => outside('hold'),
-        heard(false)
+        // Nothing heard may also be a quiet room: the system has to have said so.
+        async () => HELD.test(await logSince(from)) && heard(false)()
       );
       check(!(await comes(real ? 40_000 : 8_000)).sound, 'HEARD DURING THE OTHER CALL');
       await hand('end the FaceTime call', () => outside('resume'), heard(true));

@@ -38,6 +38,10 @@ jobs:
     name: The day on a device, tried in a simulator
     runs-on: xcode-27
     timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [whole, controls]
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
@@ -66,6 +70,7 @@ jobs:
           shasum -a 256 "$RUNNER_TEMP/kit.tar.gz"
           rm -rf "$RUNNER_TEMP/kit"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.part == 'whole'
         with:
           name: ios-day-kit
           path: ${{ runner.temp }}/kit.tar.gz
@@ -83,7 +88,7 @@ jobs:
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
           for _ in $(seq 72); do [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 8 ] && break; sleep 10; done
           export IOS_UDID="$udid" SLOW=3 SIGNAL_LEVEL=0.004 AWAY=20
-          node --test scripts/quick-tunnel.test.mjs scripts/ios-calls-stand.test.mjs | tail -8
+          node --test scripts/quick-tunnel.test.mjs scripts/ios-calls-stand.test.mjs scripts/test-gate.test.mjs scripts/ends-with.test.mjs | tail -8
           try() {
             xcrun simctl uninstall "$udid" chat.dirac.dev || true
             xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
@@ -93,19 +98,23 @@ jobs:
           code=0
           # Through the one way in, but not from the internet: that was tried once (run 53149226348), and only once it may be.
           export PUBLIC_URL=http://127.0.0.1:24885
-          try PARTS=mutes,call || code=1
+          if [ "${{ matrix.part }}" = whole ]; then
+            try PARTS=mutes,call || code=1
+          else
+            # A network that keeps its devices apart is said at once, and nothing is tried.
+            if try PARTS=mutes APART=1; then echo "RESULT apart: NOT FOUND"; code=1; else echo "RESULT apart: said, or no try"; fi
+            # An app that is late has to be found.
+            if try PARTS=mutes STARTS=2 BUSY=1; then echo "RESULT busy: NOT FOUND"; code=1; else echo "RESULT busy: found, or no try"; fi
+          fi
+          if [ "$(pgrep -f elsewhere/kit | wc -l)" -gt 0 ]; then echo "RESULT servers: STILL THERE"; code=1; else echo "RESULT servers: gone"; fi
           if pgrep -q cloudflared; then echo "RESULT tunnel: STILL THERE"; pkill -9 cloudflared; code=1; else echo "RESULT tunnel: gone"; fi
           if grep -rqa trycloudflare "$RUNNER_TEMP/logs" --exclude-dir=stand; then echo "RESULT address: KEPT IN A LOG"; rm -rf "$RUNNER_TEMP/logs"; exit 1; fi
           xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/logs/end.png" || true
-          # A network that keeps its devices apart is said at once, and nothing is tried.
-          if try PARTS=mutes APART=1; then echo "RESULT apart: NOT FOUND"; code=1; else echo "RESULT apart: said, or no try"; fi
-          # An app that is late has to be found.
-          if try PARTS=mutes STARTS=2 BUSY=1; then echo "RESULT busy: NOT FOUND"; code=1; else echo "RESULT busy: found, or no try"; fi
           exit $code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ios-day-logs
+          name: ios-day-logs-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/logs
             !${{ runner.temp }}/logs/*/stand

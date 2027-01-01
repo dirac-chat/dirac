@@ -26,6 +26,7 @@
 // (quick-tunnel.mjs), for as long as this runs. Nothing prints it.
 // The accounts are still made, and everything else asked, from here. Sound and pictures go to this
 // machine's own addresses. The command finds the address in APP_HOMESERVER.
+// WEB, a folder and a port with a comma between, has the web client in that folder served as well.
 // MEDIA_LOG is where that server writes why it let somebody go.
 // In the folder SHOTS it keeps what both servers wrote, and how busy the machine
 // was, without a person, room, device, address, key or token (serverLog.mjs).
@@ -40,7 +41,6 @@ import {
   appendFileSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import { loadavg, networkInterfaces } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -49,14 +49,16 @@ import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { pictureFilter, soundFilter, soundPackets } from '../web/tests/support/soundPackets.mjs';
 import { homeserverLine, mediaLine, newLines } from '../web/tests/support/serverLog.mjs';
 import { badMediaServer } from './bad-media-server.mjs';
+import { endsWithUs } from './ends-with.mjs';
 import { known, quickTunnel } from './quick-tunnel.mjs';
+import { testGate } from './test-gate.mjs';
 
 const HOMESERVER = 24008;
 const SERVICE = 24090;
 const LIVEKIT = 24880;
 const BAD_MEDIA = 24883;
 const LINE = 24884;
-export const GATE = 24885;
+const GATE = 24885;
 const NAME = 'calls.test';
 
 /**
@@ -96,55 +98,6 @@ export const callService = ({ homeserver, livekit, key, secret }) =>
       return answer(400);
     }
   });
-
-/** The port behind the gate that answers for `path`, or none: nobody makes accounts from outside. */
-export const behindGate = (path) => {
-  const { pathname } = new URL(path, 'http://gate');
-  // The newer request has no answer there, and is told so.
-  if (pathname === '/sfu/get' || pathname === '/get_token') return SERVICE;
-  if (/^\/rtc(\/|$)/.test(pathname)) return LIVEKIT;
-  // What a client asks, and that an account be made is not among it.
-  if (/^\/_matrix\/client\/[^/]+\/register(\/|$)/.test(pathname)) return undefined;
-  if (/^\/(_matrix\/client|\.well-known\/matrix)\//.test(pathname)) return HOMESERVER;
-  return undefined;
-};
-
-/** One way in for the homeserver, the call service and the media server, by what is asked for. */
-export const gate = (portOf = behindGate) => {
-  const server = http.createServer((asked, answer) => {
-    const port = portOf(asked.url);
-    if (!port) return answer.writeHead(404).end();
-    const { method, headers, url: path } = asked;
-    const on = http.request({ host: '127.0.0.1', port, method, headers, path }, (answered) => {
-      answer.writeHead(answered.statusCode, answered.headers);
-      answered.pipe(answer);
-    });
-    on.on('error', () => answer.destroy());
-    answer.on('close', () => on.destroy());
-    return asked.pipe(on);
-  });
-  // The media server is talked to over a socket that stays.
-  server.on('upgrade', (asked, socket, head) => {
-    const port = portOf(asked.url);
-    if (!port) return socket.destroy();
-    const on = net.connect(port, '127.0.0.1', () => {
-      const lines = [`${asked.method} ${asked.url} HTTP/1.1`];
-      for (let i = 0; i < asked.rawHeaders.length; i += 2) {
-        lines.push(`${asked.rawHeaders[i]}: ${asked.rawHeaders[i + 1]}`);
-      }
-      on.write(`${lines.join('\r\n')}\r\n\r\n`);
-      on.write(head);
-      on.pipe(socket);
-      socket.pipe(on);
-    });
-    on.on('error', () => socket.destroy());
-    socket.on('error', () => on.destroy());
-    socket.on('close', () => on.destroy());
-    on.on('close', () => socket.destroy());
-    return undefined;
-  });
-  return server;
-};
 
 const answers = async (url, what, patience = 90_000) => {
   const end = Date.now() + patience;
@@ -325,17 +278,46 @@ const run = async ([folder, separator, ...command]) => {
   if (!folder || separator !== '--' || command.length === 0 || !livekit || !python) {
     throw new Error('ios-calls-stand.mjs <folder> -- <command>, with LIVEKIT_SERVER and SYNAPSE_PYTHON');
   }
-  const { TUNNEL: program } = process.env;
-  const tunnel = program ? await quickTunnel({ program, port: GATE }) : undefined;
-  const outside = tunnel?.address ?? process.env.PUBLIC_URL;
-  // Whatever is printed from here on, by the test as well, is without it.
-  const without = (text) => (tunnel ? text.replaceAll(new URL(outside).hostname, '<address>') : text);
-  // The tunnel ends with this process in any case, and the servers with these.
-  const stop = () => {
+  // All that is started here ends with this process however it ends, as the tunnel does by itself.
+  const bound = endsWithUs();
+  let without = (text) => text;
+  const stop = (why) => {
     running.forEach((one) => one.kill('SIGKILL'));
+    console.error(`the test servers end: ${without(why)}`);
     process.exit(1);
   };
-  ['SIGHUP', 'SIGINT', 'SIGTERM'].forEach((signal) => process.once(signal, stop));
+  ['SIGHUP', 'SIGINT', 'SIGTERM'].forEach((signal) => process.once(signal, () => stop(signal)));
+  // Without what caused it, which could name the address.
+  const fails = (error) => stop(error?.stack ?? String(error));
+  process.on('uncaughtException', fails).on('unhandledRejection', fails);
+  const { TUNNEL: program, PUBLIC_URL: given, WEB: web } = process.env;
+  // It is there before anything leads to it, and lets nothing through until the accounts are made.
+  let open = false;
+  const refused = new Map();
+  const way =
+    program || given
+      ? testGate({
+          ports: { homeserver: HOMESERVER, service: SERVICE, media: LIVEKIT },
+          open: () => open,
+          refused: (asked) => {
+            // Anybody may ask for anything over a tunnel: that is counted, and not repeated. Else it is
+            // the app, and what it asks for shows whether the list lacks something; without an ID.
+            const [, what] = asked.match(/^([A-Z]+ \/_matrix\/client\/\w+\/[\w.-]+)/) ?? [];
+            const name = (!program && what) || 'something else';
+            refused.set(name, (refused.get(name) ?? 0) + 1);
+          },
+        })
+      : undefined;
+  if (way) {
+    await new Promise((done, failed) => {
+      way.once('error', failed);
+      way.listen(GATE, '127.0.0.1', done);
+    });
+  }
+  const tunnel = program ? await quickTunnel({ program, port: GATE }) : undefined;
+  const outside = tunnel?.address ?? given;
+  // Whatever is printed from here on, by the test as well, is without it.
+  if (tunnel) without = (text) => text.replaceAll(new URL(outside).hostname, '<address>');
   if (outside && new URL(outside).origin !== outside) throw new Error('PUBLIC_URL is an origin, without a path');
   const data = resolve(folder);
   mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -374,7 +356,7 @@ const run = async ([folder, separator, ...command]) => {
     const log = openSync(join(data, `${name}.log`), 'a', 0o600);
     const env = { ...process.env, TZ: 'UTC' };
     const one = spawn(program, args, { cwd: data, env, stdio: ['ignore', log, log] });
-    running.push(one);
+    running.push(bound(one));
     return one;
   };
   const freeze = join(data, 'freeze');
@@ -402,9 +384,13 @@ const run = async ([folder, separator, ...command]) => {
     key,
     secret,
   });
-  const way = outside ? gate() : undefined;
   try {
     start('synapse', python, [...synapse, '-c', join(data, 'calls.yaml')]);
+    if (web) {
+      const [folder, port] = web.split(',');
+      start('web', python, ['-m', 'http.server', port, '--bind', '127.0.0.1', '--directory', folder]);
+      await answers(`http://127.0.0.1:${port}`, 'the web client');
+    }
     const serve = () => start('livekit', livekit, ['--config', join(data, 'livekit.yaml')]);
     let media = serve();
     const harm = bad && {
@@ -464,7 +450,7 @@ const run = async ([folder, separator, ...command]) => {
         body: JSON.stringify({ username: 'somebody', password: randomBytes(18).toString('base64url') }),
       });
       if (made.status !== 403) throw new Error(`registration is not closed: ${made.status}`);
-      way.listen(GATE, '127.0.0.1');
+      open = true;
     }
     if (tunnel) {
       await known(outside);
@@ -479,8 +465,8 @@ const run = async ([folder, separator, ...command]) => {
       console.log('OPEN: the test servers can be reached from the internet, by a temporary address, until this ends');
       tunnel.closed.then(() => !closing && console.log('the tunnel ended by itself'));
     }
-    const [program, ...args] = command;
-    const test = spawn(program, args, {
+    const [what, ...args] = command;
+    const test = spawn(what, args, {
       stdio: tunnel ? ['inherit', 'pipe', 'pipe'] : 'inherit',
       env: {
         ...process.env,
@@ -501,11 +487,14 @@ const run = async ([folder, separator, ...command]) => {
         LIVEKIT: `ws://127.0.0.1:${LIVEKIT},${key},${secret}`,
       },
     });
+    bound(test);
     [[test.stdout, process.stdout], [test.stderr, process.stderr]].forEach(([from, to]) => {
       if (from) createInterface({ input: from }).on('line', (line) => to.write(`${without(line)}\n`));
     });
     return await new Promise((done, failed) => {
       test.once('error', failed);
+      // What it said last is still on its way then, but something it started may hold the pipe for hours.
+      test.once('exit', (code) => setTimeout(done, 3_000, code ?? 1));
       test.once('close', (code) => done(code ?? 1));
     });
   } catch (error) {
@@ -516,11 +505,15 @@ const run = async ([folder, separator, ...command]) => {
     throw error;
   } finally {
     closing = true;
+    open = false;
     if (tunnel) {
       await tunnel.close();
-      way.closeAllConnections();
       const leads = await fetch(`${outside}/_matrix/client/versions`).then((one) => one.ok, () => false);
       console.log(leads ? 'NOT CLOSED: the address still leads here' : 'CLOSED: the tunnel has ended, and its address leads nowhere');
+    }
+    if (way) {
+      const all = [...refused].map(([name, times]) => `${name} (${times})`);
+      console.log(`the gate refused: ${all.join(', ') || 'nothing'}`);
     }
     clearInterval(watch);
     endSound();

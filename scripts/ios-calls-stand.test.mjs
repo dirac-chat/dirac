@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
 import { layoutFaults } from '../web/tests/support/callLayout.mjs';
 import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
+import { judgeStart, startInWords } from '../web/tests/support/firstMute.mjs';
 import { looksIn, offTimes, offsIn, tooLate, wordsIn } from '../web/tests/support/offLog.mjs';
 import { testSignals } from '../web/tests/own-call/signals.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
@@ -18,7 +18,7 @@ import { hasVoice, lastSound, packetsIn, soundPackets } from '../web/tests/suppo
 import { unaskedFor } from '../web/tests/support/unaskedFor.mjs';
 import { processesBelow } from '../web/tests/support/stillProcesses.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
-import { behindGate, busiest, callService, gate, orders } from './ios-calls-stand.mjs';
+import { busiest, callService, orders } from './ios-calls-stand.mjs';
 import { crashIn } from './ios-crashes.mjs';
 
 const listen = async (t, server) => {
@@ -553,41 +553,6 @@ test('how long a picture is not asked for begins anew whenever there is none to 
   assert.equal(unaskedFor(log([100, muted]), 50, 9_000), undefined);
 });
 
-test('from outside each server is reached by what is asked for, and nobody makes an account', async (t) => {
-  assert.equal(behindGate('/_matrix/client/versions'), 24008);
-  assert.equal(behindGate('/.well-known/matrix/client'), 24008);
-  assert.equal(behindGate('/sfu/get'), 24090);
-  assert.equal(behindGate('/get_token'), 24090);
-  assert.equal(behindGate('/rtc?access_token=t'), 24880);
-  assert.equal(behindGate('/rtc/v1/validate'), 24880);
-  for (const path of ['/_matrix/client/v3/register', '/_matrix/client/r0/register/available', '/_matrix/federation/v1/version', '/_synapse/admin/v1/register', '/twirp/livekit.RoomService/ListRooms', '/rtcx', '/', '//x/_matrix/../_synapse/admin']) {
-    assert.equal(behindGate(path), undefined, path);
-  }
-  const inner = http.createServer((asked, answer) => asked.pipe(answer));
-  inner.on('upgrade', (asked, socket, head) => {
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${asked.headers.upgrade}\r\n\r\n`);
-    socket.write(head);
-    socket.pipe(socket);
-  });
-  const port = Number(new URL(await listen(t, inner)).port);
-  const url = await listen(t, gate((path) => (path === '/in' ? port : undefined)));
-  const body = 'as it was said';
-  assert.equal(await (await fetch(`${url}/in`, { method: 'POST', body })).text(), body);
-  assert.equal((await fetch(`${url}/_synapse/admin/v1/register`)).status, 404);
-  const said = await new Promise((done, failed) => {
-    const socket = net.connect(Number(new URL(url).port), '127.0.0.1');
-    let text = '';
-    socket.on('error', failed);
-    socket.write('GET /in HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nfirst');
-    socket.on('data', (part) => {
-      text += part;
-      if (text.endsWith('second')) { socket.destroy(); done(text); }
-      else if (text.endsWith('first')) socket.write('second');
-    });
-  });
-  assert.match(said, /^HTTP\/1\.1 101 [^]*websocket[^]*firstsecond$/);
-});
-
 test('how late the app looked at a press is told from the line it writes a second later', () => {
   const line = (time, after, at) =>
     `2027-01-01T10:00:${time}0000Z  INFO x: own call: microphone off: the last sound went on ${after} ms after the word, at ${at}`;
@@ -596,4 +561,44 @@ test('how late the app looked at a press is told from the line it writes a secon
     { device: 'microphone', at: word - 5, late: 10 },
     { device: 'microphone', at: word + 8, late: 2300 },
   ]);
+});
+
+test('a first mute is right only where all is known of it and nothing was late', () => {
+  const T = Date.parse('2027-01-01T10:00:00.000Z');
+  const time = (at) => new Date(at).toISOString();
+  /** The app's line of a word at `word`, which it writes `late` ms later than it should. */
+  const off = (word, { after = -5, late = 10 } = {}) =>
+    `${time(word + 1000 + late)}  INFO x: own call: microphone off: the last sound went on ${after} ms after the word, at ${word + after}`;
+  const none = `${time(T + 1010)}  INFO x: own call: microphone off: no sound went through the gate`;
+  const word = (at, longest) =>
+    `${time(at)}  INFO x: own call: the word of ${at}: in the second before it the main thread took ${longest} ms to a turn, over 80 ms before, 0 of them at work, and another one 50 ms`;
+  const [one, two] = [T + 4, T + 1_104];
+  const presses = [{ at: T, shown: T + 60 }, { at: T + 1_100, on: T + 1_090, shown: T + 1_150 }];
+  const judge = (lines, more = {}) =>
+    judgeStart({ log: lines.join('\n'), presses, still: false, limit: 200, shownBy: 1_000, ...more });
+
+  const right = judge([off(one), off(two)]);
+  assert.deepEqual([right.over, right.missing, right.last], [[], [], -1]);
+  assert.match(startInWords(right.rows), /^press to last voice -1 ms, shown after 60 ms, the app 10 ms late; again -1 ms/);
+  // What went on last went on before the unmute.
+  assert.match(startInWords(judge([off(one), off(two, { after: -1_109 })]).rows), /again nothing had gone out in between/);
+
+  const over = (lines, more) => judge(lines, more).over.join('; ');
+  assert.match(over([none, off(two)]), /NO SOUND WENT THROUGH THE GATE/);
+  assert.match(over([off(one, { after: 230 }), off(two)]), /the first mute: SOUND FOR 234 ms/);
+  assert.match(over([off(one), off(two, { late: 1_800 })]), /1800 ms LATE at the second/);
+  assert.match(over([off(one), off(two)], { still: true }), /STILL HEARD/);
+  assert.match(over([word(one, 3_000), off(one), word(two, 50), off(two)]), /^$/);
+  assert.match(over([word(one, 50), word(two, 3_000), off(two)]), /STOOD STILL FOR 3000 ms/);
+  assert.match(over([off(one), off(two)], { presses: [{ at: T, shown: T + 3_000 }, presses[1]] }), /first mute NOT SHOWN/);
+  assert.match(over([off(one, { after: 90 }), off(two)]), /SHOWN AS MUTED BEFORE THE LAST SOUND/);
+
+  // What nothing tells of is never right.
+  const missing = (lines, more) => judge(lines, more).missing.join('; ');
+  assert.match(missing([off(two)]), /no line for the first mute/);
+  assert.match(missing([off(one)]), /no line for the second/);
+  assert.match(missing([]), /first mute.*second/);
+  assert.match(missing([off(one), off(two)], { still: undefined }), /still heard/);
+  assert.match(missing([off(one)], { presses: [presses[0]] }), /the second was not pressed/);
+  assert.match(missing([], { presses: [] }), /the first mute was not pressed/);
 });
