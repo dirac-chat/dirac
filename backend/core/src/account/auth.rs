@@ -1302,6 +1302,32 @@ pub(crate) struct Retired {
     /// milliseconds since the Unix epoch; None once one could.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_since: Option<u64>,
+    /// Since when the time of its keys counts, in milliseconds since the Unix
+    /// epoch, if its stores stayed whole for longer than the first start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_from: Option<u64>,
+    /// How far what it had not sent is taken over, by room (`unsent`).
+    #[serde(default, skip_serializing_if = "super::unsent::Takings::is_empty")]
+    pub takings: super::unsent::Takings,
+}
+
+impl Retired {
+    /// Until when this device keeps its keys. Those of stores that are whole
+    /// stay with them.
+    pub(crate) fn keys_until(&self) -> u64 {
+        let kept_for = u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
+        match self.keeps {
+            RetiredKeeps::All => u64::MAX,
+            _ => (self.keys_from.unwrap_or_default())
+                .max(self.retired_at)
+                .saturating_add(kept_for),
+        }
+    }
+
+    /// Whether its keys were all looked at for the device that replaced it.
+    fn keys_carried(&self) -> bool {
+        self.carry.as_ref().is_some_and(|carry| carry.done)
+    }
 }
 
 /// The replaced logins of a slot whose stores are still on this device,
@@ -1349,6 +1375,8 @@ async fn retired_logins(
                         keeps: RetiredKeeps::All,
                         carry: None,
                         unread_since: None,
+                        keys_from: None,
+                        takings: Default::default(),
                     })
                     .collect()
             })
@@ -1378,21 +1406,52 @@ pub(crate) async fn retired_keys(
         return Ok(Vec::new());
     };
     let now = now_ms();
-    let kept_for = u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
     let mut logins: Vec<Retired> = retired
         .logins
         .into_iter()
         .filter(|login| {
             login.user_id == user_id
                 && login.homeserver.as_deref() == Some(homeserver)
-                && login.keeps == RetiredKeeps::Keys
+                && login.keeps != RetiredKeeps::Search
                 && login.stores.as_deref().is_none_or(Stores::is_name)
                 && login.stores.as_deref() != current
-                && now.saturating_sub(login.retired_at) < kept_for
+                && now < login.keys_until()
         })
         .collect();
     logins.sort_by_key(|login| std::cmp::Reverse(login.retired_at));
     Ok(logins)
+}
+
+/// Records how far what the replaced login `stores` of `slot`, of the user
+/// `user_id`, had not sent in a room is taken over; None once it is, or none
+/// of it is here.
+pub(super) async fn save_taking(
+    host: &dyn Host,
+    (slot, user_id): (&str, &str),
+    stores: &Option<String>,
+    room_id: &matrix_sdk::ruma::RoomId,
+    taking: Option<super::unsent::Taking>,
+) -> Result<()> {
+    let writer = session_writer(host, slot);
+    let _writing = writer.lock().await;
+    let gone = || BackendError::not_found("the replaced login is gone");
+    let mut retired = retired_logins(host, slot, Some(user_id))
+        .await?
+        .ok_or_else(gone)?;
+    let login = retired
+        .logins
+        .iter_mut()
+        .find(|login| login.stores == *stores)
+        .ok_or_else(gone)?;
+    let before = login.takings.get(room_id).cloned();
+    if before == taking {
+        return Ok(());
+    }
+    match taking {
+        Some(taking) => login.takings.insert(room_id.to_owned(), taking),
+        None => login.takings.remove(room_id),
+    };
+    save_retired_logins(host, slot, &retired).await
 }
 
 /// The homeserver and the stores of the session stored for `slot`, when it
@@ -1428,7 +1487,7 @@ pub(crate) async fn save_carry(
     let login = retired
         .logins
         .iter_mut()
-        .find(|login| login.stores.as_deref() == stores && login.keeps == RetiredKeeps::Keys)
+        .find(|login| login.stores.as_deref() == stores && login.keeps != RetiredKeeps::Search)
         .ok_or_else(|| BackendError::not_found("the replaced login is gone"))?;
     login.carry = Some(journal);
     save_retired_logins(host, slot, &retired).await
@@ -1437,7 +1496,8 @@ pub(crate) async fn save_carry(
 /// Deletes the keys of the replaced login `stores` of `slot`, once they were
 /// carried: the account's search index, if it is there, and the login's
 /// listing for a removal to find it, stay. Nothing, when the login is no
-/// longer listed with its keys.
+/// longer listed with its keys, or its stores stay whole for what it had not
+/// sent (`unsent`): its keys go with a later start that carried them again.
 pub(crate) async fn forget_retired_keys(
     host: &dyn Host,
     slot: &str,
@@ -1544,7 +1604,9 @@ pub(crate) async fn open_retired_keys(
 ///
 /// Before that, a start takes over what the replaced logins had not sent
 /// (`unsent`), and the stores of those it is still in (`left`) stay whole.
-/// Stores that no start could read for `RETIRED_KEYS_KEPT` are given up.
+/// Stores that no start could read for `RETIRED_KEYS_KEPT` are given up once
+/// their keys were carried (`carry`), which goes on meanwhile; of any that
+/// stayed whole, the time of the keys counts from when they no longer do.
 /// Without `left`, while the account runs, only what is no longer kept goes,
 /// and the stores of a login just replaced are left whole until the next
 /// start, as its client may still hold them.
@@ -1577,9 +1639,11 @@ async fn settle_retired(
             continue;
         }
         let holds_search = login.stores == *search;
+        // Its keys could be carried only late, and get their time for it.
+        let late = login.keys_from.is_some() && !login.keys_carried();
         let expired = login.user_id != user_id
-            || now.saturating_sub(login.retired_at) >= kept_for
-            || with_keys >= RETIRED_KEYS_MOST;
+            || now >= login.keys_until()
+            || with_keys >= RETIRED_KEYS_MOST && !late;
         if let Some(left) = left {
             login.unread_since = left
                 .is_unread(&login.stores)
@@ -1587,7 +1651,8 @@ async fn settle_retired(
         }
         let given_up = login
             .unread_since
-            .is_some_and(|since| now.saturating_sub(since) >= kept_for);
+            .is_some_and(|since| now.saturating_sub(since) >= kept_for)
+            && login.keys_carried();
         let whole = login.keeps == RetiredKeeps::All
             && login.user_id == user_id
             && left.is_none_or(|left| left.holds(&login.stores, given_up));
@@ -1597,6 +1662,13 @@ async fn settle_retired(
             _ if expired => RetiredKeeps::Search,
             _ => RetiredKeeps::Keys,
         };
+        let waited = now.saturating_sub(login.retired_at) >= kept_for;
+        if login.keeps == RetiredKeeps::All
+            && left.is_some()
+            && (whole || waited || login.keys_from.is_some())
+        {
+            login.keys_from = Some(now);
+        }
         // Only a name a login makes is used to delete: a damaged record
         // names nothing outside the slot's logins.
         if login
@@ -1615,11 +1687,14 @@ async fn settle_retired(
                 host.delete_login_stores(slot, location).await
             };
             match deleted {
-                Ok(()) => login.keeps = keeps,
+                Ok(()) => {
+                    login.keeps = keeps;
+                    login.takings.clear();
+                }
                 Err(error) => failed = Some(error),
             }
         }
-        if login.keeps != RetiredKeeps::Search && !whole {
+        if login.keeps != RetiredKeeps::Search && !whole && !late {
             with_keys += 1;
         }
         // A login with only the search index left is listed while the
@@ -1660,7 +1735,6 @@ const RETIRED_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 /// Keeps `RETIRED_KEYS_KEPT` while the account runs as `sign_in`: the keys
 /// of a replaced login go when their time is up, not at the next start.
 pub(super) async fn retired_expiry_task(host: Arc<dyn Host>, slot: String, sign_in: String) {
-    let kept_for = u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
     loop {
         let (next, soonest) = {
             let writer = session_writer(host.as_ref(), &slot);
@@ -1697,7 +1771,7 @@ pub(super) async fn retired_expiry_task(host: Arc<dyn Host>, slot: String, sign_
                     .flat_map(|retired| retired.logins)
                     // Stores still whole are the next start's to look at.
                     .filter(|login| login.keeps == RetiredKeeps::Keys)
-                    .map(|login| login.retired_at.saturating_add(kept_for))
+                    .map(|login| login.keys_until())
                     .min(),
                 Err(_) => None,
             };
@@ -1799,6 +1873,8 @@ pub(crate) async fn install_takeover(
                     keeps: RetiredKeeps::All,
                     carry: None,
                     unread_since: None,
+                    keys_from: None,
+                    takings: Default::default(),
                 })
             }
             None => takeover
@@ -1813,6 +1889,8 @@ pub(crate) async fn install_takeover(
                     keeps: RetiredKeeps::All,
                     carry: None,
                     unread_since: None,
+                    keys_from: None,
+                    takings: Default::default(),
                 }),
         };
         let mut logins = retired_logins(host, slot, Some(&takeover.user_id))
@@ -2681,7 +2759,7 @@ impl Inner {
             .restore_session(AuthSession::from(stored.auth.clone()))
             .await
             .context("restoring the session")?;
-        let left = unsent.settle(self.host.as_ref(), &client).await?;
+        let left = unsent.settle(&client).await?;
         if let Err(error) =
             settle_retired(self.host.as_ref(), &self.slot, &stored, Some(&left)).await
         {
@@ -2695,11 +2773,11 @@ impl Inner {
 
     /// Takes over what the replaced logins of the slot, whose session is
     /// `stored` now, had not sent, into the stores of `client`.
-    async fn take_over_unsent(
-        &self,
+    async fn take_over_unsent<'a>(
+        &'a self,
         client: &Client,
-        stored: &StoredSession,
-    ) -> Result<super::unsent::Taken> {
+        stored: &'a StoredSession,
+    ) -> Result<super::unsent::Taken<'a>> {
         let user_id = stored.auth.meta().user_id.as_str();
         let mut logins = retired_logins(self.host.as_ref(), &self.slot, Some(user_id))
             .await?
@@ -2712,8 +2790,12 @@ impl Inner {
                 && login.stores.as_deref().is_none_or(Stores::is_name)
         });
         logins.sort_by_key(|login| login.retired_at);
-        let stores = logins.into_iter().map(|login| login.stores).collect();
-        super::unsent::take_in(self.host.as_ref(), &self.slot, stores, client).await
+        let logins = logins
+            .into_iter()
+            .map(|login| (login.stores, login.takings))
+            .collect();
+        let slot = (&*self.slot, user_id);
+        super::unsent::take_in(self.host.as_ref(), slot, logins, client).await
     }
 
     /// Has the stores of `client` take in the account's keys a "Log in
@@ -4094,6 +4176,9 @@ impl Inner {
             active.timelines.queued_edit_failed(txn_id.as_str(), true);
         }
         active.queue_gate.waits.hold_only(queued.held_by);
+        for (room_id, order) in queued.order {
+            active.queue_gate.waits.arrange(&room_id, order);
+        }
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
         let settings = super::settings::listen(&client, &active.settings);
@@ -5967,6 +6052,18 @@ pub(super) mod tests {
         for login in &mut logins.logins {
             assert!(login.unread_since.is_some(), "tried");
             login.unread_since = Some(now_ms() - days * 24 * 60 * 60 * 1000);
+        }
+        save_retired_logins(host, "slot", &logins).await.unwrap();
+    }
+
+    /// As if the keys of the replaced logins had been carried.
+    pub(in crate::account) async fn carried(host: &dyn Host) {
+        let mut logins = recorded(host, "slot").await.expect("listed");
+        for login in &mut logins.logins {
+            login.carry = Some(crate::account::carry::Journal {
+                done: true,
+                ..Default::default()
+            });
         }
         save_retired_logins(host, "slot", &logins).await.unwrap();
     }
@@ -9439,6 +9536,8 @@ pub(super) mod tests {
             keeps: RetiredKeeps::All,
             carry: None,
             unread_since: None,
+            keys_from: None,
+            takings: Default::default(),
         }
     }
 
@@ -9584,6 +9683,8 @@ pub(super) mod tests {
             ..retired(stores, user_id, days_ago)
         };
         let (latest, older, current) = (name(), name(), name());
+        // Its stores are still whole, for what it had not sent.
+        let whole = name();
         let mut elsewhere = keeping(&name(), me, 1);
         elsewhere.homeserver = Some("https://other.example.org".to_owned());
         let mut unnamed = keeping(&name(), me, 1);
@@ -9593,7 +9694,7 @@ pub(super) mod tests {
                 keeping(&older, me, 4),
                 keeping(&name(), "@me:other.example.org", 1),
                 elsewhere,
-                retired(&name(), me, 1),
+                retired(&whole, me, 1),
                 Retired {
                     keeps: RetiredKeeps::Search,
                     ..retired(&name(), me, 1)
@@ -9617,7 +9718,24 @@ pub(super) mod tests {
         .await
         .unwrap();
         let found: Vec<_> = found.iter().map(|login| login.stores.clone()).collect();
-        assert_eq!(found, [Some(latest), Some(older)]);
+        assert_eq!(found, [Some(whole.clone()), Some(latest), Some(older)]);
+        // Carried, the whole stores stay for what is in them.
+        let carried = crate::account::carry::Journal {
+            done: true,
+            ..Default::default()
+        };
+        save_carry(host.as_ref(), "slot", Some(&whole), carried.clone())
+            .await
+            .unwrap();
+        forget_retired_keys(host.as_ref(), "slot", Some(&whole))
+            .await
+            .unwrap();
+        let listed = recorded(host.as_ref(), "slot").await.expect("listed");
+        let login = (listed.logins.iter())
+            .find(|login| login.stores.as_deref() == Some(&*whole))
+            .expect("still listed");
+        assert_eq!(login.keeps, RetiredKeeps::All);
+        assert_eq!(login.carry, Some(carried));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

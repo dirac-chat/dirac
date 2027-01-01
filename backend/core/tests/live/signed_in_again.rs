@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use dirac_core::store_key::StoreKey;
 use dirac_protocol::timeline::{EditParams, ItemParams, ReactParams, RedactParams};
 use matrix_sdk::reqwest::Method;
 
@@ -308,7 +309,38 @@ async fn there(client: &OtherClient, room_id: &str) -> Vec<Value> {
     events
 }
 
-async fn unsent_is_kept(name: &str, end: End, closed: bool) {
+/// The app on `dir`, everything it keeps there encrypted with `key`, if any.
+async fn start_keyed(dir: &std::path::PathBuf, key: &Option<StoreKey>) -> (Backend, Arc<DirHost>) {
+    wait_closed(dir).await;
+    let host = Arc::new(DirHost::new(dir, "Dirac test").with_store_key(key.clone()));
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    (backend, host)
+}
+
+/// The SDK's databases under `dir` that are not encrypted, and how many
+/// there are in all.
+fn databases(dir: &std::path::Path) -> (Vec<String>, usize) {
+    let (mut plain, mut all) = (Vec::new(), 0);
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            let (more, count) = databases(&path);
+            plain.extend(more);
+            all += count;
+        } else if path.extension().is_some_and(|end| end == "sqlite3") {
+            all += 1;
+            if std::fs::read(&path)
+                .unwrap()
+                .starts_with(b"SQLite format 3")
+            {
+                plain.push(path.display().to_string());
+            }
+        }
+    }
+    (plain, all)
+}
+
+async fn unsent_is_kept(name: &str, end: End, closed: bool, key: Option<StoreKey>) {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
@@ -317,7 +349,7 @@ async fn unsent_is_kept(name: &str, end: End, closed: bool) {
     let (proxy, way) = Way::to(&homeserver).await;
     let server = proxy.url.clone();
     let dir = data_dir(name);
-    let (backend, host) = start_with_host(&dir).await;
+    let (backend, host) = start_keyed(&dir, &key).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &server, account).await;
     let (hall, in_hall) = room(&mut ui, &me, "Hall", false).await;
@@ -340,7 +372,7 @@ async fn unsent_is_kept(name: &str, end: End, closed: bool) {
         drop((backend, host));
         wait_closed(&dir).await;
         end_it().await;
-        let backend = start(&dir).await;
+        let (backend, _) = start_keyed(&dir, &key).await;
         let ui = Ui::connect(&backend);
         (backend, ui)
     } else {
@@ -436,6 +468,11 @@ async fn unsent_is_kept(name: &str, end: End, closed: bool) {
     });
     assert!(places[0].is_some() && places[0] < places[1], "{places:?}");
 
+    if key.is_some() {
+        let (plain, all) = databases(&dir);
+        assert!(plain.is_empty() && all >= 4, "{plain:?} of {all}");
+    }
+
     drop((ui, raw));
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -443,20 +480,40 @@ async fn unsent_is_kept(name: &str, end: End, closed: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_not_sent_is_kept_when_the_session_runs_out() {
-    unsent_is_kept("unsent-run-out", End::RunOut, false).await;
+    unsent_is_kept("unsent-run-out", End::RunOut, false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_not_sent_is_kept_when_the_session_runs_out_while_closed() {
-    unsent_is_kept("unsent-run-out-closed", End::RunOut, true).await;
+    unsent_is_kept("unsent-run-out-closed", End::RunOut, true, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_not_sent_is_kept_when_signed_out_elsewhere() {
-    unsent_is_kept("unsent-signed-out", End::SignedOutElsewhere, false).await;
+    unsent_is_kept("unsent-signed-out", End::SignedOutElsewhere, false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_not_sent_is_kept_when_signed_out_elsewhere_while_closed() {
-    unsent_is_kept("unsent-signed-out-closed", End::SignedOutElsewhere, true).await;
+    unsent_is_kept(
+        "unsent-signed-out-closed",
+        End::SignedOutElsewhere,
+        true,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_not_sent_is_kept_in_encrypted_stores() {
+    let key = StoreKey::generate().ok();
+    assert!(key.is_some());
+    unsent_is_kept("unsent-encrypted", End::RunOut, false, key).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_not_sent_is_kept_in_encrypted_stores_while_closed() {
+    let key = StoreKey::generate().ok();
+    assert!(key.is_some());
+    unsent_is_kept("unsent-encrypted-closed", End::RunOut, true, key).await;
 }

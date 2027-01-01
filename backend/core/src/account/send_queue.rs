@@ -41,9 +41,9 @@ use matrix_sdk::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
         TransactionId, api::error::ErrorKind, time::Instant,
     },
-    send_queue::{GIVEN_UP, LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
+    send_queue::{GIVEN_UP, LocalEcho, LocalEchoContent, RoomSendQueueError, RoomSendQueueUpdate},
     sleep::sleep,
-    store::DependentQueuedRequestKind,
+    store::{DependentQueuedRequestKind, QueuedRequestKind},
 };
 use matrix_sdk_ui::{sync_service::State, timeline::EventSendState};
 use serde_json::Value;
@@ -99,6 +99,11 @@ pub(crate) struct RoomQueue {
     /// The messages that failed for good: each holds back what was queued
     /// after it.
     held_by: Vec<Held>,
+    /// Where something was taken over from a replaced login (`unsent`), the
+    /// messages that had failed when the account started, in the order they
+    /// go: of those taken over, the first says that it failed, and the others
+    /// wait for it.
+    order: Vec<OwnedTransactionId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,10 +325,28 @@ impl Waits {
         }
     }
 
+    /// The messages that had failed as the account started, in the order they
+    /// go, of a room with something taken over ([`RoomQueue::order`]).
+    pub(super) fn arrange(&self, room_id: &RoomId, order: Vec<OwnedTransactionId>) {
+        self.change(room_id, |queue| queue.order = order);
+    }
+
+    /// Those of them after `message`.
+    pub(super) fn behind(
+        &self,
+        room_id: &RoomId,
+        message: &TransactionId,
+    ) -> Vec<OwnedTransactionId> {
+        let order = self.of(room_id).order;
+        let after = order.iter().skip_while(|one| **one != *message).skip(1);
+        after.cloned().collect()
+    }
+
     /// The message is tried again, for the user, or left the queue (`gone`).
     fn let_go(&self, room_id: &RoomId, message: &TransactionId, gone: bool) {
         self.change(room_id, |queue| {
             queue.held_by.retain(|held| held.message != *message);
+            queue.order.retain(|one| *one != *message);
             if gone
                 && let Some(stopped) = &mut queue.stopped
                 && stopped.cause.message.as_deref() == Some(message)
@@ -685,6 +708,9 @@ pub(super) struct Queued {
     pub edits: Vec<(OwnedRoomId, EditTarget, Option<String>, Value)>,
     /// What failed for good, by room: it holds back what comes after it.
     pub held_by: HeldByRoom,
+    /// What was taken over from a replaced login, by room
+    /// ([`RoomQueue::order`]).
+    pub order: HashMap<OwnedRoomId, Vec<OwnedTransactionId>>,
     /// What was dropped for its age, which the user is told of.
     pub dropped: Vec<Lost>,
 }
@@ -857,7 +883,69 @@ pub(super) async fn prepare(client: &Client) -> Queued {
     if dropped + given_up > 0 {
         tracing::info!(dropped, given_up, "queued requests older than seven days");
     }
+    kept.order = taken_over(client, kept.held_by.keys()).await;
     kept
+}
+
+/// What failed in each of `rooms` where something was taken over from a
+/// replaced login, in the order it goes ([`RoomQueue::order`]).
+async fn taken_over(
+    client: &Client,
+    rooms: impl Iterator<Item = &OwnedRoomId>,
+) -> HashMap<OwnedRoomId, Vec<OwnedTransactionId>> {
+    let store = client.state_store();
+    let mut all = HashMap::new();
+    for room_id in rooms {
+        let requests = match store.load_send_queue_requests(room_id).await {
+            Ok(requests) => requests,
+            Err(error) => {
+                // Each then says by itself that it failed.
+                tracing::warn!(%error, "could not read the order of what was taken over");
+                continue;
+            }
+        };
+        let failed = requests.iter().filter(|request| {
+            request.error.as_ref().is_some_and(holds_room)
+                && !super::unsent::shows_nothing(&request.kind)
+        });
+        let mut order: Vec<OwnedTransactionId> = Vec::new();
+        for request in failed {
+            let message = match &request.kind {
+                QueuedRequestKind::MediaUpload { related_to, .. } => related_to,
+                _ => &request.transaction_id,
+            };
+            if !order.contains(message) {
+                order.push(message.clone());
+            }
+        }
+        let taken = |error: &QueueWedgeError| super::unsent::is_taken_over(error);
+        if (requests.iter()).any(|request| request.error.as_ref().is_some_and(taken)) {
+            all.insert(room_id.clone(), order);
+        }
+    }
+    all
+}
+
+/// Lets the messages `along` go as well, with the one before them that the
+/// user sends again: those that were taken over from a replaced login.
+pub(super) async fn retry_taken_over(room: &Room, along: &[OwnedTransactionId]) -> Result<()> {
+    if along.is_empty() {
+        return Ok(());
+    }
+    let retrying = |error: RoomSendQueueError| BackendError::internal(format!("retrying: {error}"));
+    let (echoes, _) = room.send_queue().subscribe().await.map_err(retrying)?;
+    for message in along {
+        let Some(echo) = (echoes.iter()).find(|echo| echo.transaction_id == *message) else {
+            continue;
+        };
+        let taken = matches!(&echo.content, LocalEchoContent::Event { send_error: Some(error), .. }
+            if super::unsent::is_taken_over(error));
+        if taken {
+            let handle = send_handle(echo);
+            handle.unwedge().await.map_err(retrying)?;
+        }
+    }
+    Ok(())
 }
 
 /// Lets the queue send. The SDK only knows the rooms' state as the last run
@@ -1177,6 +1265,19 @@ pub(super) fn shown_state(
             error,
             is_recoverable,
         } => {
+            // One before it says that it failed.
+            let first = queue.order.first();
+            if super::unsent::is_taken_over(&QueueWedgeError::from(&**error))
+                && first.is_some_and(|first| Some(&**first) != message)
+                && message.is_some_and(|message| queue.order.iter().any(|one| *one == *message))
+            {
+                return SendState::Waiting {
+                    since,
+                    reason: SendWaitReason::Earlier,
+                    until: None,
+                    for_homeserver: false,
+                };
+            }
             let held = message
                 .is_some_and(|message| queue.held_by.iter().any(|held| held.message == *message));
             // Refused with a web page: failed once it is known that the
@@ -1463,6 +1564,7 @@ pub(super) fn kind_without_message(event_type: &str) -> Option<DroppedSendKind> 
     }
 }
 
+#[cfg(test)]
 pub(super) fn shows_message(echo: &LocalEcho) -> bool {
     without_message(echo).is_none()
 }
@@ -1470,6 +1572,13 @@ pub(super) fn shows_message(echo: &LocalEcho) -> bool {
 /// Whether what was queued at `created_at` is too old to go by itself.
 pub(super) fn too_old(created_at: MilliSecondsSinceUnixEpoch) -> bool {
     stale(created_at, MilliSecondsSinceUnixEpoch::now())
+}
+
+/// What marks a request that was given up on for its age.
+pub(super) fn give_up() -> QueueWedgeError {
+    QueueWedgeError::GenericApiError {
+        msg: GIVEN_UP.to_owned(),
+    }
 }
 
 /// Whether a request was given up on for its age.
@@ -1490,7 +1599,7 @@ pub(super) struct Lost {
 }
 
 impl Lost {
-    fn of(room_id: &RoomId, echo: &LocalEcho, gave_up: bool) -> Option<Self> {
+    pub(super) fn of(room_id: &RoomId, echo: &LocalEcho, gave_up: bool) -> Option<Self> {
         let event_id = match &echo.content {
             LocalEchoContent::Redaction { redacts, .. } => Some(redacts.clone()),
             _ => echo_content(echo)

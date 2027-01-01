@@ -10,24 +10,29 @@
 //!    still to upload, every request with its transaction ID and what depends
 //!    on it, and what the old store knows of the room, its encryption above
 //!    all, as a clear of the cache keeps a room with something waiting.
-//! 2. [`Taken::settle`], before the queue may send: the first message in each
-//!    room's queue is marked as failed, so that it goes only when the user
-//!    sends it again, and holds back what was written after it, as any failed
-//!    message does. It is the only one the replaced device can have sent
-//!    without hearing of it. Reactions, deletions and votes show no message
-//!    and go by themselves, ahead of it. Then the room leaves the old store,
-//!    in one step.
+//!    Every message is marked as failed as it is written here: it goes only
+//!    when the user sends it again. The first of a room shows that, and the
+//!    others wait for it (`send_queue::RoomQueue`): sent again, it takes them
+//!    along, and deleted, it leaves the next to the user. Reactions, deletions
+//!    and votes show no message and go by themselves, ahead of them.
+//! 2. [`Taken::settle`], before the queue may send: a file that was uploaded
+//!    already is marked as well. Then the room leaves the old store, in one
+//!    step.
 //! 3. [`look_for_reactions`], once the account runs: a reaction that is on
 //!    the homeserver already does not go again. Some homeservers would take
 //!    it twice, and the others refuse the second as if it had failed. A
 //!    second deletion or vote changes nothing.
 //!
-//! A room's rows in the old store are therefore the record that it is not
-//! taken over yet. A start that stops anywhere before they go is followed by
-//! one that does all of it again, and passes over what it finds here: nothing
-//! was sent or deleted meanwhile, as the queue starts only afterwards. A room
-//! that could not be taken over is taken out here again, and the old stores
-//! stay whole for the next start ([`Left`]).
+//! How far each room came is noted with the replaced login ([`Taking`]): what
+//! is to be copied before anything is, and when the room is held here. The
+//! account only ever runs with rooms that are held or not here at all. So a
+//! start that stops anywhere is followed by one that does it again, and by
+//! one that cannot read the old stores any more: that one takes out what is
+//! here in part, which the old stores have whole, and holds what is here
+//! whole. From then on the user sends and deletes it here, and a later start
+//! that can read the old stores takes none of it from them again. A room that
+//! could not be copied is taken out here as well, and the old stores stay
+//! whole for the next start ([`Left`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::{sync::Arc, time::Duration};
@@ -39,6 +44,7 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, UInt,
         events::{TimelineEventType, relation::RelationType, room::MediaSource},
+        serde::Raw,
     },
     sleep::sleep,
 };
@@ -47,15 +53,16 @@ use matrix_sdk_base::{
     media::store::{DynMediaStore, IgnoreMediaRetentionPolicy, IntoMediaStore as _},
     store::{
         DependentQueuedRequest, DependentQueuedRequestKind, DynStateStore, IntoStateStore as _,
-        QueueWedgeError, QueuedRequest, QueuedRequestKind, RoomLoadSettings, room_protection_key,
-        room_required_key,
+        QueueWedgeError, QueuedRequest, QueuedRequestKind, RoomLoadSettings, SentRequestKey,
+        SerializableEventContent, room_protection_key, room_required_key,
     },
 };
 
 use dirac_protocol::BackendError;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Active, send_queue};
+use super::{Active, auth::save_taking, send_queue, timeline::replacement_of};
 use crate::{
     error::{Context, Result},
     host::{Host, Stores},
@@ -63,8 +70,22 @@ use crate::{
 
 /// Why a message taken over is marked as failed.
 const TAKEN_OVER: &str = "not sent before the account was signed in again";
+/// The priority the send queue gives what waited for an upload, once that is
+/// done: ahead of what was written meanwhile.
+const READY: usize = 10;
 /// What a reaction taken over waits for before it goes.
 const LOOKED_FOR: &str = "not yet known whether it was sent before";
+
+fn taken_over() -> QueueWedgeError {
+    QueueWedgeError::GenericApiError {
+        msg: TAKEN_OVER.to_owned(),
+    }
+}
+
+/// Whether a message waits for the user because it was taken over.
+pub(super) fn is_taken_over(error: &QueueWedgeError) -> bool {
+    matches!(error, QueueWedgeError::GenericApiError { msg } if msg == TAKEN_OVER)
+}
 
 /// Whether a request waits for [`look_for_reactions`].
 pub(super) fn is_looked_for(error: &QueueWedgeError) -> bool {
@@ -95,44 +116,69 @@ impl Left {
     }
 }
 
+/// How far the take-over of a room came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Progress {
+    /// Some of it may be here. Nothing was sent or deleted.
+    Copying,
+    /// All of it is here. Nothing was sent or deleted.
+    Whole,
+    /// It is the user's here, and no longer the old stores'.
+    Held,
+}
+
+/// One room's queue on its way from a replaced login, noted with that login.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Taking {
+    /// Every request and what depends on it.
+    rows: Vec<OwnedTransactionId>,
+    /// The files copied with them, as the media store names them in JSON.
+    files: Vec<String>,
+    progress: Progress,
+}
+
+/// The rooms of a replaced login whose take-over began and is not over.
+pub(crate) type Takings = BTreeMap<OwnedRoomId, Taking>;
+
 /// One room's queue, as taken over from a replaced login.
 struct TakenRoom {
     room_id: OwnedRoomId,
-    /// Every request and what depends on it.
-    rows: Vec<OwnedTransactionId>,
-    files: Vec<MediaRequestParameters>,
+    taking: Taking,
 }
 
-/// A replaced login's stores with something not sent in them.
+/// A replaced login with something not sent.
 struct Source {
     stores: Option<String>,
-    state: Arc<DynStateStore>,
+    /// None where it cannot be read now.
+    state: Option<Arc<DynStateStore>>,
     rooms: Vec<TakenRoom>,
 }
 
-/// Takes a room out of the old store, in one step. What was taken over is
-/// only taken out again when that store surely has it all still: where it
-/// does not say, the outer error ends the start, with both as they are.
-async fn let_go(old: &DynStateStore, room_id: &RoomId) -> Result<Result<()>> {
-    let clearing = "clearing the replaced login's send queue";
-    let Err(error) = old.remove_room(room_id).await else {
-        return Ok(Ok(()));
-    };
-    // It tidies its file afterwards, which can fail by itself.
-    let left = old
-        .load_rooms_with_unsent_requests()
-        .await
-        .context(clearing)?;
-    Ok(if left.iter().any(|room| room == room_id) {
-        Err(error).context(clearing)
-    } else {
-        Ok(())
-    })
+/// Where the take-over of a slot's replaced logins is noted.
+#[derive(Clone, Copy)]
+struct Notes<'a> {
+    host: &'a dyn Host,
+    /// The slot, and whose it is.
+    slot: (&'a str, &'a str),
 }
 
-/// What was taken over and is still in the stores it came from.
-#[derive(Default)]
-pub(super) struct Taken {
+impl Notes<'_> {
+    async fn note(&self, stores: &Option<String>, room: &TakenRoom) -> Result<()> {
+        let taking = Some(room.taking.clone());
+        save_taking(self.host, self.slot, stores, &room.room_id, taking).await
+    }
+
+    async fn forget(&self, stores: &Option<String>, room_id: &RoomId) -> Result<()> {
+        save_taking(self.host, self.slot, stores, room_id, None).await
+    }
+}
+
+/// What was taken over and is not held yet, or still in the stores it came
+/// from.
+pub(super) struct Taken<'a> {
+    notes: Notes<'a>,
     sources: Vec<Source>,
     left: Left,
 }
@@ -192,24 +238,47 @@ async fn open_media(
         .map_err(|error| store_error("opening the replaced login's files", error))
 }
 
-/// Takes over what the replaced logins `logins` of `slot`, named by their
-/// stores with the oldest first, had not sent, into the stores of `client`,
+/// Takes over what the replaced logins `logins` of a slot and its user, named
+/// by their stores with the oldest first, had not sent, into the stores of `client`,
 /// which has not restored its session yet. An error leaves nothing to start
 /// on: what could not be taken over could not be taken out again either.
-pub(super) async fn take_in(
-    host: &dyn Host,
-    slot: &str,
-    logins: Vec<Option<String>>,
+pub(super) async fn take_in<'a>(
+    host: &'a dyn Host,
+    slot: (&'a str, &'a str),
+    logins: Vec<(Option<String>, Takings)>,
     client: &Client,
-) -> Result<Taken> {
-    let mut taken = Taken::default();
-    for stores in logins {
-        let (state, rooms) = match unsent_in(host, slot, stores.as_deref()).await {
-            Ok(None) => continue,
-            Ok(Some((state, rooms))) => (state, rooms),
+) -> Result<Taken<'a>> {
+    let notes = Notes { host, slot };
+    let mut taken = Taken {
+        notes,
+        sources: Vec::new(),
+        left: Left::default(),
+    };
+    // What a login replaced since has in part, of one that has it whole.
+    let mut in_part: HashSet<OwnedTransactionId> = HashSet::new();
+    for (stores, mut takings) in logins {
+        let (state, rooms) = match unsent_in(host, slot.0, stores.as_deref()).await {
+            Ok(Some((state, rooms))) => (Some(state), rooms),
+            Ok(None) => (None, Vec::new()),
             Err(error) => {
                 tracing::warn!(%error, "could not look for what a replaced login had not sent");
-                taken.left.unread.insert(stores);
+                taken.left.unread.insert(stores.clone());
+                let mut rooms = Vec::new();
+                for (room_id, taking) in takings {
+                    let room = TakenRoom { room_id, taking };
+                    if room.taking.progress == Progress::Copying {
+                        take_out(client, &room).await?;
+                        notes.forget(&stores, &room.room_id).await?;
+                        in_part.extend(room.taking.rows);
+                    } else {
+                        rooms.push(room);
+                    }
+                }
+                taken.sources.push(Source {
+                    stores,
+                    state: None,
+                    rooms,
+                });
                 continue;
             }
         };
@@ -219,12 +288,23 @@ pub(super) async fn take_in(
             rooms: Vec::new(),
         };
         for room_id in rooms {
-            let mut room = TakenRoom {
-                room_id,
+            let taking = takings.remove(&room_id).unwrap_or(Taking {
                 rows: Vec::new(),
                 files: Vec::new(),
+                progress: Progress::Copying,
+            });
+            let mut room = TakenRoom { room_id, taking };
+            let done = match room.taking.progress {
+                Progress::Copying => false,
+                // Not copied again: the old files may be out of reach by now.
+                Progress::Whole => is_here(client, &room).await?,
+                Progress::Held => true,
             };
-            match take_room(host, slot, &source, client, &mut room).await {
+            if done {
+                source.rooms.push(room);
+                continue;
+            }
+            match take_room(notes, &source, client, &in_part, &mut room).await {
                 Ok(()) => source.rooms.push(room),
                 Err(error) => {
                     #[cfg(test)]
@@ -233,15 +313,41 @@ pub(super) async fn take_in(
                     }
                     tracing::warn!(%error, "could not take over what was not sent in a room");
                     take_out(client, &room).await?;
+                    notes.forget(&source.stores, &room.room_id).await?;
                     taken.left.unsent.insert(source.stores.clone());
                 }
             }
         }
-        if !source.rooms.is_empty() {
-            taken.sources.push(source);
+        // Those had left the old store already.
+        for room_id in takings.keys() {
+            notes.forget(&source.stores, room_id).await?;
         }
+        taken.sources.push(source);
     }
     Ok(taken)
+}
+
+/// Whether every request noted is in the stores of `client`: they may have
+/// been copied to those of a login replaced since.
+async fn is_here(client: &Client, room: &TakenRoom) -> Result<bool> {
+    let reading = "reading what was taken over";
+    let store = client.state_store();
+    let requests = store
+        .load_send_queue_requests(&room.room_id)
+        .await
+        .context(reading)?;
+    let dependents = store
+        .load_dependent_queued_requests(&room.room_id)
+        .await
+        .context(reading)?;
+    Ok(room.taking.rows.iter().all(|row| {
+        requests
+            .iter()
+            .any(|request| request.transaction_id == *row)
+            || dependents
+                .iter()
+                .any(|dependent| *dependent.own_transaction_id == **row)
+    }))
 }
 
 /// The state store of a replaced login and the rooms something waits in.
@@ -262,7 +368,7 @@ async fn unsent_in(
 
 /// Whether a request shows no message of its own: a reaction, a deletion, a
 /// vote or the end of a poll.
-fn shows_nothing(kind: &QueuedRequestKind) -> bool {
+pub(super) fn shows_nothing(kind: &QueuedRequestKind) -> bool {
     match kind {
         QueuedRequestKind::Redaction { .. } => true,
         QueuedRequestKind::MediaUpload { .. } => false,
@@ -370,34 +476,122 @@ fn with_edits(
     (requests, left)
 }
 
-/// Copies one room's queue into the stores of `client`, and names in `room`
-/// what it is about to write before it does.
+/// The edits of messages sent already that were about to be queued, as the
+/// requests they are, each where it was written: queued by the SDK, they
+/// would go ahead of everything. Nothing else of `dependents` changes.
+fn with_edits_of_sent(
+    requests: &mut Vec<QueuedRequest>,
+    dependents: Vec<DependentQueuedRequest>,
+) -> Result<Vec<DependentQueuedRequest>> {
+    let mut left = Vec::new();
+    for dependent in dependents {
+        let event_id = (dependent.parent_key.clone()).and_then(SentRequestKey::into_event_id);
+        let (
+            DependentQueuedRequestKind::EditEvent {
+                new_content,
+                extra_content,
+            },
+            Some(event_id),
+        ) = (&dependent.kind, event_id)
+        else {
+            left.push(dependent);
+            continue;
+        };
+        let (content, event_type) = new_content.raw();
+        let reading = "reading an edit that was not sent";
+        let mut content: Value = content.deserialize_as().context(reading)?;
+        if let Some(fields) = content.as_object_mut() {
+            fields.remove("m.relates_to");
+            for (key, value) in extra_content.iter().flatten() {
+                if key != "m.relates_to" && key != "m.new_content" {
+                    fields.entry(key).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        let edit = replacement_of(
+            &content,
+            event_id.as_str(),
+            Some(Value::Object(Default::default())),
+        )?;
+        let edit = serde_json::value::to_raw_value(&edit).context(reading)?;
+        let at = requests
+            .iter()
+            .position(|request| request.created_at > dependent.created_at)
+            .unwrap_or(requests.len());
+        requests.insert(
+            at,
+            QueuedRequest {
+                kind: SerializableEventContent::from_raw(
+                    Raw::from_json(edit),
+                    event_type.to_owned(),
+                )
+                .into(),
+                transaction_id: dependent.own_transaction_id.into(),
+                error: None,
+                priority: 0,
+                created_at: dependent.created_at,
+            },
+        );
+    }
+    Ok(left)
+}
+
+/// Copies one room's queue into the stores of `client`, without what is
+/// `in_part` elsewhere. What it is about to write is in `room`, and noted,
+/// before it does.
 async fn take_room(
-    host: &dyn Host,
-    slot: &str,
+    notes: Notes<'_>,
     source: &Source,
     client: &Client,
+    in_part: &HashSet<OwnedTransactionId>,
     room: &mut TakenRoom,
 ) -> Result<()> {
+    let (host, slot) = (notes.host, notes.slot.0);
     let reading = "reading the replaced login's send queue";
     let writing = "taking over the replaced login's send queue";
-    let (old, new) = (&source.state, client.state_store());
-    let room_id = &*room.room_id;
-    let requests = old
+    let new = client.state_store();
+    let Some(old) = &source.state else {
+        return Err(BackendError::internal("the replaced login is not open"));
+    };
+    let room_id = &*room.room_id.clone();
+    let mut requests = old
         .load_send_queue_requests(room_id)
         .await
         .context(reading)?;
-    let dependents = old
+    let mut dependents = old
         .load_dependent_queued_requests(room_id)
         .await
         .context(reading)?;
-    let (requests, dependents) = with_edits(requests, dependents);
+    requests.retain(|request| !in_part.contains(&request.transaction_id));
+    dependents.retain(|dependent| !in_part.contains(&*dependent.own_transaction_id));
+    let (mut requests, dependents) = with_edits(requests, dependents);
+    let dependents = with_edits_of_sent(&mut requests, dependents)?;
 
-    room.files = files_of(&requests, &dependents);
+    let files = files_of(&requests, &dependents);
+    room.taking = Taking {
+        rows: requests
+            .iter()
+            .map(|request| request.transaction_id.clone())
+            .chain(
+                dependents
+                    .iter()
+                    .map(|dependent| (*dependent.own_transaction_id).to_owned()),
+            )
+            .collect(),
+        files: files
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<std::result::Result<_, _>>()
+            .context("naming a file that was not sent")?,
+        progress: Progress::Copying,
+    };
+    notes.note(&source.stores, room).await?;
+    #[cfg(test)]
+    hooks::stop_at(host, "noted").await?;
     let mut missing = HashSet::new();
-    if !room.files.is_empty() {
+    if !files.is_empty() {
         let media = open_media(host, slot, source.stores.as_deref()).await?;
-        for file in &room.files {
+        for file in &files {
             let Some(content) = media
                 .get_media_content(file)
                 .await
@@ -437,18 +631,10 @@ async fn take_room(
         )
         .collect();
 
-    room.rows = requests
-        .iter()
-        .map(|request| request.transaction_id.clone())
-        .chain(
-            dependents
-                .iter()
-                .map(|dependent| (*dependent.own_transaction_id).to_owned()),
-        )
-        .collect();
     // What shows no message goes ahead of every message: none of them, marked
     // as failed, holds it back.
     let ahead = requests.iter().map(|request| request.priority).max();
+    let ahead = ahead.map_or(READY, |most| most.max(READY));
     let (mut first, then): (Vec<_>, Vec<_>) = requests
         .into_iter()
         .partition(|request| shows_nothing(&request.kind));
@@ -465,10 +651,19 @@ async fn take_room(
             request.error
         };
         QueuedRequest {
-            priority: ahead.unwrap_or(request.priority),
+            priority: ahead,
             error,
             ..request
         }
+    });
+    // Every message waits for the user.
+    let then = then.into_iter().map(|request| {
+        let error = match request.error {
+            error if !send_queue::goes_by_itself(error.as_ref()) => error,
+            _ if send_queue::too_old(request.created_at) => Some(send_queue::give_up()),
+            _ => Some(taken_over()),
+        };
+        QueuedRequest { error, ..request }
     });
     for request in first.chain(then) {
         let error = match (&request.kind, request.error) {
@@ -523,6 +718,10 @@ async fn take_room(
             .context(writing)?;
         }
     }
+    room.taking.progress = Progress::Whole;
+    notes.note(&source.stores, room).await?;
+    #[cfg(test)]
+    hooks::stop_at(host, "whole").await?;
     Ok(())
 }
 
@@ -556,7 +755,7 @@ async fn take_room_info(old: &DynStateStore, new: &DynStateStore, room_id: &Room
 async fn take_out(client: &Client, room: &TakenRoom) -> Result<()> {
     let undoing = "taking out what was taken over in part";
     let store = client.state_store();
-    for row in &room.rows {
+    for row in &room.taking.rows {
         store
             .remove_send_queue_request(&room.room_id, row)
             .await
@@ -566,188 +765,201 @@ async fn take_out(client: &Client, room: &TakenRoom) -> Result<()> {
             .await
             .context(undoing)?;
     }
-    for file in &room.files {
+    for file in &room.taking.files {
+        let file = serde_json::from_str::<MediaRequestParameters>(file).context(undoing)?;
         client
             .media_store()
             .lock()
             .await
             .map_err(|error| store_error(undoing, error))?
-            .remove_media_content(file)
+            .remove_media_content(&file)
             .await
             .map_err(|error| store_error(undoing, error))?;
     }
     Ok(())
 }
 
-impl Taken {
+impl Taken<'_> {
     /// Marks what was taken over as not sent, and takes it out of the stores
     /// it came from, once the session of `client` is restored and before its
     /// queue may send. Returns the logins whose stores must stay.
-    pub(super) async fn settle(self, host: &dyn Host, client: &Client) -> Result<Left> {
-        let Self { sources, mut left } = self;
-        if !sources.is_empty() {
+    pub(super) async fn settle(self, client: &Client) -> Result<Left> {
+        let Self {
+            notes,
+            sources,
+            mut left,
+        } = self;
+        if sources.iter().any(|source| !source.rooms.is_empty()) {
             // A queue opened while the whole queue is enabled starts to send.
             client.send_queue().set_enabled(false).await;
         }
         let mut rooms = 0;
-        for source in sources {
-            for room in source.rooms {
-                let settled = async {
-                    hold(client, &room).await?;
-                    #[cfg(test)]
-                    hooks::stop_at(host, "held").await?;
-                    Ok(())
-                }
-                .await;
-                let settled = match settled {
-                    Ok(()) => let_go(&*source.state, &room.room_id).await?,
-                    Err(error) => Err(error),
-                };
-                match settled {
-                    Ok(()) => rooms += 1,
-                    Err(error) => {
-                        #[cfg(test)]
-                        if hooks::stopped(&error) {
-                            return Err(error);
-                        }
-                        tracing::warn!(%error, "could not settle what was not sent in a room");
+        for Source {
+            stores,
+            state,
+            rooms: taken,
+        } in sources
+        {
+            for mut room in taken {
+                if room.taking.progress != Progress::Held {
+                    if let Err(error) = hold(client, &room).await {
+                        tracing::warn!(%error, "could not hold what was not sent in a room");
                         take_out(client, &room).await?;
-                        left.unsent.insert(source.stores.clone());
+                        notes.forget(&stores, &room.room_id).await?;
+                        left.unsent.insert(stores.clone());
+                        continue;
                     }
+                    room.taking.progress = Progress::Held;
+                    notes.note(&stores, &room).await?;
+                    rooms += 1;
                 }
+                #[cfg(test)]
+                hooks::stop_at(notes.host, "held").await?;
+                let Some(old) = &state else {
+                    continue;
+                };
+                if let Err(error) = old.remove_room(&room.room_id).await {
+                    // The next start does it, or finds it done.
+                    tracing::warn!(%error, "could not clear a replaced login's send queue");
+                    left.unsent.insert(stores.clone());
+                    continue;
+                }
+                notes.forget(&stores, &room.room_id).await?;
             }
         }
         if rooms > 0 {
             tracing::info!(rooms, "took over what a replaced login had not sent");
         }
         #[cfg(test)]
-        hooks::stop_at(host, "settled").await?;
-        #[cfg(not(test))]
-        let _ = host;
+        hooks::stop_at(notes.host, "settled").await?;
         Ok(left)
     }
 }
 
-/// Marks as failed the first message a room's queue would send of what was
-/// taken over, unless it waits for the user already.
+/// Marks a file taken over whose turn it is as failed, like every message:
+/// its event, or the upload after its thumbnail's, has no request yet, and
+/// would go ahead of everything once the queue starts.
 async fn hold(client: &Client, room: &TakenRoom) -> Result<()> {
-    let marking = "marking what was not sent";
+    let marking = "marking a file that was not sent";
     let store = client.state_store();
-    let ours = |request: &QueuedRequest| room.rows.contains(&request.transaction_id);
-    let requests = store
-        .load_send_queue_requests(&room.room_id)
+    let rows = &room.taking.rows;
+    let ready: Vec<_> = store
+        .load_dependent_queued_requests(&room.room_id)
         .await
-        .context(marking)?;
-    let head = requests
-        .iter()
-        .find(|request| ours(request) && !shows_nothing(&request.kind));
-    if head.is_some_and(|head| {
-        head.error.is_some() && !send_queue::goes_by_itself(head.error.as_ref())
-    }) {
-        return Ok(());
-    }
-    let marked: HashSet<_> = requests
-        .iter()
-        .filter(|request| send_queue::given_up(request.error.as_ref()))
-        .map(|request| request.transaction_id.clone())
-        .collect();
-    let too_old = match (client.get_room(&room.room_id), head) {
-        (Some(known), head) => {
-            // The message the request is for: of a file, its event.
-            let message = head.map(|head| match &head.kind {
-                QueuedRequestKind::MediaUpload { related_to, .. } => related_to.clone(),
-                _ => head.transaction_id.clone(),
-            });
-            let (echoes, _) = known
-                .send_queue()
-                .subscribe()
-                .await
-                .map_err(|error| store_error(marking, error))?;
-            let echo = echoes.iter().find(|echo| {
-                send_queue::shows_message(echo)
-                    && match &message {
-                        Some(message) => echo.transaction_id == *message,
-                        // Its upload had just ended.
-                        None => room.rows.contains(&echo.transaction_id),
-                    }
-            });
-            match echo {
-                Some(echo) => {
-                    let handle = send_queue::send_handle(echo);
-                    if !handle
-                        .give_up()
-                        .await
-                        .map_err(|error| store_error(marking, error))?
-                    {
-                        return Err(BackendError::internal(
-                            "a message that was not sent could not be marked",
-                        ));
-                    }
-                    send_queue::too_old(handle.created_at)
-                }
-                None if head.is_none() => return Ok(()),
-                None => false,
+        .context(marking)?
+        .into_iter()
+        .filter(|dependent| {
+            dependent.parent_key.is_some()
+                && rows
+                    .iter()
+                    .any(|row| **row == *dependent.own_transaction_id)
+        })
+        .filter_map(|dependent| match dependent.kind {
+            DependentQueuedRequestKind::FinishUpload { .. } => {
+                Some(dependent.own_transaction_id.into())
             }
-        }
-        (None, None) => return Ok(()),
-        (None, Some(_)) => false,
-    };
-    if too_old {
+            DependentQueuedRequestKind::UploadFileOrThumbnail { related_to, .. } => {
+                Some(related_to)
+            }
+            _ => None,
+        })
+        .collect();
+    if ready.is_empty() {
         return Ok(());
     }
-    // Not for its age: it is marked with the reason it has. A file's row may
-    // be new.
-    let now = store
-        .load_send_queue_requests(&room.room_id)
-        .await
-        .context(marking)?;
-    let given_up = now.iter().filter(|request| {
-        send_queue::given_up(request.error.as_ref()) && !marked.contains(&request.transaction_id)
-    });
-    let mut rows: Vec<_> = given_up.map(|request| &request.transaction_id).collect();
-    if rows.is_empty() {
-        rows.extend(head.map(|head| &head.transaction_id));
-    }
-    for row in rows {
-        let error = QueueWedgeError::GenericApiError {
-            msg: TAKEN_OVER.to_owned(),
-        };
-        store
-            .update_send_queue_request_status(&room.room_id, row, Some(error))
+    let failed = || BackendError::internal("a file that was not sent could not be marked");
+    let known = client.get_room(&room.room_id).ok_or_else(failed)?;
+    for message in ready {
+        let message: OwnedTransactionId = message;
+        let (echoes, _) = known
+            .send_queue()
+            .subscribe()
+            .await
+            .map_err(|error| store_error(marking, error))?;
+        let echo = (echoes.iter())
+            .find(|echo| echo.transaction_id == message)
+            .ok_or_else(failed)?;
+        let handle = send_queue::send_handle(echo);
+        let marked = handle.give_up().await;
+        if !marked.map_err(|error| store_error(marking, error))? {
+            return Err(failed());
+        }
+        if send_queue::too_old(handle.created_at) {
+            continue;
+        }
+        // Not for its age: it is marked with the reason it has.
+        let requests = store
+            .load_send_queue_requests(&room.room_id)
             .await
             .context(marking)?;
+        for request in requests {
+            let of_it = request.transaction_id == message
+                || matches!(&request.kind, QueuedRequestKind::MediaUpload { related_to, .. }
+                    if *related_to == message);
+            if of_it && send_queue::given_up(request.error.as_ref()) {
+                store
+                    .update_send_queue_request_status(
+                        &room.room_id,
+                        &request.transaction_id,
+                        Some(taken_over()),
+                    )
+                    .await
+                    .context(marking)?;
+            }
+        }
     }
     Ok(())
 }
 
-/// How long to wait at least, and at most, before the homeserver is asked
-/// again about what it did not answer.
-const ASK_AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)];
+/// How long to wait before the homeserver is asked again about what it did
+/// not answer: the first time, and at most.
+const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const ASK_AGAIN_LONGEST: Duration = Duration::from_secs(300);
+
+/// How often it is asked before a reaction is given up: nothing else of its
+/// room goes until then.
+const ASKED_AT_MOST: usize = 3;
 
 /// Asks the homeserver about every reaction taken over, and lets go those it
-/// does not have. Ends when none is left.
+/// does not have. The user is told of those it does not answer about, which
+/// are not sent. Ends when none is left.
 pub(super) async fn look_for_reactions(active: Arc<Active>) {
-    let mut wait = ASK_AGAIN[0];
-    loop {
-        match look(&active).await {
-            Ok(true) => return,
-            Ok(false) => {}
+    let mut wait = ASK_AGAIN;
+    for asked in 1.. {
+        let silent = match look(&active, asked >= ASKED_AT_MOST).await {
+            Ok(Asked::All) => return,
+            Ok(left) => left == Asked::Silent,
             Err(error) => {
                 tracing::warn!(%error, "could not look for the reactions taken over");
+                false
             }
-        }
+        };
         sleep(wait).await;
-        wait = (wait * 2).min(ASK_AGAIN[1]);
-        // Not while there is no connection.
-        active.client.next_sync_response().await;
+        wait = (wait * 2).min(ASK_AGAIN_LONGEST);
+        if silent {
+            // Not while there is no connection.
+            active.client.next_sync_response().await;
+        }
     }
 }
 
-/// Looks for each reaction once. Says whether none is left to look for.
-async fn look(active: &Active) -> Result<bool> {
+/// What came of asking for every reaction once.
+#[derive(PartialEq)]
+enum Asked {
+    /// None is left to ask for.
+    All,
+    /// The homeserver was too busy to say, of one at least.
+    Busy,
+    /// Nobody answered, of one at least.
+    Silent,
+}
+
+/// Looks for each reaction once. Asked for the `last` time, one without an
+/// answer is dropped.
+async fn look(active: &Active, last: bool) -> Result<Asked> {
     let reading = "reading the send queue";
     let store = active.client.state_store();
-    let mut all = true;
+    let mut asked = Asked::All;
     for room_id in store
         .load_rooms_with_unsent_requests()
         .await
@@ -767,12 +979,20 @@ async fn look(active: &Active) -> Result<bool> {
                 continue;
             };
             let sent = match is_there(&room, &event_id, &key).await {
-                Ok(sent) => sent,
+                Ok(sent) => Some(sent),
                 // It has no such message, or does not say: it decides.
-                Err(error) if answered(&error) => false,
+                Err(error) if answered(&error) => Some(false),
+                Err(error) if last => {
+                    tracing::warn!(%error, "gave up on a reaction nobody answers about");
+                    None
+                }
                 Err(error) => {
                     tracing::debug!(%error, "could not ask for a reaction");
-                    all = false;
+                    if error.as_client_api_error().is_none() {
+                        asked = Asked::Silent;
+                    } else if asked == Asked::All {
+                        asked = Asked::Busy;
+                    }
                     continue;
                 }
             };
@@ -788,16 +1008,22 @@ async fn look(active: &Active) -> Result<bool> {
             };
             let handle = send_queue::send_handle(echo);
             let going = "letting a reaction go";
-            if sent {
-                let gone = handle.abort().await;
-                gone.map_err(|error| store_error(going, error))?;
-            } else {
+            if sent == Some(false) {
                 let goes = handle.unwedge().await;
                 goes.map_err(|error| store_error(going, error))?;
+                continue;
+            }
+            let gone = handle.abort().await;
+            let gone = gone.map_err(|error| store_error(going, error))?;
+            if gone
+                && sent.is_none()
+                && let Some(lost) = send_queue::Lost::of(&room_id, echo, true)
+            {
+                send_queue::tell_dropped(active, lost);
             }
         }
     }
-    Ok(all)
+    Ok(asked)
 }
 
 /// Whether the homeserver answered, other than that it is busy or takes no
@@ -870,13 +1096,21 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    use dirac_protocol::{
+        session::DroppedSendKind,
+        timeline::{SendState, SendWaitReason},
+    };
     use matrix_sdk::{
-        ruma::{MilliSecondsSinceUnixEpoch, events::AnyMessageLikeEventContent, serde::Raw},
+        ruma::{
+            MilliSecondsSinceUnixEpoch, OwnedMxcUri, events::AnyMessageLikeEventContent, serde::Raw,
+        },
         send_queue::{LocalEcho, LocalEchoContent},
     };
     use matrix_sdk_base::store::{
-        ChildTransactionId, FinishUploadThumbnailInfo, SerializableEventContent,
+        ChildTransactionId, FinishUploadThumbnailInfo, SentMediaInfo, SentRequestKey,
+        SerializableEventContent,
     };
+    use matrix_sdk_ui::timeline::EventSendState;
     use serde_json::json;
 
     use super::*;
@@ -884,12 +1118,16 @@ mod tests {
         account::{
             AccountBackend, Phase,
             auth::{
-                RETIRED_KEYS_KEPT,
-                tests::{replace_login, replaced_days_ago, signed_in, start_on, unread_for_days},
+                RETIRED_KEYS_KEPT, retired_keys,
+                tests::{
+                    carried, replace_login, replaced_days_ago, signed_in, start_on, unread_for_days,
+                },
             },
             fake,
         },
         host::native::DirHost,
+        store_conversion::{encrypt_folder, open_database},
+        store_key::StoreKey,
     };
 
     const HALL: &str = "!hall:example.org";
@@ -1117,8 +1355,28 @@ mod tests {
             Self::on(answer).await
         }
 
+        /// The same, with everything it keeps encrypted with `key` once the
+        /// app closed.
+        async fn keyed(key: &StoreKey) -> Self {
+            let replaced = Self::new().await;
+            encrypt_folder(&replaced.dir, key).expect("encrypted");
+            let host = DirHost::new(&replaced.dir, "Dirac test").with_store_key(Some(key.clone()));
+            Self {
+                host: Arc::new(host),
+                ..replaced
+            }
+        }
+
         async fn on(
             answer: impl Fn(&fake::Received) -> Option<(u16, Value)> + Send + Sync + 'static,
+        ) -> Self {
+            Self::after(answer, write).await
+        }
+
+        /// The same, having written what `write` does.
+        async fn after(
+            answer: impl Fn(&fake::Received) -> Option<(u16, Value)> + Send + Sync + 'static,
+            write: impl AsyncFnOnce(&Active),
         ) -> Self {
             let (account, active, dir, log) = signed_in(answer).await;
             // Nothing of it goes out before the app closes.
@@ -1166,7 +1424,7 @@ mod tests {
         }
 
         async fn wait_sent(&self, count: usize) -> Vec<String> {
-            for _ in 0..400 {
+            for _ in 0..800 {
                 if self.sent().len() >= count {
                     break;
                 }
@@ -1220,12 +1478,62 @@ mod tests {
         Some(error.to_string())
     }
 
-    async fn retry(active: &Active, room: &str) {
+    /// Sends the message `id` again, as the user does.
+    async fn retry(active: &Active, room: &str, id: &str) {
         let echoes = echoes(active, room).await;
-        send_queue::send_handle(&echoes[0])
-            .unwedge()
-            .await
-            .expect("tried again");
+        let echo = (echoes.iter())
+            .find(|echo| *echo.transaction_id == *id)
+            .expect("there");
+        let room_id = RoomId::parse(room).unwrap();
+        let along = active.queue_gate.waits.behind(&room_id, id.into());
+        let handle = send_queue::send_handle(echo);
+        handle.unwedge().await.expect("tried again");
+        let room = active.client.get_room(&room_id).unwrap();
+        send_queue::retry_taken_over(&room, &along).await.unwrap();
+    }
+
+    /// How each message of a room stands, as the timeline says it.
+    async fn states(active: &Active, room: &str) -> Vec<(String, &'static str)> {
+        let room_id = RoomId::parse(room).unwrap();
+        let mut states = Vec::new();
+        for echo in echoes(active, room).await {
+            let LocalEchoContent::Event { send_error, .. } = &echo.content else {
+                continue;
+            };
+            if !send_queue::shows_message(&echo) {
+                continue;
+            }
+            let state = match send_error {
+                Some(error) => EventSendState::SendingFailed {
+                    error: Arc::new(matrix_sdk::Error::SendQueueWedgeError(Box::new(
+                        error.clone(),
+                    ))),
+                    is_recoverable: false,
+                },
+                None => EventSendState::NotSentYet { progress: None },
+            };
+            let handle = send_queue::send_handle(&echo);
+            let since = handle.created_at.0.into();
+            let queue = active.queue_gate.waits.of(&room_id);
+            let shown = send_queue::shown_state(&state, since, Some(&echo.transaction_id), &queue);
+            let shown = match shown {
+                SendState::Failed { .. } => "failed",
+                SendState::Waiting {
+                    reason: SendWaitReason::Earlier,
+                    ..
+                } => "waits",
+                _ => "goes",
+            };
+            states.push((echo.transaction_id.to_string(), shown));
+        }
+        states
+    }
+
+    /// The same, as the test writes it.
+    fn standing(of: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
+        of.iter()
+            .map(|(id, state)| ((*id).to_owned(), *state))
+            .collect()
     }
 
     /// Everything is there once, in the order written; what shows no message
@@ -1236,15 +1544,30 @@ mod tests {
         assert_eq!(ahead, ["deletion", "reaction", "vote"], "by themselves");
         assert_eq!(
             shown(&echoes(active, HALL).await),
-            [("first".to_owned(), failed()), ("second".to_owned(), None)]
+            [
+                ("first".to_owned(), failed()),
+                ("second".to_owned(), failed())
+            ]
+        );
+        assert_eq!(
+            states(active, HALL).await,
+            standing(&[("first", "failed"), ("second", "waits")])
         );
         assert_eq!(
             shown(&echoes(active, YARD).await),
             [
-                ("edit".to_owned(), None),
-                ("uploaded".to_owned(), None),
+                ("edit".to_owned(), failed()),
+                ("uploaded".to_owned(), failed()),
                 ("event".to_owned(), failed())
             ]
+        );
+        assert_eq!(
+            states(active, YARD).await,
+            standing(&[
+                ("edit", "waits"),
+                ("uploaded", "waits"),
+                ("event", "failed")
+            ])
         );
         assert_eq!(
             active.timelines.sent_content("first").expect("kept")["body"],
@@ -1260,19 +1583,10 @@ mod tests {
         }
         assert!(replaced.trimmed(), "{:?}", list(&replaced.old));
 
-        retry(active, HALL).await;
+        retry(active, HALL, "first").await;
         let sent = replaced.wait_sent(5).await;
         assert_eq!(sent[3..], ["first", "second"], "{sent:?}");
-        // The picture's row is the one that failed.
-        let yard = echoes(active, YARD).await;
-        let picture = yard
-            .iter()
-            .find(|echo| *echo.transaction_id == *"event")
-            .unwrap();
-        send_queue::send_handle(picture)
-            .unwedge()
-            .await
-            .expect("tried again");
+        retry(active, YARD, "event").await;
         let sent = replaced.wait_sent(8).await;
         assert_eq!(
             sent[5..],
@@ -1288,6 +1602,29 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Waits until the database `which` of a closed account is closed too,
+    /// which happens a moment later.
+    async fn closed(dir: &Path, which: &str) {
+        let start = dir.join(which);
+        let open = || {
+            // Where the system does not list them, a moment has to do.
+            let files = std::fs::read_dir("/proc/self/fd").ok()?;
+            let mut files = files.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok());
+            Some(files.any(|file| {
+                file.to_string_lossy()
+                    .starts_with(&*start.to_string_lossy())
+            }))
+        };
+        for _ in 0..200 {
+            match open() {
+                Some(true) => sleep(Duration::from_millis(50)).await,
+                Some(false) => return,
+                None => return sleep(Duration::from_secs(1)).await,
+            }
+        }
+        panic!("still open: {:?}", list(dir));
     }
 
     fn days_kept() -> u64 {
@@ -1322,7 +1659,7 @@ mod tests {
     /// twice.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stopped_at_any_step_nothing_is_lost_or_there_twice() {
-        for step in ["files", "request", "held", "settled"] {
+        for step in STEPS {
             let replaced = Replaced::new().await;
             replaced.host.save(hooks::STOP, step).await.unwrap();
             let (account, phase) = replaced.start().await;
@@ -1335,6 +1672,170 @@ mod tests {
 
             let (account, active) = replaced.started().await;
             all_is_there(&replaced, &active).await;
+            drop(active);
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(&replaced.dir);
+        }
+    }
+
+    const STEPS: [&str; 6] = ["noted", "files", "request", "whole", "held", "settled"];
+
+    /// A start that stopped, then one that cannot read the old stores, or
+    /// only not their files, then one that can: nothing goes by itself but
+    /// what shows no message, what the user sends and deletes in between is
+    /// not there again, and everything else is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopped_and_then_not_readable_nothing_goes_by_itself_or_twice() {
+        for (step, which) in STEPS
+            .into_iter()
+            .flat_map(|step| [(step, "matrix-sdk-state"), (step, "matrix-sdk-media")])
+        {
+            let case = format!("{step}, without {which}");
+            let replaced = Replaced::new().await;
+            replaced.host.save(hooks::STOP, step).await.unwrap();
+            let (account, phase) = replaced.start().await;
+            assert!(!matches!(phase, Phase::Active(_)), "{case}: not stopped");
+            drop(phase);
+            account.shutdown().await;
+            drop(account);
+            closed(&replaced.old, which).await;
+
+            let aside = replaced.dir.join("aside");
+            std::fs::create_dir(&aside).unwrap();
+            for name in list(&replaced.old) {
+                if name.starts_with(which) {
+                    std::fs::rename(replaced.old.join(&name), aside.join(&name)).unwrap();
+                }
+            }
+            let unreadable = replaced.old.join(format!("{which}.sqlite3"));
+            std::fs::create_dir(&unreadable).unwrap();
+
+            let (account, active) = replaced.started().await;
+            let quiet = Duration::from_millis(1500);
+            sleep(quiet).await;
+            let acts = ["deletion", "reaction", "vote"];
+            let sent = replaced.sent();
+            assert!(
+                sent.iter().all(|id| acts.contains(&&**id)),
+                "{case}: {sent:?}"
+            );
+            // What is here is the user's: they delete one and send the rest.
+            let mut deleted = false;
+            for room in [HALL, YARD] {
+                if active
+                    .client
+                    .get_room(&RoomId::parse(room).unwrap())
+                    .is_none()
+                {
+                    continue;
+                }
+                let here = echoes(&active, room).await;
+                if let Some(second) = here.iter().find(|echo| *echo.transaction_id == *"second") {
+                    deleted = send_queue::send_handle(second).abort().await.unwrap();
+                    assert!(deleted, "{case}");
+                }
+                retry_all(&active, room).await;
+            }
+            sleep(quiet).await;
+            drop(active);
+            account.shutdown().await;
+            drop(account);
+            closed(&replaced.old, which).await;
+
+            if unreadable.exists() {
+                std::fs::remove_dir(&unreadable).unwrap();
+                for name in list(&aside) {
+                    std::fs::rename(aside.join(&name), replaced.old.join(&name)).unwrap();
+                }
+            } else {
+                // All of it was here whole before, its files too.
+                let whole = which == "matrix-sdk-media" && matches!(step, "held" | "settled");
+                assert!(whole && replaced.trimmed(), "{case}");
+            }
+            let (account, active) = replaced.started().await;
+            sleep(quiet).await;
+            for room in [HALL, YARD] {
+                retry_all(&active, room).await;
+            }
+            sleep(quiet).await;
+            let mut sent = replaced.sent();
+            sent.sort();
+            let mut all = vec![
+                "deletion", "edit", "event", "first", "reaction", "second", "uploaded", "vote",
+            ];
+            if deleted {
+                all.retain(|id| *id != "second");
+            }
+            assert_eq!(sent, all, "{case}");
+            assert!(replaced.trimmed(), "{case}: {:?}", list(&replaced.old));
+            drop(active);
+            account.shutdown().await;
+            let _ = std::fs::remove_dir_all(&replaced.dir);
+        }
+    }
+
+    /// Sends what failed in a room again, if anything did.
+    async fn retry_all(active: &Active, room: &str) {
+        for echo in echoes(active, room).await {
+            let failed = match &echo.content {
+                LocalEchoContent::Event { send_error, .. } => send_error.is_some(),
+                _ => false,
+            };
+            if failed && send_queue::shows_message(&echo) {
+                let handle = send_queue::send_handle(&echo);
+                handle.unwedge().await.expect("tried again");
+            }
+        }
+    }
+
+    /// A file that was uploaded, or whose thumbnail was, as the app closed
+    /// waits for the user like any message, and what was written after it
+    /// waits behind it; what shows no message does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_uploaded_already_does_not_go_by_itself() {
+        for uploaded in ["thumbnail", "picture"] {
+            let replaced = Replaced::after(answer, async |active| {
+                write(active).await;
+                let store = active.client.state_store();
+                let yard = RoomId::parse(YARD).unwrap();
+                for id in ["thumbnail", "picture"] {
+                    let uri = OwnedMxcUri::from(format!("mxc://example.org/{id}"));
+                    store
+                        .mark_dependent_queued_requests_as_ready(
+                            &yard,
+                            id.into(),
+                            SentRequestKey::Media(SentMediaInfo {
+                                file: MediaSource::Plain(uri),
+                                thumbnail: None,
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                    store
+                        .remove_send_queue_request(&yard, id.into())
+                        .await
+                        .unwrap();
+                    // The upload of the picture had a request of its own.
+                    store
+                        .remove_dependent_queued_request(&yard, &id.to_owned().into())
+                        .await
+                        .unwrap();
+                    if id == uploaded {
+                        break;
+                    }
+                }
+            })
+            .await;
+            let (account, active) = replaced.started().await;
+            let mut ahead = replaced.wait_sent(3).await;
+            ahead.sort();
+            assert_eq!(ahead, ["deletion", "reaction", "vote"], "{uploaded}");
+            let here = shown(&echoes(&active, YARD).await);
+            assert!(here.iter().all(|(_, error)| *error == failed()), "{here:?}");
+            assert_eq!(here.len(), 3, "{uploaded}: {here:?}");
+            retry(&active, YARD, "event").await;
+            let sent = replaced.wait_sent(6).await;
+            assert_eq!(sent[3..], ["event", "edit", "uploaded"], "{uploaded}");
             drop(active);
             account.shutdown().await;
             let _ = std::fs::remove_dir_all(&replaced.dir);
@@ -1383,10 +1884,71 @@ mod tests {
         account.shutdown().await;
         drop(account);
 
-        // The keys' time is not up, so that they stay once the rest went.
-        replaced_days_ago(replaced.host.as_ref(), 1).await;
         std::fs::remove_dir(&files).unwrap();
         std::fs::rename(&aside, &files).unwrap();
+        let (account, active) = replaced.started().await;
+        all_is_there(&replaced, &active).await;
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&replaced.dir);
+    }
+
+    /// The databases in `dir`, by name: what a start finds of a login's.
+    fn databases(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        list(dir)
+            .into_iter()
+            .filter(|name| name.ends_with(".sqlite3"))
+            .map(|name| {
+                let bytes = std::fs::read(dir.join(&name)).unwrap();
+                (name, bytes)
+            })
+            .collect()
+    }
+
+    /// The same where the stores are encrypted, the old ones and the new.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_not_sent_is_taken_over_between_encrypted_stores() {
+        let replaced = Replaced::keyed(&StoreKey::generate().unwrap()).await;
+        let old = databases(&replaced.old);
+        for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-media.sqlite3"] {
+            assert!(!old[name].starts_with(b"SQLite format 3"), "{name}");
+        }
+        let (account, active) = replaced.started().await;
+        all_is_there(&replaced, &active).await;
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&replaced.dir);
+    }
+
+    /// Old stores that the key does not open stay as they are, byte for byte,
+    /// while the account runs; what is in them is there once they open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn encrypted_stores_without_their_key_stay_as_they_are() {
+        let key = StoreKey::generate().unwrap();
+        let replaced = Replaced::keyed(&key).await;
+        let readable = databases(&replaced.old);
+        let other = StoreKey::generate().unwrap().sdk_stores();
+        for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-media.sqlite3"] {
+            let path = replaced.old.join(name);
+            std::fs::remove_file(&path).unwrap();
+            let database = open_database(&path, Some(&other)).expect("made");
+            database
+                .execute_batch("CREATE TABLE kept (id INTEGER)")
+                .unwrap();
+        }
+        let unreadable = databases(&replaced.old);
+        for _ in 0..2 {
+            let (account, active) = replaced.started().await;
+            let store = active.client.state_store();
+            let rooms = store.load_rooms_with_unsent_requests().await.unwrap();
+            assert!(rooms.is_empty(), "{rooms:?}");
+            drop(active);
+            account.shutdown().await;
+            assert!(databases(&replaced.old) == unreadable, "changed");
+        }
+        for (name, bytes) in &readable {
+            std::fs::write(replaced.old.join(name), bytes).unwrap();
+        }
         let (account, active) = replaced.started().await;
         all_is_there(&replaced, &active).await;
         drop(active);
@@ -1410,6 +1972,11 @@ mod tests {
         let stays = async || {
             let (account, active) = replaced.started().await;
             assert!(replaced.whole(), "{:?}", list(&replaced.old));
+            // Its keys are carried meanwhile.
+            let host = replaced.host.as_ref();
+            let me = "@me:example.org";
+            let keys = retired_keys(host, "slot", me, "https://example.org", None).await;
+            assert_eq!(keys.unwrap().len(), 1, "its keys are out of reach");
             drop(active);
             account.shutdown().await;
         };
@@ -1418,8 +1985,140 @@ mod tests {
         unread_for_days(replaced.host.as_ref(), days_kept() - 1).await;
         stays().await;
         unread_for_days(replaced.host.as_ref(), days_kept() + 1).await;
+        // Not before its keys were carried.
+        stays().await;
+        carried(replaced.host.as_ref()).await;
         let (account, active) = replaced.started().await;
         assert!(!state.exists(), "{:?}", list(&replaced.old));
+        assert!(replaced.old.join("matrix-sdk-crypto.sqlite3").exists());
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&replaced.dir);
+    }
+
+    /// Deleting the first of a room sends nothing: the next stands there as
+    /// not sent, and waits for the user. What they write now waits behind it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleting_the_first_leaves_the_next_to_the_user() {
+        let replaced = Replaced::new().await;
+        let (account, active) = replaced.started().await;
+        replaced.wait_sent(3).await;
+        let first = echoes(&active, HALL).await.remove(0);
+        assert_eq!(*first.transaction_id, *"first");
+        assert!(send_queue::send_handle(&first).abort().await.unwrap());
+        let hall = active
+            .client
+            .get_room(&RoomId::parse(HALL).unwrap())
+            .expect("the room is known");
+        let text = json!({ "msgtype": "m.text", "body": "new" });
+        let handle = hall
+            .send_queue()
+            .send_raw(
+                Raw::from_json(serde_json::value::to_raw_value(&text).unwrap()),
+                "m.room.message".to_owned(),
+            )
+            .await
+            .unwrap();
+        let new = handle.transaction_id().to_string();
+        assert_eq!(replaced.wait_sent(4).await.len(), 3, "something went");
+        assert_eq!(
+            states(&active, HALL).await,
+            standing(&[("second", "failed"), (&new, "waits")])
+        );
+        retry(&active, HALL, "second").await;
+        assert_eq!(replaced.wait_sent(5).await[3..], ["second".to_owned(), new]);
+        drop((first, handle, hall));
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&replaced.dir);
+    }
+
+    /// An edit of a message sent before, about to be queued as the app
+    /// closed, stands where it was written, and waits for the user.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edit_of_a_sent_message_does_not_go_ahead() {
+        let replaced = Replaced::after(answer, async |active| {
+            write(active).await;
+            let store = active.client.state_store();
+            let hall = RoomId::parse(HALL).unwrap();
+            let QueuedRequestKind::Event { content, .. } = text("better") else {
+                unreachable!()
+            };
+            store
+                .save_dependent_queued_request(
+                    &hall,
+                    "sent".into(),
+                    ChildTransactionId::from("better".to_owned()),
+                    hours_ago(2),
+                    DependentQueuedRequestKind::EditEvent {
+                        new_content: content.clone(),
+                        extra_content: None,
+                    },
+                )
+                .await
+                .unwrap();
+            store
+                .mark_dependent_queued_requests_as_ready(
+                    &hall,
+                    "sent".into(),
+                    SentRequestKey::Event {
+                        event_id: OwnedEventId::try_from("$sent").unwrap(),
+                        event: content.clone().into_raw().0,
+                        event_type: "m.room.message".to_owned(),
+                    },
+                )
+                .await
+                .unwrap();
+        })
+        .await;
+        let (account, active) = replaced.started().await;
+        assert_eq!(replaced.wait_sent(4).await.len(), 3, "the edit went");
+        assert_eq!(
+            states(&active, HALL).await,
+            standing(&[
+                ("better", "failed"),
+                ("first", "waits"),
+                ("second", "waits")
+            ])
+        );
+        let edit = active.timelines.sent_content("better").expect("kept");
+        assert_eq!(edit["m.relates_to"]["event_id"], "$sent");
+        assert_eq!(edit["m.new_content"]["body"], "better");
+        retry(&active, HALL, "better").await;
+        let sent = replaced.wait_sent(6).await;
+        assert_eq!(sent[3..], ["better", "first", "second"]);
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&replaced.dir);
+    }
+
+    /// A reaction the homeserver does not answer about is not asked about for
+    /// ever, as what is written after it waits for it: it is not sent, and
+    /// the user is told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reaction_nobody_answers_about_is_given_up() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let replaced = Replaced::on({
+            let asked = asked.clone();
+            move |received| {
+                if received.path.contains("/relations/") {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    return Some((502, json!({})));
+                }
+                answer(received)
+            }
+        })
+        .await;
+        let (account, active) = replaced.started().await;
+        let mut ahead = replaced.wait_sent(3).await;
+        ahead.sort();
+        assert_eq!(ahead, ["deletion", "vote"]);
+        assert!(asked.load(Ordering::SeqCst) >= ASKED_AT_MOST);
+        let told = active.dropped.get();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].what, DroppedSendKind::Reaction);
+        retry(&active, HALL, "first").await;
+        assert_eq!(replaced.wait_sent(4).await[2..], ["first", "second"]);
         drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&replaced.dir);

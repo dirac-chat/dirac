@@ -428,7 +428,6 @@ async fn carry_all(active: &super::Active, host: &dyn crate::host::Host, slot: &
         .wait_for_e2ee_initialization_tasks()
         .await;
     let destination = NewDevice(active);
-    let kept_for = u64::try_from(super::auth::RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
     for login in logins {
         let stores = login.stores.as_deref();
         let Some(source) = super::auth::open_retired_keys(host, slot, stores).await? else {
@@ -441,7 +440,7 @@ async fn carry_all(active: &super::Active, host: &dyn crate::host::Host, slot: &
             let _ = source.close().await;
             continue;
         };
-        let until = login.retired_at.saturating_add(kept_for);
+        let until = login.keys_until();
         let mut journal = login.carry.clone().unwrap_or_default();
         let carried = loop {
             if !wait_until_verified_under(&destination, &anchor, until).await {
