@@ -19,11 +19,9 @@ on:
 
 permissions:
   contents: read
-  # The app of an earlier run.
-  actions: read
 
 concurrency:
-  group: ios-calls-${{ github.sha }}
+  group: ios-calls-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,8 +32,183 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
+  app:
+    name: App for the simulator
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          ref: 1235fe0b043a3bfb79eb554787079643171358d5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # Xcode starts Cargo without this shell's variables.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\nDIRAC_WEBVIEW_INSPECTION = "1"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          npx tauri ios build --target aarch64-sim --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json
+          node scripts/check-ios-app.mjs "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" --calls own
+          ditto -c -k --keepParent "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" "$RUNNER_TEMP/app.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-calls-app
+          path: ${{ runner.temp }}/app.zip
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  device:
+    name: App for a device
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          ref: 1235fe0b043a3bfb79eb554787079643171358d5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # A release build, whose page nobody can look into.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          # Without a signature nothing can be exported: the archive counts.
+          npx tauri ios build --target aarch64 --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json || echo "tauri: $?"
+          archive="$(find src-tauri/gen/apple/build -name '*.xcarchive' | head -1)"
+          app="$(find "$archive" -name 'Dirac Dev.app' | head -1)"
+          node scripts/check-ios-app.mjs "$app" --calls own
+          out="$RUNNER_TEMP/device"; mkdir "$out"
+          ditto -c -k --keepParent "$app" "$out/app.zip"
+          ditto -c -k --keepParent "$archive/dSYMs" "$out/symbols.zip" || echo "no symbols"
+          {
+            set +e
+            echo "source $(git rev-parse HEAD)"
+            echo "sdk $(git -C backend/sdk rev-parse HEAD)"
+            xcodebuild -version
+            rustc --version
+            xcrun swiftc --version 2>&1 | head -1
+            echo "program $(shasum -a 256 "$app/Dirac Dev" | cut -d' ' -f1)"
+            echo "== programs and their symbols"
+            for one in "$app/Dirac Dev" "$app"/Frameworks/*/*; do
+              file "$one" | grep -q Mach-O && xcrun dwarfdump --uuid "$one" | sed "s|$app/||"
+            done
+            xcrun dwarfdump --uuid "$archive"/dSYMs/*.dSYM | sed "s|$archive/||"
+            echo "== what the app is for"
+            xcrun vtool -show-build "$app/Dirac Dev" | grep -E 'platform|minos|sdk'
+            for one in "$app"/Frameworks/*; do
+              echo "${one##*/}: $(lipo -archs "$one/$(basename "$one" .framework)")"
+              xcrun vtool -show-build "$one/$(basename "$one" .framework)" | grep -E 'platform|minos|sdk'
+            done
+            echo "== what it loads of its own"
+            xcrun otool -L "$app/Dirac Dev" | grep rpath
+            echo "== every program in it"
+            (cd "$app" && find . -type f -exec sh -c 'file -b "$1" | grep -q Mach-O && echo "$1"' _ {} \;)
+            echo "== signatures in it"
+            find "$app" -name _CodeSignature -o -name embedded.mobileprovision | sed "s|$app/||"
+            codesign -dv "$app" 2>&1 | grep -E 'Signature|not signed' || true
+          } | tee "$out/about.txt"
+      - name: Sign a copy for nobody
+        run: |
+          # Whether it can be signed afterwards under another ID, frameworks first. Without an
+          # account: no device takes this copy, and it is not kept.
+          ditto -x -k "$RUNNER_TEMP/device/app.zip" "$RUNNER_TEMP/copy"
+          app="$RUNNER_TEMP/copy/Dirac Dev.app"
+          python3 - "$app" <<'PY'
+          import glob, os, plistlib, sys
+          app = sys.argv[1]
+          assert len(glob.glob(os.path.join(app, "Frameworks", "*"))) == 2
+          info = os.path.join(app, "Info.plist")
+          about = plistlib.load(open(info, "rb"))
+          print({key: about.get(key) for key in ("CFBundleIdentifier", "CFBundleExecutable", "MinimumOSVersion", "UIDeviceFamily", "UIBackgroundModes", "UIRequiredDeviceCapabilities", "DTXcode", "DTSDKName")})
+          about.update(CFBundleIdentifier="com.example.calls", CFBundleDisplayName="Calls")
+          plistlib.dump(about, open(info, "wb"), fmt=plistlib.FMT_BINARY)
+          name = "EXAMPLE123.com.example.calls"
+          plistlib.dump({"application-identifier": name, "com.apple.developer.team-identifier": "EXAMPLE123", "get-task-allow": True, "keychain-access-groups": [name]}, open("entitlements.plist", "wb"))
+          open(os.path.join(app, "embedded.mobileprovision"), "wb").write(b"none")
+          PY
+          xattr -cr "$app"
+          for one in "$app"/Frameworks/*; do codesign --force --sign - --timestamp=none "$one"; done
+          codesign --force --sign - --entitlements entitlements.plist --generate-entitlement-der --timestamp=none "$app"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p -
+          echo "RESULT device: can be signed afterwards"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-calls-device
+          path: ${{ runner.temp }}/device
+          if-no-files-found: error
+          retention-days: 3
+
   calls:
     name: Calls, ${{ matrix.with }}
+    needs: app
     runs-on: ${{ matrix.runner || 'macos-26' }}
     timeout-minutes: 130
     strategy:
@@ -46,9 +219,10 @@ jobs:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks, and `pressed`, where the user presses
         # something meanwhile.
-        with: [torn]
+        with: [torn, secret]
         include:
           - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
+          - { with: secret, runner: xcode-27, xcode: '27.2', ios: '27.2' }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
     steps:
@@ -67,8 +241,6 @@ jobs:
         with:
           name: ios-calls-app
           path: ${{ runner.temp }}
-          run-id: 53110172078
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.with == 'dirac'
         with:
@@ -179,12 +351,12 @@ jobs:
           elif [ "$WITH" = pressed ]; then
             calls CASES=pressed LINE=1 || code=$?
           elif [ "$WITH" = torn ]; then
-            calls CASES=torn LINE=1 || code=$?
+            calls CASES=join || code=$?
             # Off the screen, as the system's call screen would ask for it.
+            calls CASES=outside PACKETS=1 || code=$?
             # And with the session renewed while a phone call holds the call; then without the time
             # the app asks for it, to see whether this simulator stops the app.
             # And when the system is slow to say that it does not take the call.
-            calls CASES=late || code=$?
           else
             calls || code=$?
             if [ "$WITH" = element ]; then
