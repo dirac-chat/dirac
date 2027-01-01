@@ -4,6 +4,7 @@ import type { AccountManagement, DeletionLook } from '../../../../backend/protoc
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { UiaStep } from '../../../components/uia';
 import { useKeptRead } from '../../../hooks/useKeptRead';
+import { MeantPresses } from '../../../hooks/useMeantPress';
 import { openExternalUrlOnceKnown } from '../../../utils/desktop';
 import { getMxIdServer } from '../../../utils/matrix';
 import { RecoveryDialog } from '../../recovery/RecoveryDialogs';
@@ -94,7 +95,7 @@ function Ask({
         <Act disabled={busy} onClick={onClose}>
           Cancel
         </Act>
-        <Act submit tone="Critical" busy={busy}>
+        <Act acts submit tone="Critical" busy={busy}>
           Delete account
         </Act>
       </Acts>
@@ -326,7 +327,8 @@ export function DeleteAccount({ onClose }: { onClose: () => void }) {
       icon={Icons.Delete}
       tone="Critical"
     >
-      {shown}
+      {/* Another window or the homeserver can change what is shown. */}
+      <MeantPresses offered={step.t}>{shown}</MeantPresses>
     </RecoveryDialog>
   );
 }

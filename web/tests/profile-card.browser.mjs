@@ -7,6 +7,7 @@ import { drawnPicture } from './support/drawnPicture.mjs';
 import { eventually, mainViewSuite } from './support/mainView.mjs';
 import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { unevenButtons } from './support/unevenButtons.mjs';
+import { pressAsItComes } from './support/pressAsItComes.mjs';
 
 const ADA = '@ada:example.org';
 const BRAM = '@bram:example.org';
@@ -341,6 +342,25 @@ await mainViewSuite((check) => {
     await card(view).getByText('Asked to join Harbor Plans', { exact: true }).waitFor();
     await act(view, 'Invite');
     await card(view).getByText('Invited to Harbor Plans', { exact: true }).waitFor();
+  });
+
+  check('a press made before its menu changed blocks nobody', { at }, async (view) => {
+    await view.world('setVouch', BRAM, { hasIdentity: true, verified: true });
+    await open(view, 'Bram Tenfold');
+    await menuOf(view, 'Bram Tenfold');
+    assert.equal(await view.page.getByRole('menuitem', { name: 'Verify…' }).count(), 0);
+    await settle(view);
+    // What can be done about them is known late, and pushes the rest down.
+    await pressAsItComes(
+      view.page,
+      'Block',
+      `window.world.setVouch('${BRAM}', { hasIdentity: true, verified: false })`,
+      'Verify…'
+    );
+    await view.page.waitForTimeout(400);
+    assert.deepEqual(await view.asked('user.ignore'), []);
+    await view.page.getByRole('menuitem', { name: 'Block', exact: true }).click();
+    await view.askedFor('user.ignore', { userIds: [BRAM] });
   });
 
   check('blocking, mentions and media are done at once', { at }, async (view) => {

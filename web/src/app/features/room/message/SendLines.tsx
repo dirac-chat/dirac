@@ -130,19 +130,19 @@ function Failed({ roomId, item, state, onRetry, onCancel }: FailedProps) {
     <div className={classNames(css.Told, css.Critical)} data-send-state="failed">
       <Warned>{held ? held.text : failedText(state.reason, remove, edit)}</Warned>
       <span className={css.Acts}>
-        {held ? (
-          // On a phone it comes where Cancel or Retry was.
-          <MeantPresses comes offered={held.userIds}>
+        {/* They come where others were, and go where the messages around them push them. */}
+        <MeantPresses comes offered={held ? held.userIds : [item.id]}>
+          {held ? (
             <Act acts onClick={held.sendAnyway} busy={held.busy}>
               Send Anyway
             </Act>
-          </MeantPresses>
-        ) : (
-          <Act onClick={onRetry}>Retry</Act>
-        )}
-        <Act onClick={onCancel} busy={held?.busy}>
-          {remove === 'delete' ? 'Delete' : 'Cancel'}
-        </Act>
+          ) : (
+            <Act onClick={onRetry}>Retry</Act>
+          )}
+          <Act acts={remove === 'delete'} onClick={onCancel} busy={held?.busy}>
+            {remove === 'delete' ? 'Delete' : 'Cancel'}
+          </Act>
+        </MeantPresses>
       </span>
       {held?.problem && (
         <Text as="span" size="T200" role="alert">

@@ -9,6 +9,7 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png, say, updatedFrom } from './support/homeserver.mjs';
 import { flipSetting } from './support/openSettings.mjs';
 import { invitePerson } from './support/invitePeople.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -1058,7 +1059,7 @@ const run = async () => {
   await page.waitForTimeout(2000);
   assert.ok((await keptTexts()).includes('meet at the north gate'), 'deleted without a press');
   // "Sign In Again" keeps the account's data; removing it deletes the text.
-  await waiting.getByRole('button', { name: 'Remove from This Device' }).click();
+  await pressSettled(waiting.getByRole('button', { name: 'Remove from This Device' }));
   const ended = page.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended

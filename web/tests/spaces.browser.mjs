@@ -9,6 +9,7 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { closeSettings, openPage, settingsOf } from './support/openSettings.mjs';
 import { inviteField, invitePerson } from './support/invitePeople.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -226,7 +227,7 @@ const run = async (page) => {
 
   // A room is taken out of the space.
   await button('Options for Galley', card(galley)).click();
-  await option('Remove from Fleet').click();
+  await pressSettled(option('Remove from Fleet'));
   await card(galley).waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => (await child(fleet, galley))?.via === undefined, PATIENCE);
 

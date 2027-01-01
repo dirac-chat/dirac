@@ -17,17 +17,21 @@ import {
   toRem,
 } from 'folds';
 import { PopOut } from '../../components/popout';
+import { ACT } from '../../hooks/useMeantPress';
 import { stopPropagation } from '../../utils/keyboard';
 
 /** One thing a menu does. */
 export function Option({
   icon,
   critical,
+  acts,
   children,
   onClick,
 }: {
   icon: IconSrc;
   critical?: boolean;
+  /** It does something for good at once: see `useMeantPress`. */
+  acts?: boolean;
   children: ReactNode;
   onClick: () => void;
 }) {
@@ -40,6 +44,7 @@ export function Option({
       fill="None"
       before={<Icon size="100" src={icon} />}
       onClick={onClick}
+      {...(acts ? ACT : undefined)}
     >
       <Text as="span" size="T300" truncate style={{ flexGrow: 1 }}>
         {children}

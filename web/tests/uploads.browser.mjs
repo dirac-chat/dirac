@@ -13,6 +13,7 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
 import { teardown } from './support/teardown.mjs';
 import { uploadGate } from './support/uploadGate.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const upstream = process.env.DIRAC_TEST_HOMESERVER;
@@ -849,7 +850,7 @@ const run = async (first) => {
     setTimeout(resolve, 3000);
   });
   assert.deepEqual(await withBody('behind the file'), [], 'the text overtook the failed file');
-  await refused.getByRole('button', { name: 'Delete' }).click();
+  await pressSettled(refused.getByRole('button', { name: 'Delete' }));
   await refused.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => (await withBody('behind the file')).length === 1);
   assert.deepEqual(await withBody('too big to send'), []);

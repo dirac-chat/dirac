@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import { Icons } from 'folds';
-import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { useOwnPermissions, useRoomDetails, useRoomsDetails } from '../../hooks/useRoomDetails';
+import { MeantPresses } from '../../hooks/useMeantPress';
 import { InvitePeople } from '../invite-people';
 import { LeavePrompt } from '../../components/leave-prompt';
 import type { Doing } from '../preferences/useAct';
@@ -18,13 +19,20 @@ function Prepare({ roomId }: { roomId: string }) {
   return null;
 }
 
-function InviteOption({ roomId, onClick }: { roomId: string; onClick: () => void }) {
-  const permissions = useOwnPermissions(useRoomDetails(roomId));
-  if (!permissions.action('invite')) return null;
+/** What the menu offers, which can come or go while it is open: whether people may be invited is read then. */
+function Choices({
+  roomId,
+  joined,
+  children,
+}: {
+  roomId: string;
+  joined: boolean;
+  children: (mayInvite: boolean) => ReactNode;
+}) {
+  const details = useRoomsDetails(joined ? [roomId] : []).get(roomId);
+  const mayInvite = useOwnPermissions(details).action('invite');
   return (
-    <Option icon={Icons.UserPlus} onClick={onClick}>
-      Invite people
-    </Option>
+    <MeantPresses offered={JSON.stringify([joined, mayInvite])}>{children(mayInvite)}</MeantPresses>
   );
 }
 
@@ -63,57 +71,69 @@ export function EntryMenu({
         onNear={() => setNear(true)}
       >
         {(then) => (
-          <>
-            <OptionGroup>
-              {joined && sidebar && (
-                <Option
-                  icon={sidebar.has ? Icons.Minus : Icons.Plus}
-                  onClick={then(() => doing.run(() => sidebar.put(!sidebar.has)))}
-                >
-                  {sidebar.has ? 'Remove from sidebar' : 'Add to sidebar'}
-                </Option>
-              )}
-              {joined && <InviteOption roomId={roomId} onClick={then(() => setPrompt('invite'))} />}
-              {joined && (
-                <Option icon={Icons.Setting} onClick={then(() => openSettings({ room: roomId }))}>
-                  {space ? 'Space settings' : 'Room settings'}
-                </Option>
-              )}
-              {mayList && (
-                <>
-                  <Option
-                    icon={Icons.Flag}
-                    onClick={then(() =>
-                      doing.run(() => acts.suggest(parentId, roomId, !suggested))
-                    )}
-                  >
-                    {suggested ? 'Stop suggesting' : `Suggest ${space ? 'space' : 'room'}`}
-                  </Option>
-                  <Option
-                    critical
-                    icon={Icons.Cross}
-                    onClick={then(() => doing.run(() => acts.remove(parentId, roomId)))}
-                  >
-                    Remove from {acts.nameOf(parentId)}
-                  </Option>
-                </>
-              )}
-            </OptionGroup>
-            {joined && (
+          <Choices roomId={roomId} joined={joined}>
+            {(mayInvite) => (
               <>
-                <OptionLine />
                 <OptionGroup>
-                  <Option
-                    critical
-                    icon={Icons.ArrowGoLeft}
-                    onClick={then(() => setPrompt('leave'))}
-                  >
-                    {space ? 'Leave space' : 'Leave room'}
-                  </Option>
+                  {joined && sidebar && (
+                    <Option
+                      icon={sidebar.has ? Icons.Minus : Icons.Plus}
+                      onClick={then(() => doing.run(() => sidebar.put(!sidebar.has)))}
+                    >
+                      {sidebar.has ? 'Remove from sidebar' : 'Add to sidebar'}
+                    </Option>
+                  )}
+                  {joined && mayInvite && (
+                    <Option icon={Icons.UserPlus} onClick={then(() => setPrompt('invite'))}>
+                      Invite people
+                    </Option>
+                  )}
+                  {joined && (
+                    <Option
+                      icon={Icons.Setting}
+                      onClick={then(() => openSettings({ room: roomId }))}
+                    >
+                      {space ? 'Space settings' : 'Room settings'}
+                    </Option>
+                  )}
+                  {mayList && (
+                    <>
+                      <Option
+                        icon={Icons.Flag}
+                        onClick={then(() =>
+                          doing.run(() => acts.suggest(parentId, roomId, !suggested))
+                        )}
+                      >
+                        {suggested ? 'Stop suggesting' : `Suggest ${space ? 'space' : 'room'}`}
+                      </Option>
+                      <Option
+                        acts
+                        critical
+                        icon={Icons.Cross}
+                        onClick={then(() => doing.run(() => acts.remove(parentId, roomId)))}
+                      >
+                        Remove from {acts.nameOf(parentId)}
+                      </Option>
+                    </>
+                  )}
                 </OptionGroup>
+                {joined && (
+                  <>
+                    <OptionLine />
+                    <OptionGroup>
+                      <Option
+                        critical
+                        icon={Icons.ArrowGoLeft}
+                        onClick={then(() => setPrompt('leave'))}
+                      >
+                        {space ? 'Leave space' : 'Leave room'}
+                      </Option>
+                    </OptionGroup>
+                  </>
+                )}
               </>
             )}
-          </>
+          </Choices>
         )}
       </OptionsButton>
       {prompt === 'invite' && <InvitePeople roomId={roomId} requestClose={closePrompt} />}

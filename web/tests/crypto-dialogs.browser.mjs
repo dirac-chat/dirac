@@ -28,6 +28,8 @@
 
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
+import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
+import { placeOf, pressTwice } from './support/pressTwice.mjs';
 
 const base =
   process.env.CRYPTO_DIALOGS_TEST_URL ?? process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8099';
@@ -230,7 +232,7 @@ try {
   await reset.evaluate(() =>
     window.cryptoDialogs.session({ resetProgress: 'unconfirmed', resetId: 7 })
   );
-  await reset.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await pressSettled(reset.getByRole('button', { name: 'Try Again' }), PATIENCE);
   await waitingFor(reset, 'crypto.cancelReset');
   // Another window canceled it, or started another one: nothing starts.
   await answer(reset, 'crypto.cancelReset', null, {
@@ -239,7 +241,7 @@ try {
   });
   await reset.getByText('replaced meanwhile, in another window').waitFor(PATIENCE);
   assert.equal(await reset.evaluate(() => window.cryptoDialogs.resetAsked), false);
-  await reset.getByRole('button', { name: 'Try Again' }).click();
+  await pressSettled(reset.getByRole('button', { name: 'Try Again' }));
   await waitingFor(reset, 'crypto.cancelReset');
   await answer(reset, 'crypto.cancelReset', null);
   await reset.getByText('The reset dialog is open.').waitFor(PATIENCE);
@@ -257,7 +259,17 @@ try {
     key: { recoveryKey: 'EsTa bcde fghi jklm', change: 'staged-key' },
   });
   await finish.getByText('This key was shown before').waitFor(PATIENCE);
-  await finish.getByRole('button', { name: 'Discard the New Key' }).click();
+  // The second press of a double click is not the answer to what it asks.
+  const discard = finish.getByRole('button', { name: 'Discard the New Key' });
+  await discard.click(PATIENCE);
+  const asks = 'Discard the new Recovery Key?';
+  await finish.getByText('You can finish setting up recovery later').waitFor(PATIENCE);
+  const answerAt = await placeOf(discard);
+  await finish.getByRole('button', { name: 'Back', exact: true }).click();
+  await finish.getByText('This key was shown before').waitFor(PATIENCE);
+  await pressTwice(finish, discard, { under: [asks, answerAt] });
+  await finish.getByText('You can finish setting up recovery later').waitFor(PATIENCE);
+  assert.deepEqual(await callsOf(finish, 'crypto.dropRecoveryKey'), []);
   await finish.getByRole('button', { name: 'Discard the New Key' }).click(PATIENCE);
   await waitingFor(finish, 'crypto.dropRecoveryKey');
   await answer(finish, 'crypto.dropRecoveryKey', null, {
@@ -288,6 +300,28 @@ try {
   assert.equal(await unreadable.getByRole('button', { name: 'Delete Backup' }).count(), 0);
   await closeChecked(unreadable);
 
+  // --- The backup is read while the window is open: a press made before
+  // that deletes nothing, nor does one made before it was another backup.
+  const late = await open('delete');
+  const plan = (version) => ({ kind: 'delete', version, publicKey: `key-${version}` });
+  const answers = (method, value) =>
+    `window.cryptoDialogs.answer('${method}', ${JSON.stringify(value)})`;
+  await waitingFor(late, 'crypto.backupDeletionPlan');
+  await pressAsItComes(late, 'Delete Backup', answers('crypto.backupDeletionPlan', plan('5')));
+  await late.waitForTimeout(400);
+  assert.deepEqual(await callsOf(late, 'crypto.deleteBackup'), []);
+  await pressSettled(late.getByRole('button', { name: 'Delete Backup' }));
+  await waitingFor(late, 'crypto.deleteBackup');
+  await pressAsItComes(
+    late,
+    'Delete Backup',
+    answers('crypto.deleteBackup', { kind: 'changed', now: plan('6') })
+  );
+  await late.getByText('Your backup changed after you confirmed.', { exact: false }).waitFor();
+  await late.waitForTimeout(400);
+  assert.equal((await callsOf(late, 'crypto.deleteBackup')).length, 1);
+  await closeChecked(late);
+
   // --- A delete whose answer was lost, and a read after it that failed.
   const reread = await open('delete');
   await waitingFor(reread, 'crypto.backupDeletionPlan');
@@ -296,7 +330,7 @@ try {
     version: '4',
     publicKey: 'backup-public-key',
   });
-  await reread.getByRole('button', { name: 'Delete Backup' }).click(PATIENCE);
+  await pressSettled(reread.getByRole('button', { name: 'Delete Backup' }), PATIENCE);
   await waitingFor(reread, 'crypto.deleteBackup');
   await answer(reread, 'crypto.deleteBackup', null, NETWORK);
   await waitingFor(reread, 'crypto.backupDeletionPlan');

@@ -3,6 +3,7 @@ import { Box, Button, Dialog, Overlay, OverlayBackdrop, Text, config } from 'fol
 import { OverlayCenter } from './OverlayCenter';
 import { DialogTrap } from './DialogTrap';
 import type { RestartLoses } from '../state/updateCarry';
+import { ACT, MeantPresses } from '../hooks/useMeantPress';
 import { DIALOG_START } from '../utils/dialogFocus';
 
 const QUESTIONS: Record<RestartLoses, string> = {
@@ -39,9 +40,12 @@ export function RestartQuestion({ loses, answer }: RestartQuestionProps) {
                 >
                   <Text size="B400">Keep waiting</Text>
                 </Button>
-                <Button variant="Critical" onClick={() => answer(true)}>
-                  <Text size="B400">Restart anyway</Text>
-                </Button>
+                {/* It is asked once the backend was, a while after the press on Restart. */}
+                <MeantPresses comes offered={loses}>
+                  <Button variant="Critical" onClick={() => answer(true)} {...ACT}>
+                    <Text size="B400">Restart anyway</Text>
+                  </Button>
+                </MeantPresses>
               </Box>
             </Box>
           </Dialog>

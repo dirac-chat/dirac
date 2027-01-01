@@ -26,6 +26,7 @@ import {
   settingRow,
   settingsOf,
 } from './support/openSettings.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -335,7 +336,7 @@ const run = async () => {
     algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
     auth_data: { public_key: OTHER_KEY, signatures: {} },
   });
-  await deletion.getByRole('button', { name: 'Delete Backup' }).click();
+  await pressSettled(deletion.getByRole('button', { name: 'Delete Backup' }));
   const changed = second.locator('[data-testid="delete-message-backup"][data-phase="changed"]');
   await changed.getByText(`backup ${swapped.version}`, { exact: false }).waitFor(PATIENCE);
   assert.equal((await outside.get('/room_keys/version')).version, swapped.version);
@@ -343,7 +344,7 @@ const run = async () => {
   // Confirmed again, it is deleted. Recovery, its key and the account's
   // backup setting stay as they were, and the setting is off: no device
   // makes a new backup.
-  await changed.getByRole('button', { name: 'Delete Backup' }).click();
+  await pressSettled(changed.getByRole('button', { name: 'Delete Backup' }));
   const deleted = second.locator('[data-testid="delete-message-backup"][data-phase="deleted"]');
   await deleted
     .getByText('Deleted. Message backup is off, so no device makes a new one.')
@@ -378,7 +379,7 @@ const run = async () => {
   const again = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
   await again.getByText(`backup ${ours}`, { exact: false }).waitFor(PATIENCE);
   await outside.del(`/room_keys/version/${ours}`);
-  await again.getByRole('button', { name: 'Delete Backup' }).click();
+  await pressSettled(again.getByRole('button', { name: 'Delete Backup' }));
   const none = second.locator('[data-testid="delete-message-backup"][data-phase="none"]');
   await none.getByText('No message backup to delete.', { exact: false }).waitFor(PATIENCE);
   await none.getByText('Close', { exact: true }).click();
@@ -480,7 +481,7 @@ const run = async () => {
     .getByText(/^You’ve been signed out of .+ on this device\. Sign in again to continue\.$/)
     .waitFor(PATIENCE);
   await waiting.getByRole('button', { name: 'Sign In Again' }).waitFor(PATIENCE);
-  await waiting.getByRole('button', { name: 'Remove from This Device' }).click();
+  await pressSettled(waiting.getByRole('button', { name: 'Remove from This Device' }));
   const ended = first.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended

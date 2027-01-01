@@ -13,6 +13,8 @@ import {
   picture,
   words,
 } from './support/composer.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
+import { pressTwice } from './support/pressTwice.mjs';
 
 const ADA = '@ada:example.org';
 const relatesTo = ({ replyTo, threadRoot, content }) => ({
@@ -490,9 +492,24 @@ composerSuite((check) => {
     await eventually(() => composer.waiting(), [['The first', WAITS, 'Put back', 'Delete']]);
     await composer.holds('The second');
     // Only this throws it away.
-    await view.button('Delete').click();
+    await pressSettled(view.button('Delete'));
     await eventually(() => composer.waiting(), []);
     await composer.holds('The second');
+  });
+
+  check('a press made for what stood there deletes none', {}, async (composer, view) => {
+    await composer.open('Attic');
+    await view.world('refuse', 'timeline.send', 'The room is closed');
+    await composer.write('The first');
+    await composer.send();
+    await view.button('Remove').waitFor();
+    await composer.write('The second');
+    // "Delete" comes where "Remove" is.
+    await pressTwice(view.page, view.button('Remove'));
+    const waits = [['The first', WAITS, 'Put back', 'Delete']];
+    await eventually(() => composer.waiting(), waits);
+    await pressSettled(view.button('Delete'));
+    await eventually(() => composer.waiting(), []);
   });
 
   check('and is still there after a reload, not sent', {}, async (composer, view) => {

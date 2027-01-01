@@ -33,6 +33,7 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { useShownAbove } from '../../state/surfacesAbove';
 import { useFrameAsOpened } from '../../hooks/useFrameAsOpened';
+import { ACT, MeantPresses } from '../../hooks/useMeantPress';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import {
   Actions,
@@ -820,24 +821,27 @@ function NewKeyDialog({
             only unlock your old message backup. It can’t verify devices. You can finish setting up
             recovery later in Settings.
           </Text>
-          <Actions>
-            <Button
-              variant="Critical"
-              onClick={() => drop().catch(() => undefined)}
-              disabled={finishing}
-              before={finishing && <Spinner size="200" variant="Critical" fill="Solid" />}
-            >
-              <Text size="B400">Discard the New Key</Text>
-            </Button>
-            <Button
-              variant="Secondary"
-              fill="Soft"
-              onClick={() => setDiscarding(false)}
-              disabled={finishing}
-            >
-              <Text size="B400">Back</Text>
-            </Button>
-          </Actions>
+          <MeantPresses>
+            <Actions>
+              <Button
+                {...ACT}
+                variant="Critical"
+                onClick={() => drop().catch(() => undefined)}
+                disabled={finishing}
+                before={finishing && <Spinner size="200" variant="Critical" fill="Solid" />}
+              >
+                <Text size="B400">Discard the New Key</Text>
+              </Button>
+              <Button
+                variant="Secondary"
+                fill="Soft"
+                onClick={() => setDiscarding(false)}
+                disabled={finishing}
+              >
+                <Text size="B400">Back</Text>
+              </Button>
+            </Actions>
+          </MeantPresses>
         </Box>
       </RecoveryDialog>
     );
@@ -1141,6 +1145,7 @@ export function ResetProgressNotice({
 
   const dismiss = (label: string) => (
     <Button
+      {...ACT}
       size="300"
       radii="300"
       variant="Secondary"
@@ -1154,37 +1159,19 @@ export function ResetProgressNotice({
   );
 
   return (
-    <Box direction="Column" gap="200" data-testid="reset-progress" data-progress={progress}>
-      {progress === 'checking' && (
-        <Box gap="200" alignItems="Center">
-          <Spinner size="100" variant="Secondary" />
-          <Text size="T300">
-            Checking the reset with your homeserver. Your identity changes only once it confirms the
-            new one.
-          </Text>
-        </Box>
-      )}
-      {progress === 'checking' && !patient && (
-        <Box gap="200" wrap="Wrap">
-          <Button
-            size="300"
-            radii="300"
-            variant="Critical"
-            fill="Soft"
-            disabled={cancelling}
-            onClick={startOver}
-          >
-            <Text size="B300">Try Again</Text>
-          </Button>
-          {dismiss('Cancel the Reset')}
-        </Box>
-      )}
-      {progress === 'unconfirmed' && (
-        <Box direction="Column" gap="200">
-          <Text size="T300">
-            Your homeserver hasn’t returned the new identity, so Dirac couldn’t confirm the reset.
-            Try again or cancel the reset.
-          </Text>
+    // It comes into the page by itself, and its buttons once the homeserver was waited for.
+    <MeantPresses comes offered={`${progress} ${patient}`}>
+      <Box direction="Column" gap="200" data-testid="reset-progress" data-progress={progress}>
+        {progress === 'checking' && (
+          <Box gap="200" alignItems="Center">
+            <Spinner size="100" variant="Secondary" />
+            <Text size="T300">
+              Checking the reset with your homeserver. Your identity changes only once it confirms
+              the new one.
+            </Text>
+          </Box>
+        )}
+        {progress === 'checking' && !patient && (
           <Box gap="200" wrap="Wrap">
             <Button
               size="300"
@@ -1193,45 +1180,72 @@ export function ResetProgressNotice({
               fill="Soft"
               disabled={cancelling}
               onClick={startOver}
+              {...ACT}
             >
               <Text size="B300">Try Again</Text>
             </Button>
             {dismiss('Cancel the Reset')}
           </Box>
-        </Box>
-      )}
-      {progress === 'finishRecovery' && (
-        <Box gap="200" alignItems="Center" wrap="Wrap">
-          <Text size="T300">This device holds your new identity. Finish setting up recovery.</Text>
-          <Button size="300" radii="300" variant="Primary" fill="Soft" onClick={onFinish}>
-            <Text size="B300">Finish Setting Up Recovery</Text>
-          </Button>
-        </Box>
-      )}
-      {progress === 'changedElsewhere' && (
-        <Box gap="200" alignItems="Center" wrap="Wrap">
-          <Text size="T300">
-            Your identity was changed on another device. Verify this device to continue.
+        )}
+        {progress === 'unconfirmed' && (
+          <Box direction="Column" gap="200">
+            <Text size="T300">
+              Your homeserver hasn’t returned the new identity, so Dirac couldn’t confirm the reset.
+              Try again or cancel the reset.
+            </Text>
+            <Box gap="200" wrap="Wrap">
+              <Button
+                size="300"
+                radii="300"
+                variant="Critical"
+                fill="Soft"
+                disabled={cancelling}
+                onClick={startOver}
+                {...ACT}
+              >
+                <Text size="B300">Try Again</Text>
+              </Button>
+              {dismiss('Cancel the Reset')}
+            </Box>
+          </Box>
+        )}
+        {progress === 'finishRecovery' && (
+          <Box gap="200" alignItems="Center" wrap="Wrap">
+            <Text size="T300">
+              This device holds your new identity. Finish setting up recovery.
+            </Text>
+            <Button size="300" radii="300" variant="Primary" fill="Soft" onClick={onFinish}>
+              <Text size="B300">Finish Setting Up Recovery</Text>
+            </Button>
+          </Box>
+        )}
+        {progress === 'changedElsewhere' && (
+          <Box gap="200" alignItems="Center" wrap="Wrap">
+            <Text size="T300">
+              Your identity was changed on another device. Verify this device to continue.
+            </Text>
+            {dismiss('Dismiss')}
+          </Box>
+        )}
+        {progress === 'refused' && (
+          <Box gap="200" alignItems="Center" wrap="Wrap">
+            <Text size="T300">
+              Your homeserver rejected the reset. Your identity hasn’t changed.
+            </Text>
+            {dismiss('Dismiss')}
+          </Box>
+        )}
+        {cancelState.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>
+              {cancelState.error instanceof Error
+                ? cancelState.error.message
+                : 'Something went wrong.'}
+            </b>
           </Text>
-          {dismiss('Dismiss')}
-        </Box>
-      )}
-      {progress === 'refused' && (
-        <Box gap="200" alignItems="Center" wrap="Wrap">
-          <Text size="T300">Your homeserver rejected the reset. Your identity hasn’t changed.</Text>
-          {dismiss('Dismiss')}
-        </Box>
-      )}
-      {cancelState.status === AsyncStatus.Error && (
-        <Text size="T200" style={{ color: color.Critical.Main }}>
-          <b>
-            {cancelState.error instanceof Error
-              ? cancelState.error.message
-              : 'Something went wrong.'}
-          </b>
-        </Text>
-      )}
-    </Box>
+        )}
+      </Box>
+    </MeantPresses>
   );
 }
 
@@ -1379,83 +1393,87 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
       phase={phase}
     >
       <Box className={pageFill} direction="Column" gap="400">
-        {deleted && (
-          <Text size="T300" data-testid="backup-deleted">
-            {backupOff === true
-              ? 'Deleted. Message backup is off, so no device makes a new one.'
-              : 'Deleted. This device will not make a new backup on its own. Your other devices ' +
-                'may make a new, empty backup when they next start, because message backup is ' +
-                'on for your account.'}
-          </Text>
-        )}
-        {!deleted && phase === 'read-failed' && (
-          <>
-            <Text size="T300" style={{ color: color.Critical.Main }}>
-              <b>Couldn’t load the backup details. Try again.</b>
+        {/* The backup is read while this is open, and can be another one than the one confirmed. */}
+        <MeantPresses offered={`${phase} ${confirmed?.version} ${confirmed?.publicKey}`}>
+          {deleted && (
+            <Text size="T300" data-testid="backup-deleted">
+              {backupOff === true
+                ? 'Deleted. Message backup is off, so no device makes a new one.'
+                : 'Deleted. This device will not make a new backup on its own. Your other devices ' +
+                  'may make a new, empty backup when they next start, because message backup is ' +
+                  'on for your account.'}
             </Text>
-            <Button
-              variant="Secondary"
-              fill="Soft"
-              onClick={() => readPlan().catch(() => undefined)}
-            >
-              <Text size="B400">Try Again</Text>
-            </Button>
-          </>
-        )}
-        {!deleted && phase === 'reading' && <Spinner size="400" variant="Secondary" />}
-        {!deleted && phase === 'none' && (
-          <Text size="T300">
-            {changed && 'Your backup changed after you confirmed. Nothing was deleted. '}
-            No message backup to delete.
-          </Text>
-        )}
-        {!deleted && plan?.kind === 'unreadable' && phase === 'unreadable' && (
-          <Text size="T300" data-testid="backup-unreadable">
-            {changed && 'Your backup changed after you confirmed. '}
-            Dirac can’t read the key for backup <b>{plan.version}</b> to confirm it’s the one you
-            selected. Nothing was deleted. You can delete the backup in another Matrix app.
-          </Text>
-        )}
-        {state.status === AsyncStatus.Error && (
-          <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
-          </Text>
-        )}
-        {!deleted && confirmed && (phase === 'confirm' || phase === 'changed') && (
-          <>
-            {changed && (
-              <Text size="T300" style={{ color: color.Warning.Main }}>
-                <b>
-                  Your backup changed after you confirmed. Nothing was deleted. Review the current
-                  backup below.
-                </b>
+          )}
+          {!deleted && phase === 'read-failed' && (
+            <>
+              <Text size="T300" style={{ color: color.Critical.Main }}>
+                <b>Couldn’t load the backup details. Try again.</b>
               </Text>
-            )}
-            <Text size="T300">
-              Delete message backup <b>{confirmed.version}</b>? New devices may lose access to
-              messages whose keys are only in this backup. Your <b>Recovery Key</b> will still
-              verify your identity. If someone else may have it, reset your identity. A device may
-              create another backup automatically. Closing this dialog won’t stop deletion.
-            </Text>
-            <Actions>
               <Button
-                variant="Critical"
-                disabled={loading || reading}
-                onClick={() => deleteBackup().catch(() => undefined)}
-                before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+                variant="Secondary"
+                fill="Soft"
+                onClick={() => readPlan().catch(() => undefined)}
               >
-                <Text size="B400">Delete Backup</Text>
+                <Text size="B400">Try Again</Text>
+              </Button>
+            </>
+          )}
+          {!deleted && phase === 'reading' && <Spinner size="400" variant="Secondary" />}
+          {!deleted && phase === 'none' && (
+            <Text size="T300">
+              {changed && 'Your backup changed after you confirmed. Nothing was deleted. '}
+              No message backup to delete.
+            </Text>
+          )}
+          {!deleted && plan?.kind === 'unreadable' && phase === 'unreadable' && (
+            <Text size="T300" data-testid="backup-unreadable">
+              {changed && 'Your backup changed after you confirmed. '}
+              Dirac can’t read the key for backup <b>{plan.version}</b> to confirm it’s the one you
+              selected. Nothing was deleted. You can delete the backup in another Matrix app.
+            </Text>
+          )}
+          {state.status === AsyncStatus.Error && (
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              <b>{state.error instanceof Error ? state.error.message : 'Something went wrong.'}</b>
+            </Text>
+          )}
+          {!deleted && confirmed && (phase === 'confirm' || phase === 'changed') && (
+            <>
+              {changed && (
+                <Text size="T300" style={{ color: color.Warning.Main }}>
+                  <b>
+                    Your backup changed after you confirmed. Nothing was deleted. Review the current
+                    backup below.
+                  </b>
+                </Text>
+              )}
+              <Text size="T300">
+                Delete message backup <b>{confirmed.version}</b>? New devices may lose access to
+                messages whose keys are only in this backup. Your <b>Recovery Key</b> will still
+                verify your identity. If someone else may have it, reset your identity. A device may
+                create another backup automatically. Closing this dialog won’t stop deletion.
+              </Text>
+              <Actions>
+                <Button
+                  {...ACT}
+                  variant="Critical"
+                  disabled={loading || reading}
+                  onClick={() => deleteBackup().catch(() => undefined)}
+                  before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+                >
+                  <Text size="B400">Delete Backup</Text>
+                </Button>
+              </Actions>
+            </>
+          )}
+          {(deleted || phase === 'none' || phase === 'unreadable') && (
+            <Actions>
+              <Button variant="Secondary" fill="Soft" onClick={onClose}>
+                <Text size="B400">Close</Text>
               </Button>
             </Actions>
-          </>
-        )}
-        {(deleted || phase === 'none' || phase === 'unreadable') && (
-          <Actions>
-            <Button variant="Secondary" fill="Soft" onClick={onClose}>
-              <Text size="B400">Close</Text>
-            </Button>
-          </Actions>
-        )}
+          )}
+        </MeantPresses>
       </Box>
     </RecoveryDialog>
   );
@@ -1725,28 +1743,32 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
           />
         </Box>
         {failureText}
-        <Actions>
-          {finish ? (
-            <Button
-              variant="Primary"
-              onClick={() => {
-                handingOver.current = true;
-                setFinishing(true);
-              }}
-            >
-              <Text size="B400">Finish Setting Up Recovery</Text>
-            </Button>
-          ) : (
-            <Button
-              type="submit"
-              variant="Critical"
-              disabled={loading || pending}
-              before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
-            >
-              <Text size="B400">Continue</Text>
-            </Button>
-          )}
-        </Actions>
+        {/* One comes where the other was, as another window or the homeserver settles it. */}
+        <MeantPresses offered={finish ? 'finish' : 'reset'}>
+          <Actions>
+            {finish ? (
+              <Button
+                variant="Primary"
+                onClick={() => {
+                  handingOver.current = true;
+                  setFinishing(true);
+                }}
+              >
+                <Text size="B400">Finish Setting Up Recovery</Text>
+              </Button>
+            ) : (
+              <Button
+                {...ACT}
+                type="submit"
+                variant="Critical"
+                disabled={loading || pending}
+                before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+              >
+                <Text size="B400">Continue</Text>
+              </Button>
+            )}
+          </Actions>
+        </MeantPresses>
       </Box>
     </RecoveryDialog>
   );

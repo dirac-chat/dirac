@@ -10,6 +10,7 @@ import { PLACED_PHOTO, uploadsTell } from './support/placedPicture.mjs';
 import { largestGap } from './support/mainView.mjs';
 import { MIKA, OWL, flip, radio, preferencesSuite } from './support/preferencesSuite.mjs';
 import { takeCut } from './support/takeCut.mjs';
+import { pressAsItComes } from './support/pressAsItComes.mjs';
 
 const {
   ROOM,
@@ -1384,6 +1385,31 @@ const deleting = async (view, options = {}) => {
 };
 const answers = (page, answer, look = 'open') =>
   inWorld(page, 'Object.assign(world.deletion, value)', { answer, look });
+
+check('Account: a press made before the question came deletes nothing', async (view) => {
+  const { page, window_, press, done } = await deleting(view, {
+    before: () => {
+      const wait = setInterval(() => {
+        const world = window.preferences?.world;
+        if (!world) return;
+        clearInterval(wait);
+        world.profile({ deletion: 'underWay' });
+      });
+    },
+  });
+  await window_.getByText('in another Dirac window', { exact: false }).waitFor();
+  // The other window gave it up.
+  await pressAsItComes(
+    page,
+    'Delete account',
+    'window.preferences.world.profile({ deletion: undefined })'
+  );
+  await page.waitForTimeout(600);
+  assert.deepEqual(await asked(page, 'account.deactivate'), []);
+  await press('Delete account');
+  await eventually(async () => (await asked(page, 'account.deactivate')).length, 1);
+  await done();
+});
 
 check('Account: it is deleted once the homeserver knows who asks', async (view) => {
   const { page, window_, press, confirm, done } = await deleting(view);

@@ -17,6 +17,7 @@ import {
 import { onScreen } from './support/callCovers.mjs';
 import { NOW } from './support/mainView.mjs';
 import { message } from './support/mediaFiles.mjs';
+import { pressAsItComes, pressSettled } from './support/pressAsItComes.mjs';
 
 const ME = '@robin:example.org';
 const NOTICES = '!notices:example.org';
@@ -989,8 +990,19 @@ await callSuite((check) => {
     await call.over();
 
     await hold();
+    await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await call.over();
+    await call.calls('refuse', 'bad_request', refused);
+    await eventually(() => view.button('Start Call').isDisabled(), false);
+    await pressAsItComes(
+      view.page,
+      'Join Anyway',
+      `[...document.querySelectorAll('button')].find((one) => (one.getAttribute('aria-label') ?? one.textContent.trim()) === 'Start Call').click()`
+    );
+    await view.page.waitForTimeout(400);
+    assert.deepEqual(await view.asked('user.giveUpVerification'), [], 'not as it comes');
     await call.calls('refuse');
-    await question.getByRole('button', { name: 'Join Anyway', exact: true }).click();
+    await pressSettled(question.getByRole('button', { name: 'Join Anyway', exact: true }));
     await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
     await question.waitFor({ state: 'detached' });
     await call.joined();
