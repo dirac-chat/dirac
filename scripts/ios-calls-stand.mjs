@@ -299,12 +299,15 @@ const run = async ([folder, separator, ...command]) => {
       ? testGate({
           ports: { homeserver: HOMESERVER, service: SERVICE, media: LIVEKIT },
           open: () => open,
+          origin: program ? undefined : given,
           refused: (asked) => {
             // Anybody may ask for anything over a tunnel: that is counted, and not repeated. Else it is
             // the app, and what it asks for shows whether the list lacks something; without an ID.
             const [what] = asked.match(/^[A-Z]+ (\/_matrix\/client\/\w+\/[\w.-]+|(\/[\w.-]+){1,3})/) ?? [];
             const long = asked.length > 2_000 ? `, ${Math.round(asked.length / 1_000)}000 characters` : '';
-            const name = !program && what ? `${what}${long}` : 'something else';
+            // What is written in no way known is told by its form alone.
+            const form = asked.slice(0, 60).replace(/[A-Za-z0-9]+/g, 'x');
+            const name = program ? 'something' : `${what ?? form}${long}`;
             refused.set(name, (refused.get(name) ?? 0) + 1);
           },
         })

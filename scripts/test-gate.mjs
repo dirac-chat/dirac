@@ -9,7 +9,7 @@ import http from 'node:http';
  * their whole offer into the address they join by.
  */
 const LONGEST_PATH = 2_048;
-const LONGEST = 24_576;
+const LONGEST = 16_384;
 /** As much as a test sends in one request, and the time it may take for it. */
 const LARGEST = 8 << 20;
 const PATIENCE = 120_000;
@@ -105,13 +105,18 @@ export const behindGate = (method, asked) => {
 
 /**
  * @param {{ ports: Record<'homeserver' | 'service' | 'media', number>, open?: () => boolean,
- *   refused?: (asked: string) => void }} options
+ *   refused?: (asked: string) => void, origin?: string }} options
  *   `open` is whether it lets anything through yet; `refused` is told of each request that is not on
- *   the list while it is open
+ *   the list while it is open. `origin` is its own address where nothing leads to it from outside:
+ *   without TLS LiveKit's library for iOS writes that before the path, as a request may have it, and
+ *   then it is taken off. Without `origin` such a request is refused.
  */
-export const testGate = ({ ports, open = () => true, refused = () => {} }) => {
-  const serverFor = ({ method, url }) => {
+export const testGate = ({ ports, open = () => true, refused = () => {}, origin }) => {
+  const pathOf = ({ url }) => (origin && url.startsWith(`${origin}/`) ? url.slice(origin.length) : url);
+  const serverFor = (asked) => {
     if (!open()) return undefined;
+    const { method } = asked;
+    const url = pathOf(asked);
     const server = behindGate(method, url);
     if (!server) refused(`${method} ${url}`);
     return server;
@@ -126,7 +131,8 @@ export const testGate = ({ ports, open = () => true, refused = () => {} }) => {
       const port = ports[serverFor(asked)];
       if (!port) return shut(404);
       if (Number(asked.headers['content-length'] ?? 0) > LARGEST) return shut(413);
-      const { method, headers, url: path } = asked;
+      const { method, headers } = asked;
+      const path = pathOf(asked);
       const on = http.request({ host: '127.0.0.1', port, method, path, headers, agent: false }, (given) => {
         answer.writeHead(given.statusCode, given.headers);
         given.on('error', () => answer.destroy());
@@ -152,7 +158,8 @@ export const testGate = ({ ports, open = () => true, refused = () => {} }) => {
   // but one request, until it has answered that it agrees: a second request would go past the list.
   server.on('upgrade', (asked, socket, head) => {
     socket.on('error', () => socket.destroy());
-    const { method, headers, url: path } = asked;
+    const { method, headers } = asked;
+    const path = pathOf(asked);
     const agreed = serverFor(asked) === 'media' && headers.upgrade?.toLowerCase() === 'websocket';
     if (!agreed) return socket.destroy();
     const on = http.request({ host: '127.0.0.1', port: ports.media, method, path, headers, agent: false });

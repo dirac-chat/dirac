@@ -31,7 +31,7 @@ const line = (method, path, more = '') => `${method} ${path} HTTP/1.1\r\nHost: x
 const UPGRADE = 'Connection: Upgrade\r\nUpgrade: websocket\r\n';
 
 /** Three servers that keep what reaches them, behind a gate; `agrees` is whether they take an upgrade. */
-const behind = async (t, { agrees = true, open } = {}) => {
+const behind = async (t, { agrees = true, open, origin } = {}) => {
   const refused = [];
   const seen = [];
   const make = async (name) => {
@@ -56,7 +56,7 @@ const behind = async (t, { agrees = true, open } = {}) => {
     return listen(t, server);
   };
   const ports = { homeserver: await make('homeserver'), service: await make('service'), media: await make('media') };
-  const gate = testGate({ ports, open, refused: (asked) => refused.push(asked) });
+  const gate = testGate({ ports, open, origin, refused: (asked) => refused.push(asked) });
   return { seen, refused, port: await listen(t, gate) };
 };
 
@@ -76,7 +76,7 @@ test('what a call needs is let through, and by the methods it needs it', () => {
     ['GET', '/rtc?access_token=t', 'media'],
     ['GET', '/rtc/v1/validate', 'media'],
     // A telephone's offer is in it.
-    ['GET', `/rtc/v1?join_request=${'a'.repeat(20_000)}`, 'media'],
+    ['GET', `/rtc/v1?join_request=${'a'.repeat(12_000)}`, 'media'],
   ]) assert.equal(behindGate(method, path), server, `${method} ${path}`);
 });
 
@@ -146,7 +146,7 @@ test('a socket stays only to the media server, and only once that agrees', async
   const { seen, port } = await behind(t);
   assert.match(await say(port, line('GET', '/rtc?access_token=t', UPGRADE), 'hello'), /^HTTP\/1\.1 101 [^]*hello$/);
   assert.deepEqual(seen.splice(0), ['media upgrade /rtc?access_token=t']);
-  const long = `/rtc/v1?join_request=${'a'.repeat(20_000)}`;
+  const long = `/rtc/v1?join_request=${'a'.repeat(12_000)}`;
   assert.match(await say(port, line('GET', long, UPGRADE), 'hello'), /^HTTP\/1\.1 101 [^]*hello$/);
   assert.deepEqual(seen.splice(0), [`media upgrade ${long}`]);
   for (const path of ['/_matrix/client/versions', '/_matrix/client/v3/sync', '/sfu/get', '/rtc/../rtc', '/twirp/x']) {
@@ -154,6 +154,22 @@ test('a socket stays only to the media server, and only once that agrees', async
   }
   assert.equal(await say(port, line('GET', '/rtc', 'Connection: Upgrade\r\nUpgrade: h2c\r\n')), '');
   assert.deepEqual(seen, []);
+});
+
+test('its own address before the path is taken off where it has one, and nobody else\'s', async (t) => {
+  const origin = 'http://127.0.0.1:24885';
+  const { seen, port } = await behind(t, { origin });
+  assert.match(await say(port, line('GET', `${origin}/rtc/v1?a=b`, UPGRADE), 'hello'), /^HTTP\/1\.1 101 [^]*hello$/);
+  assert.match(await say(port, line('GET', `${origin}/_matrix/client/versions`)), /^HTTP\/1\.1 200 /);
+  assert.deepEqual(seen.splice(0), ['media upgrade /rtc/v1?a=b', 'homeserver GET /_matrix/client/versions']);
+  for (const path of [origin, `${origin}//rtc`, `${origin}0/rtc`, `${origin}@x/rtc`, 'http://x/rtc', `${origin}${origin}/rtc`,
+    `${origin}/_matrix/client/v3/register`]) {
+    assert.equal(await say(port, line('GET', path, UPGRADE)), '', path);
+    assert.match(await say(port, line('GET', path)), /^HTTP\/1\.1 404 /, path);
+  }
+  const shut = await behind(t);
+  assert.equal(await say(shut.port, line('GET', `${origin}/rtc`, UPGRADE)), '');
+  assert.deepEqual([...seen, ...shut.seen], []);
 });
 
 test('where the media server does not agree, nothing more reaches it over that socket', async (t) => {
