@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { errorsIn, keyGiven, where, widgetSays } from '../web/tests/support/browserLog.mjs';
 import { layoutFaults } from '../web/tests/support/callLayout.mjs';
 import { keyWay, openedAfter } from '../web/tests/support/keyLog.mjs';
+import { wrongOfConnecting } from '../web/tests/support/stillConnecting.mjs';
 import { judgeStart, startInWords } from '../web/tests/support/firstMute.mjs';
 import { looksIn, offTimes, offsIn, tooLate, wordsIn } from '../web/tests/support/offLog.mjs';
 import { testSignals } from '../web/tests/own-call/signals.mjs';
@@ -601,4 +602,25 @@ test('a first mute is right only where all is known of it and nothing was late',
   assert.match(missing([off(one), off(two)], { still: undefined }), /still heard/);
   assert.match(missing([off(one)], { presses: [presses[0]] }), /the second was not pressed/);
   assert.match(missing([], { presses: [] }), /the first mute was not pressed/);
+});
+
+test('a call says that it is still connecting five seconds after the press or the connection, and no longer than that', () => {
+  const STILL = 'Still connecting to the call…';
+  const wrong = (said, connected = 600, way = 9_000, slow = 1) =>
+    wrongOfConnecting({ said, connected, way, slow }).join('; ');
+  assert.equal(wrong([[5_700, STILL], [9_050, '']]), '');
+  // The connection itself takes long: then it counts from the press.
+  assert.equal(wrong([[5_200, STILL], [20_100, '']], 12_000, 20_000), '');
+  assert.match(wrong([[17_100, STILL], [20_100, '']], 12_000, 20_000), /late/);
+  assert.equal(wrong([], 600, 1_000), '');
+  assert.match(wrong([]), /said nothing/);
+  assert.match(wrong([[1_000, STILL], [9_050, '']]), /too early/);
+  assert.match(wrong([[5_700, STILL], [7_000, '']]), /before there was a way/);
+  assert.match(wrong([[5_700, STILL], [11_000, '']]), /stayed/);
+  assert.equal(wrong([[5_700, STILL], [11_000, '']], 600, 9_000, 3), '');
+  assert.match(wrong([[5_700, STILL]]), /still says/);
+  assert.match(wrong([[5_700, STILL], [9_050, ''], [9_500, 'Reconnecting to the call…']]), /something else.*again/);
+  assert.match(wrong([[5_700, 'Reconnecting to the call…'], [9_050, '']]), /something else/);
+  assert.match(wrong([], NaN, 1_000), /not known/);
+  assert.match(wrong([], 600, NaN), /not known/);
 });

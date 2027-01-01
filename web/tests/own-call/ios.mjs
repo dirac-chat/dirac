@@ -67,6 +67,7 @@ import { roomToken } from '../support/mediaToken.mjs';
 import { tokenGate } from '../support/tokenGate.mjs';
 import { decodePng } from '../support/png.mjs';
 import { hasVoice, lastSound, packetsIn } from '../support/soundPackets.mjs';
+import { wrongOfConnecting } from '../support/stillConnecting.mjs';
 import { unaskedFor } from '../support/unaskedFor.mjs';
 import { standStill } from '../support/stillProcesses.mjs';
 import { eventually } from '../support/webdriver.mjs';
@@ -654,30 +655,16 @@ try {
         const connected = line(/media \d+ connected/);
         const way = line(/there is a way for sound/);
         const { [`phone<${first.name}`]: theirs, [`${first.name}<phone`]: ours } = met.times;
-        const [came, went, ...more] = said;
-        // Five seconds from the connection on; with a way before that there is nothing to tell.
-        const told = late
-          ? came?.[1] === STILL &&
-            came[0] > connected + 4_500 &&
-            went?.[1] === '' &&
-            Math.abs(went[0] - way) < 1_000 &&
-            // They were heard meanwhile, and that was no reason to say nothing.
-            theirs.sound < way &&
-            way > connected + 5_000
-          : said.length === 0;
-        // A slow Mac can need that long by itself.
-        const tooSlow = !late && way > connected + 4_500;
+        const wrong = wrongOfConnecting({ said, connected, way, slow: SLOW });
         await shot(`arrives-${run}-${late ? 'late' : 'prompt'}`);
-        if (tooSlow) {
-          voids += 1;
-          step(`void arrives ${run}: the way out took ${way - connected} ms by itself`);
-        } else {
-          await note(
-            `arrives ${run}, ${late ? 'late' : 'prompt'}`,
-            told && more.length === 0 && met.worst < Infinity,
-            { said, connected, way, theirs, ours }
-          );
-        }
+        await note(
+          `arrives ${run}, ${late ? 'late' : 'prompt'}`,
+          wrong.length === 0 &&
+            met.worst < Infinity &&
+            // It has to have been shown, and while the others were heard: that is no reason to be silent.
+            (!late || (said.length > 0 && theirs.sound < way)),
+          { wrong, said, connected, way, theirs, ours }
+        );
         await leave();
         await pause(2_000);
       }
