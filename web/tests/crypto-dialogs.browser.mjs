@@ -193,7 +193,7 @@ try {
       emojis: [{ symbol: '🐶', description: 'Dog' }],
     })
   );
-  await verify.getByRole('button', { name: 'Cancel', exact: true }).click(PATIENCE);
+  await pressSettled(verify.getByRole('button', { name: 'Cancel', exact: true }), PATIENCE);
   await waitingFor(verify, 'verification.cancel');
   await show(verify, shown({ flowId: 'flow-d', phase: 'cancelled', cancelledHere: true }));
   await answer(verify, 'verification.cancel', null, NETWORK);

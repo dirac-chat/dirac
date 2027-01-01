@@ -486,14 +486,17 @@ check('the menus offer what the account may do, and nothing else', async (view) 
 
 check('a press made before the menu changed removes nothing', async (view) => {
   const at = await open(view, 'admin=1');
-  await at.row('general').waitFor();
-  // Whether people may be invited is known only after it opened, and pushes the rest down.
-  await pressAsItComes(
-    at.page,
-    'Remove from Night Sky',
-    `document.querySelector('[aria-label="Options for General"]').click()`,
-    'Invite people'
-  );
+  const invitedBy = (level) => {
+    const where = `'!general:harbor.example', 'm.room.power_levels', ''`;
+    return `const { world } = window.spacePage;
+      world.setState(${where}, { ...world.stateOf(${where}), invite: ${level} });`;
+  };
+  await at.world((change) => new Function(change)(), invitedBy(100));
+  await menuOf(at, 'General');
+  await settled(at.page);
+  assert.equal(await at.page.getByRole('menuitem', { name: 'Invite people' }).count(), 0);
+  // One may invite people after all, which pushes the rest down.
+  await pressAsItComes(at.page, 'Remove from Night Sky', invitedBy(0), 'Invite people');
   await settled(at.page);
   assert.deepEqual(await at.calls('room.setState'), []);
   await pressSettled(at.page.getByRole('menuitem', { name: 'Remove from Night Sky' }));
