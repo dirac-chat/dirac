@@ -57,7 +57,9 @@ export const ResultRow = memo(
     const { event, indexed } = item;
     const { roomId } = debug;
     const userId = event.sender;
-    const avatarUrl = profile?.avatar_url;
+    // As their name: the member list hears of a change, the search's answer does
+    // not. Of somebody who left, the answer still has the picture.
+    const avatarUrl = member?.membership === 'joined' ? member.avatarUrl : profile?.avatar_url;
     const name = senderNameOf(member, { userId, displayName: profile?.displayname }, userId);
     const roomLook = senderLook(userId);
     const nameColor = useMemberNameColor(

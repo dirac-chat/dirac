@@ -253,6 +253,36 @@ await mainViewSuite((check) => {
   );
 
   check(
+    'a new name and a new picture of who wrote a result come without another search',
+    {
+      at: onPage(),
+      pictures: { first: picture(32, 32), second: picture(32, 32, [200, 60, 40]) },
+      world: [
+        ...inIndex(HARBOR),
+        ['changeMember', HARBOR, ADA, { avatarUrl: mxc('first') }],
+        ['setFindings', [found('one', 'The pier')]],
+      ],
+    },
+    async (view) => {
+      const row = rowOf(view, 'one');
+      const shown = (name) => row.locator(`img[alt="${name}"][data-image-loaded]`);
+      await shown('Ada Quill').waitFor();
+      const first = await shown('Ada Quill').getAttribute('src');
+      const before = await searches(view);
+      await view.world('changeMember', HARBOR, ADA, {
+        displayName: 'Ada North',
+        avatarUrl: mxc('second'),
+      });
+      await row.getByText('Ada North', { exact: true }).waitFor();
+      const isNew = async () => (await shown('Ada North').getAttribute('src')) !== first;
+      await eventually(isNew, true, 'the new picture');
+      await view.world('changeMember', HARBOR, ADA, { avatarUrl: undefined });
+      await row.locator('img[alt="Ada North"]').waitFor({ state: 'detached' });
+      assert.equal(await searches(view), before);
+    }
+  );
+
+  check(
     'two people of one name have their IDs beside it',
     {
       at: onPage(),
