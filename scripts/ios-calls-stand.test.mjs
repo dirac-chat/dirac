@@ -14,6 +14,7 @@ import { closings } from '../web/tests/support/mediaLog.mjs';
 import { leastLate, playedLate, playsInTime } from '../web/tests/support/playedLate.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
 import { hasVoice, lastSound, packetsIn, soundPackets } from '../web/tests/support/soundPackets.mjs';
+import { unaskedFor } from '../web/tests/support/unaskedFor.mjs';
 import { processesBelow } from '../web/tests/support/stillProcesses.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
 import { busiest, callService, orders } from './ios-calls-stand.mjs';
@@ -523,4 +524,27 @@ test('of the processes only a test\'s own browsers stand still, with all that is
 `;
   assert.deepEqual(processesBelow(listed, 700, /chrom/i), [710, 711]);
   assert.deepEqual(processesBelow(listed, 720, /chrom/i), []);
+});
+
+test('how long a picture is not asked for begins anew whenever there is none to ask for', () => {
+  const log = (...said) => said.map(([at, line]) => ({ at, line: `own call: ${line}` }));
+  const there = 'the page is told of a camera: on, a picture is there';
+  const muted = 'the page is told of a camera: off, muted';
+  const asked = 'media 1 a picture of somebody is asked for';
+  const letGo = 'media 1 a picture of somebody is not wanted';
+  assert.equal(unaskedFor(log([100, there], [140, asked]), 50, 9_000), 40);
+  // Theirs went and came again: both times it was asked for soon.
+  const twice = log([100, there], [140, asked], [900, muted], [905, letGo], [7_000, there], [7_020, asked]);
+  assert.equal(unaskedFor(twice, 50, 9_000), 40);
+  // Let go while it is there, and never asked for again.
+  assert.equal(unaskedFor(log([100, there], [140, asked], [900, letGo]), 50, 9_000), 8_100);
+  // It was there and asked for before, and stayed so.
+  assert.equal(unaskedFor(log([10, there], [20, asked]), 50, 9_000), 0);
+  // Without the line nobody can ask.
+  const away = log(
+    [100, there], [110, 'media 1 cannot be told anything'],
+    [8_000, 'media 1 can be told things'], [8_030, asked]
+  );
+  assert.equal(unaskedFor(away, 50, 9_000), 30);
+  assert.equal(unaskedFor(log([100, muted]), 50, 9_000), undefined);
 });

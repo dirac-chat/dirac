@@ -531,7 +531,7 @@ export function RoomTimeline({
     findItem,
     nameOf,
   });
-  const { store, editDraftsAtom, deletedUntoldRef, giveUpEdit, continueEdit } = useKeptEdit({
+  const keptEdit = useKeptEdit({
     account,
     pushNotice,
     room,
@@ -556,6 +556,7 @@ export function RoomTimeline({
     win,
     viewPlace,
   });
+  const { store, editDraftsAtom, deletedUntoldRef, giveUpEdit, continueEdit } = keptEdit;
   useImperativeHandle(
     ref,
     () => ({ restoreAfterResize, showSent: handleJumpToLatest, continueEdit }),
@@ -578,7 +579,16 @@ export function RoomTimeline({
     [account, roomId, inThread, eventId, anchorRef, followingRef, contentRef]
   );
 
-  useDeletedEdit({ pushNotice, items, editId, onEdit, onEditedItem, deletedUntoldRef });
+  useDeletedEdit({
+    pushNotice,
+    items,
+    editId,
+    onEdit,
+    onEditedItem,
+    deletedUntoldRef,
+    openedItselfRef,
+    editShownRef: keptEdit.editShownRef,
+  });
 
   useLayoutEffect(() => {
     // Not after the user has scrolled on.

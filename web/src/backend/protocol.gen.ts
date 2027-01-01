@@ -780,7 +780,8 @@ export type EventChange = { seq: number, eventId: string, };
  */
 export type EventChanges = {
 /**
- * Counts the changes since the stream started.
+ * Counts the changes, from a number of the backend's own (`missed` at
+ * first) where the stream started.
  */
 seq: number,
 /**

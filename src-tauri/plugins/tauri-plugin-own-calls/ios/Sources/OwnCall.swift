@@ -151,8 +151,6 @@ final class OwnCall {
             let of = try read(Peers.self)
             peers[of.server] = Set(of.identities)
             media[of.server]?.setPeers(Set(of.identities))
-            // What they have on is told with it, and not a second later.
-            if !TestSignals.untold { changed() }
         case "people":
             people = try read([Person].self)
             log("people in the call: \(people.count)")

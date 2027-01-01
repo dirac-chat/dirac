@@ -1,4 +1,12 @@
-import React, { MouseEvent, ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
+import React, {
+  MouseEvent,
+  ReactNode,
+  RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { isSecondPress, madeAt, typedSince } from '../utils/presses';
 
 /** Nobody answers to what has just come into sight faster than this. */
@@ -81,19 +89,112 @@ export const useMeantPress = (what: string | readonly string[], opens = false) =
   );
 };
 
-/** `useMeantPress` around the parts of a list or, with `opens`, the button of a dialog. */
+/** So many pixels further, a button can be where a finger was on its way to another. */
+const MOVED_PX = 4;
+/** Also one that got smaller stands where it stood. */
+const isWithin = (one: DOMRect, place: DOMRect): boolean =>
+  one.left >= place.left - MOVED_PX &&
+  one.top >= place.top - MOVED_PX &&
+  one.right <= place.right + MOVED_PX &&
+  one.bottom <= place.bottom + MOVED_PX;
+/** By how much of it is in sight, for what a list or a window cuts off. */
+const PARTS = Array.from({ length: 21 }, (_, i) => i / 20);
+
+/**
+ * How often what acts in the `frame` came to its place in the window: as it came, and whenever it
+ * moved since, whatever moved it. Zero before that. With it a look at once, which says whether it
+ * has moved since the last one.
+ *
+ * Nothing runs while it stands still: the browser tells once it is no longer whole within its place,
+ * once more or less of it is in sight, and once the window has another size, by which that place is
+ * counted. All that is a frame late, so whoever is told of a press looks, too.
+ */
+const useArrivals = (frame: RefObject<HTMLElement | null>, watched: boolean) => {
+  const [arrivals, setArrivals] = useState(0);
+  const stood = useRef<{ places: DOMRect[]; width: number; height: number } | undefined>(undefined);
+  const observers = useRef<IntersectionObserver[]>([]);
+  const look = useCallback((): boolean => {
+    const acts = Array.from(frame.current?.querySelectorAll('[data-act]') ?? []);
+    const now = acts.map((act) => act.getBoundingClientRect());
+    const { clientWidth: width, clientHeight: height } = document.documentElement;
+    const before = stood.current;
+    // By where it last arrived: a slow move is one, too.
+    const moved =
+      before?.places.length !== now.length ||
+      !now.every((one, i) => isWithin(one, before.places[i]));
+    if (!moved && before.width === width && before.height === height) return false;
+    const places = moved ? now : before.places;
+    stood.current = { places, width, height };
+    observers.current.forEach((one) => one.disconnect());
+    observers.current = acts.flatMap((act, i) => {
+      const { left, top, right, bottom } = places[i];
+      const rootMargin = [top, width - right, height - bottom, left]
+        .map((gap) => `${MOVED_PX - gap}px`)
+        .join(' ');
+      return [{ rootMargin, threshold: 1 }, { threshold: PARTS }].map((options) => {
+        const observer = new IntersectionObserver(() => look(), options);
+        observer.observe(act);
+        return observer;
+      });
+    });
+    if (moved) setArrivals((times) => times + 1);
+    return moved;
+  }, [frame]);
+  // Before it is drawn.
+  useLayoutEffect(() => {
+    if (!watched) return undefined;
+    look();
+    window.addEventListener('resize', look);
+    return () => {
+      window.removeEventListener('resize', look);
+      observers.current.forEach((one) => one.disconnect());
+      stood.current = undefined;
+    };
+  }, [look, watched]);
+  return [watched ? arrivals : 0, look] as const;
+};
+
+/**
+ * `useMeantPress` around the parts of a list or, with `opens`, the button of a dialog. What `comes`
+ * by itself into what stands there is new also where the frame comes with it, and whenever it moves:
+ * something else was in its place.
+ */
 export function MeantPresses({
   offered = '',
   opens = false,
+  comes = false,
   children,
 }: {
   offered?: string | readonly string[];
   opens?: boolean;
+  comes?: boolean;
   children: ReactNode;
 }) {
-  const onlyMeant = useMeantPress(offered, opens);
+  const frame = useRef<HTMLDivElement>(null);
+  const watched = comes && offered.length > 0;
+  const [arrivals, hasMoved] = useArrivals(frame, watched);
+  const onlyMeant = useMeantPress(comes ? `${offered} ${arrivals}` : offered, opens);
+  const handlePress = (evt: MouseEvent) => {
+    // One that waited for what moved it is told of before the browser tells of the move.
+    if (
+      watched &&
+      hasMoved() &&
+      evt.target instanceof Element &&
+      evt.target.closest('[data-act]')
+    ) {
+      evt.stopPropagation();
+      evt.preventDefault();
+      return;
+    }
+    onlyMeant(evt);
+  };
   return (
-    <div style={{ display: 'contents' }} onClickCapture={onlyMeant} {...(opens ? ACT : undefined)}>
+    <div
+      ref={frame}
+      style={{ display: 'contents' }}
+      onClickCapture={handlePress}
+      {...(opens ? ACT : undefined)}
+    >
       {children}
     </div>
   );

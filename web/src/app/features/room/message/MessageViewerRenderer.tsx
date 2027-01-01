@@ -5,6 +5,7 @@ import {
   createMessageViewerAtom,
   MessageViewerContext,
   useMessageViewerAtom,
+  sameMessage,
   ViewedTimelineContext,
 } from './messageViewer';
 import { TimelineParams } from '../../../../backend/protocol.gen';
@@ -41,11 +42,11 @@ function FollowedReactions({
   ...props
 }: ReactionViewerProps & { timeline: TimelineParams }) {
   const items = useStreamList('timeline', timeline, useAccount());
-  const found = items.find((entry) => entry.kind === 'event' && entry.id === item.id);
+  const found = sameMessage(items, item);
   // What it last was, should the timeline be read anew meanwhile.
   const [last, setLast] = useState(item);
-  if (found?.kind === 'event' && found !== last) setLast(found);
-  return <ReactionViewer item={found?.kind === 'event' ? found : last} {...props} />;
+  if (found && found !== last) setLast(found);
+  return <ReactionViewer item={found ?? last} {...props} />;
 }
 
 /**
@@ -159,7 +160,7 @@ export function MessageViewerRenderer() {
           roomId={viewer.roomId}
           focus={viewer.focus}
           showHidden={viewer.showHidden}
-          itemId={viewer.itemId}
+          item={viewer.item}
           requestClose={close}
         />
       </DrawerOrModal>

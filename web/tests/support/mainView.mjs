@@ -96,8 +96,8 @@ export const largestGap = (locator) =>
   });
 
 /** Waits until `read` gives a value that `expected` deep-equals. */
-export const eventually = async (read, expected, what = 'in the end') => {
-  const until = Date.now() + 15_000;
+export const eventually = async (read, expected, what = 'in the end', patience = 15_000) => {
+  const until = Date.now() + patience;
   for (;;) {
     const value = await read();
     try {

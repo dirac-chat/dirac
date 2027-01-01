@@ -14,10 +14,7 @@ final class TestSignals {
     static let shared: TestSignals? = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == nil ? nil : TestSignals()
     /// Leaves out the encryption, so that a test can show that it would notice.
     static let plain = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == "plain"
-    /// Does not tell the page at once as it is known who counts in the call.
-    static let untold = ProcessInfo.processInfo.environment["DIRAC_TEST_PEERS"] == "untold"
     #else
-    static let untold = false
     static let shared: TestSignals? = nil
     static let plain = false
     #endif

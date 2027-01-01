@@ -26,8 +26,7 @@
 //                           as the keyboard comes up. With LETS_GO=1 the page lets it go as it once did,
 //                           which has to be seen;
 //                           returns, as `above`: whoever drops out of the call and comes back while their
-//                           media connection stays is shown with their picture again. With UNTOLD=1 the
-//                           app does not tell its page at once that they count again;
+//                           media connection stays is shown with their picture again, only with PEER=element;
 //                           look, whether every button is free and clear of the system's edges, both ways round;
 //                           secret, which needs OBSERVER and LIVEKIT, and torn and pressed (what is pressed
 //                           while the line is torn), which need LINE_PORTS
@@ -66,6 +65,7 @@ import { roomToken } from '../support/mediaToken.mjs';
 import { tokenGate } from '../support/tokenGate.mjs';
 import { decodePng } from '../support/png.mjs';
 import { hasVoice, lastSound, packetsIn } from '../support/soundPackets.mjs';
+import { unaskedFor } from '../support/unaskedFor.mjs';
 import { standStill } from '../support/stillProcesses.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
@@ -154,7 +154,6 @@ const it = await iosApp({
   env: {
     DIRAC_CALL_SIGNALS: process.env.UNENCRYPTED ? 'plain' : '1',
     ...(cases.includes('late') ? { DIRAC_CALL_ANSWERS_LATE: '8' } : {}),
-    ...(process.env.UNTOLD ? { DIRAC_TEST_PEERS: 'untold' } : {}),
     ...(cases.includes('renewal')
       ? { DIRAC_TEST_RENEWALS: process.env.UNHELD ? 'unheld' : 'held' }
       : {}),
@@ -1004,7 +1003,7 @@ try {
         await pause(1_000);
         colors = await tileColors();
         looked = Date.now();
-        await shot(`typing-${run}`);
+        await shot(`typing-${run}${letsGo ? '-let-go' : ''}`);
       } finally {
         goOn();
       }
@@ -1069,6 +1068,14 @@ try {
       if (!typing) await it.js('document.activeElement?.blur(); return true;');
       const begun = await settles(({ keyboard }) => keyboard > 200 === typing);
       const before = await eventually(isRed, settled(30_000)).catch(() => false);
+      // One who is out just then would not go again.
+      const isIn = await eventually(
+        () =>
+          logged(0)
+            .findLast(({ line }) => line.includes('names that count in the call: '))
+            ?.line.endsWith(': 1'),
+        settled(30_000)
+      ).catch(() => false);
       const since = appLog().length;
       const streams = await browserStreams();
       const gone = () => at(logged(since), 'names that count in the call: 0');
@@ -1120,6 +1127,7 @@ try {
       await pause(5_000);
       // It is still there.
       const stays = await isRed();
+      const ended = Date.now();
       const name = `returns-${way}${typing ? '-typing' : ''}`;
       await shot(name);
       const after = await browserStreams();
@@ -1133,34 +1141,14 @@ try {
               one.line
             )
         );
+      // For how long the app had their picture before it and did not ask for it.
+      const askedAfter = counts && unaskedFor(lines, counts, ended);
       const asks = lines.filter(({ line }) => line.includes('a picture of somebody is '));
-      /** What was last said of `what` by `time`. */
-      const lastOf = (what, time) => lines.findLast((one) => one.at <= time && what.test(one.line));
-      const LINE = /(can|cannot) be told things|cannot be told anything/;
-      const up = (time) => !lastOf(LINE, time)?.line.includes('cannot');
-      // The app can ask from then on: they count, the line is there, and so is their picture.
-      const lineBack = counts && (up(counts) ? counts : at(lines, 'can be told things', counts));
-      const isThere = /told of a camera: .*a picture is there/;
-      const there =
-        counts &&
-        (isThere.test(lastOf(/told of a camera/, counts)?.line ?? '')
-          ? counts
-          : lines.find((one) => one.at >= counts && isThere.test(one.line))?.at);
-      const can = lineBack && there && Math.max(lineBack, there);
-      // One that never was let go, nor is then, is still asked for.
-      const wanted = lastOf(/a picture of somebody is /, can ?? 0)?.line.includes('asked for');
-      const notWanted = can && at(asks, 'is not wanted', can);
-      // What is let go later than that is not about their coming back.
-      const letGo = notWanted <= can + 5_000 ? notWanted : undefined;
-      const asked = wanted && !letGo ? can : at(asks, 'is asked for', letGo ?? can ?? Infinity);
-      const torn =
-        can &&
-        lines.find(
-          (one) =>
-            one.at > can &&
-            one.at < Math.min(asked ?? Infinity, can + 5_000) &&
-            /cannot be told|was torn|joins anew/.test(one.line)
-        );
+      const isAsked = asks.findLast((one) => one.at <= counts)?.line.includes('asked for');
+      const asked = isAsked ? counts : at(asks, 'is asked for', counts);
+      const isLineUp = !lines
+        .findLast(({ line }) => /can be told things|cannot be told anything/.test(line))
+        ?.line.includes('cannot');
       const sent = process.env.SOUND_LOG
         ? packetsIn(readFileSync(process.env.SOUND_LOG, 'utf8')).filter(
             ({ way: to, source, at: when }) =>
@@ -1170,20 +1158,20 @@ try {
       const since0 = (time) => (time === undefined ? undefined : Math.round(time - counts));
       const came = sent.find(({ at: when }) => when >= (asked ?? counts))?.at;
       const red = tiles.find((one) => one.red)?.at;
-      const askedAfter = asked && asked - can;
       // Theirs is the fault only where nothing was there to ask for, or nothing came of it.
       const nothing = [
-        ...(counts ? [] : ['they did not go and come back']),
-        ...(counts && !lineBack ? ['the line to the server did not come back'] : []),
-        ...(torn ? ['the line to the server was away'] : []),
-        ...(counts && !there && !came ? ['they sent no picture'] : []),
+        ...(isIn && counts ? [] : ['they did not go and come back']),
+        ...(counts && !isLineUp ? ['the line to the server did not come back'] : []),
+        ...(counts && askedAfter === undefined && !came ? ['they sent no picture'] : []),
         ...(askedAfter <= 5_000 && red === undefined && !came ? ['no picture came'] : []),
       ];
       // And the app's, whatever else was: it could ask and did not, or does not see what is there.
       const wrong = [
         ...(before && begun.now ? [] : ['it did not begin as it should']),
-        ...(can && !torn && !(askedAfter <= 5_000) ? ['the app did not ask in time'] : []),
-        ...(counts && lineBack && !there && came ? ['the app does not see their picture'] : []),
+        ...(askedAfter > 5_000 ? ['the app did not ask in time'] : []),
+        ...(counts && isLineUp && askedAfter === undefined && came
+          ? ['the app does not see their picture']
+          : []),
       ];
       // All times but `askedAfter` are from when they count again.
       return {
@@ -1193,9 +1181,6 @@ try {
         restored,
         askedAfter,
         asked: since0(asked),
-        line: since0(lineBack),
-        there: since0(there),
-        letGo: since0(letGo),
         red,
         stays,
         looked: tiles.length,

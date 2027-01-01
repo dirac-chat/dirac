@@ -2609,10 +2609,57 @@ export class World {
       .forEach(({ fixture }) => fixture.gap());
   }
 
+  /** The backend ends a room's timelines, and gives them to nobody until `resume`. */
+  cutOff(roomId: string) {
+    const error = backendError('internal', 'the stream broke');
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach(({ fixture }) => {
+        // eslint-disable-next-line no-param-reassign
+        fixture.refusal = error;
+        fixture.end(toErrorData(error));
+      });
+  }
+
   resume(roomId: string) {
     this.timelines
       .filter(({ params }) => params.roomId === roomId)
-      .forEach(({ fixture }) => fixture.resume());
+      .forEach(({ params, fixture }) => {
+        // eslint-disable-next-line no-param-reassign
+        fixture.refusal = params.focus.t === 'thread' ? this.threadsRefused : undefined;
+        fixture.resume();
+      });
+  }
+
+  /**
+   * The backend starts anew, as after its worker went: of a room's timelines it
+   * has the newest messages again, and the rest once it is asked for them.
+   */
+  startAnew(roomId: string, left: number) {
+    const room = this.room(roomId);
+    this.interrupt(roomId);
+    room.loaded = Math.min(room.loaded, left);
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach((open) => {
+        /* eslint-disable no-param-reassign */
+        if (open.params.focus.t === 'thread') open.loaded = left;
+        if (open.params.focus.t === 'event') {
+          const { eventId } = open.params.focus;
+          const at = room.events.findIndex((event) => event.eventId === eventId);
+          open.from = Math.max(0, at - left / 2);
+        }
+        /* eslint-enable no-param-reassign */
+      });
+    this.showRows(roomId);
+    this.resume(roomId);
+  }
+
+  /** How many timelines of a room the app follows now. */
+  followed(roomId: string): number {
+    return this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .reduce((sum, { fixture }) => sum + fixture.open, 0);
   }
 
   /** Says how much went up of the file being uploaded at once. */
@@ -2729,6 +2776,9 @@ export type WorldControl = Pick<
   | 'allow'
   | 'refuseThreads'
   | 'interrupt'
+  | 'cutOff'
+  | 'followed'
+  | 'startAnew'
   | 'withhold'
   | 'withholdReaders'
   | 'openIndex'
@@ -2832,6 +2882,9 @@ export const controlOf = (world: World): WorldControl => ({
   allow: world.allow.bind(world),
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
+  cutOff: world.cutOff.bind(world),
+  followed: world.followed.bind(world),
+  startAnew: world.startAnew.bind(world),
   withhold: world.withhold.bind(world),
   withholdReaders: world.withholdReaders.bind(world),
   openIndex: world.openIndex.bind(world),

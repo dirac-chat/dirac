@@ -712,6 +712,41 @@ await callSuite((check) => {
     )
   );
 
+  check('the chat of a call stays as the window changes', inHarbor, async (view, call) => {
+    await call.start();
+    const mark = await call.mark();
+    await view.button('Open Chat').click();
+    await view.message(PIER).waitFor();
+    await view.composer.click();
+    await view.page.keyboard.type('Half a sentence');
+    await view.page.evaluate(() => {
+      /** @type {any} */ (window).chat = [
+        document.querySelector('[data-testid="timeline"]'),
+        document.querySelector('[data-room-composer] [contenteditable]'),
+      ];
+    });
+    const kept = () =>
+      view.page.evaluate(() =>
+        /** @type {any} */ (window).chat.every((/** @type {Element} */ part) => part.isConnected)
+      );
+    const chat = view.page.getByTestId('room-composer');
+    const wide = view.page.viewportSize();
+    assert.equal((await chat.boundingBox()).width, 456, 'beside the call');
+    await view.page.setViewportSize({ width: 900, height: wide.height });
+    await eventually(async () => (await chat.boundingBox()).width > 456, true, 'in its place');
+    assert.ok(await kept(), 'the same chat');
+    await view.page.setViewportSize(wide);
+    await eventually(async () => (await chat.boundingBox()).width, 456);
+    await call.sees(true);
+    assert.ok(await kept(), 'and the same again');
+    await eventually(() => view.composer.innerText(), 'Half a sentence');
+    assert.equal(await call.mark(), mark, 'the call was never loaded anew');
+    await view.button('End').first().click();
+    await call.over();
+    await view.sees(view.message(PIER));
+    assert.ok(await kept(), 'it stays as the call ends');
+  });
+
   check('the members and the chat of a call take turns', inHarbor, async (view, call) => {
     await call.start();
     const mark = await call.mark();
@@ -894,6 +929,33 @@ await callSuite((check) => {
       await view.world('setReplaced', HARBOR, [DOV]);
       await pressed;
       assert.deepEqual(await view.asked('user.giveUpVerification'), []);
+
+      // The keyboard closes, and what stands there comes to another place.
+      const moved = page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const share = () =>
+              Array.from(document.querySelectorAll('button')).find(
+                (one) => one.textContent === 'Share Anyway'
+              );
+            const { top } = share().getBoundingClientRect();
+            const look = () => {
+              const now = share()?.getBoundingClientRect().top;
+              if (now === undefined || Math.abs(now - top) < 5) requestAnimationFrame(look);
+              // Once it is drawn there.
+              else
+                requestAnimationFrame(() => {
+                  share().click();
+                  resolve(now - top);
+                });
+            };
+            look();
+          })
+      );
+      await page.setViewportSize({ width: 960, height: 600 });
+      assert.ok(Math.abs(await moved) >= 5);
+      await page.waitForTimeout(700);
+      assert.deepEqual(await view.asked('user.giveUpVerification'), [], 'nor as it moves');
       await view.button('Share Anyway').last().tap();
       await view.askedFor('user.giveUpVerification', { userIds: [DOV] });
     }

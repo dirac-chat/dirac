@@ -13,17 +13,18 @@ import {
   color,
   config,
 } from 'folds';
-import { Focus } from '../../../../backend/protocol.gen';
-import { useCommand } from '../../../../backend/hooks';
+import { EventItem, Focus } from '../../../../backend/protocol.gen';
+import { useAccount, useCommand, useStreamList } from '../../../../backend/hooks';
 import { Announced } from '../../../components/Announced';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { MeantPresses } from '../../../hooks/useMeantPress';
+import { sameMessage } from './messageViewer';
 
 export type MessageDeleteViewerProps = {
   roomId: string;
   focus: Focus;
   showHidden: boolean;
-  itemId: string;
+  item: EventItem;
   requestClose: () => void;
 };
 
@@ -34,9 +35,12 @@ export type MessageDeleteViewerProps = {
  * it.
  */
 export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
-  ({ roomId, focus, showHidden, itemId, requestClose, ...props }, ref) => {
+  ({ roomId, focus, showHidden, item, requestClose, ...props }, ref) => {
     const id = useId();
     const command = useCommand();
+    const items = useStreamList('timeline', { roomId, focus, showHidden }, useAccount());
+    // One that is not there is refused.
+    const itemId = (sameMessage(items, item) ?? item).id;
 
     const [deleteState, deleteMessage] = useAsyncCallback(
       useCallback(

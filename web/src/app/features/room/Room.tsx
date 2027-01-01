@@ -11,7 +11,7 @@ import { Box, Line, Spinner } from 'folds';
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { RoomView } from './RoomView';
+import { CallChatPlace, RoomView } from './RoomView';
 import { RoomViewHeader } from './RoomViewHeader';
 import { HeaderOverThread, LowRoom } from './ThreadRootHeader.css';
 import { MembersDrawer } from './MembersDrawer';
@@ -122,6 +122,8 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // Where the window is too narrow for both side by side, the call stands
   // above its chat; only a small window shows the chat in its place.
   const above = useCallAboveChat() && !desktop && chat;
+  const besideOrInstead = desktop ? 'beside' : 'instead';
+  const chatPlace: CallChatPlace = above ? 'below' : besideOrInstead;
   // A search beside the room takes the member list's place while it is open;
   // a narrower window shows it over the room's right side. A phone keeps
   // its full-page search.
@@ -179,8 +181,6 @@ function JoinedRoomView({ room, eventId }: { room: RoomSummary; eventId?: string
   // the results beside the timeline, which start below it. Beside a call's
   // chat the call keeps the header to itself and the chat has its own.
   const headerAbove = !chat;
-  const besideOrInstead = desktop ? 'beside' : 'instead';
-  const chatPlace = above ? 'below' : besideOrInstead;
   const header = (
     <PanelErrorBoundary label="Room header" variant="inline">
       <Box

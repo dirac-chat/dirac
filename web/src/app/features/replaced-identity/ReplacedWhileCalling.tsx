@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useState } from 'react';
+import React from 'react';
 import { Box, Icon, Icons, Text, color, config, toRem } from 'folds';
 import { useCommand } from '../../../backend/hooks';
 import { Act } from '../../components/act';
@@ -64,18 +64,16 @@ function Line({ roomId, userIds }: { roomId: string; userIds: string[] }) {
 /**
  * While the account is in a call: that somebody in it has another identity
  * than the one the user verified, and gets no new key of the call until the
- * user decided. The call itself goes on. It comes where a button of the call can have been: a press
- * on its way to that one gives out nothing.
+ * user decided. The call itself goes on. It comes where a
+ * button of the call can have been, also as the keyboard closes: a press on its way to that one
+ * gives out nothing.
  */
 export function ReplacedWhileCalling({ roomId }: { roomId: string }) {
   const replaced = useReplacedPeople(roomId);
   const members = useRoomCall(roomId)?.members;
   const userIds = replaced?.filter((userId) => members?.some((one) => one.userId === userId)) ?? [];
-  // Also where it comes with the bar around it, it has just come.
-  const [isThere, setIsThere] = useState(false);
-  useLayoutEffect(() => setIsThere(true), []);
   return (
-    <MeantPresses offered={isThere ? userIds.join(' ') : ''}>
+    <MeantPresses comes offered={userIds.join(' ')}>
       {userIds.length > 0 && <Line roomId={roomId} userIds={userIds} />}
     </MeantPresses>
   );

@@ -20,6 +20,8 @@ export const useHeld = (roomId: string, reason: SendFailure | undefined) => {
   const names = useCalled(roomId, userIds);
   if (held.length === 0) return undefined;
   return {
+    /** Whose verification Send Anyway gives up. */
+    userIds,
     text:
       names.length === 1
         ? `Not sent. Dirac will send this once you verify ${names[0]}’s new identity. Send Anyway sends it now and marks them as unverified in every room. It may also share other pending messages, room history and call keys.`

@@ -923,6 +923,30 @@ await mainViewSuite((check) => {
     assert.equal(await page.getByText('Nobody there answers').count(), 0);
   });
 
+  check('what came of joining a new room is said in its old one alone', { at }, async (view) => {
+    const place = view.page.getByTestId('room-tombstone');
+    const join = place.getByRole('button', { name: 'Join New Room' });
+    const refused = place.getByText('Nobody there answers');
+    await view.message(PIER).waitFor();
+    await view.world('change', GARDEN, { membership: 'left' });
+    await view.world('change', HARBOR, { tombstoned: true, successor: GARDEN });
+    await view.world('change', ATTIC, { tombstoned: true, successor: GARDEN });
+    await view.world('refuse', 'room.join', 'Nobody there answers');
+    await join.click();
+    await refused.waitFor();
+    await view.openRoom('Attic');
+    await view.message('Boxes are upstairs').waitFor();
+    await join.waitFor();
+    assert.equal(await refused.count(), 0);
+    // Nor does it wait for what another room asked for.
+    await view.world('hold', 'room.join');
+    await join.click();
+    await eventually(() => join.getAttribute('aria-disabled'), 'true');
+    await view.openRoom('Harbor Plans');
+    await view.message(PIER).waitFor();
+    assert.notEqual(await join.getAttribute('aria-disabled'), 'true');
+  });
+
   check('a replaced room shows its last words, and joins the new one', { at }, async (view) => {
     const { page } = view;
     await view.message(PIER).waitFor();

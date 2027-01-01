@@ -978,7 +978,8 @@ pub struct MentionsParams {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventChanges {
-    /// Counts the changes since the stream started.
+    /// Counts the changes, from a number of the backend's own (`missed` at
+    /// first) where the stream started.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub seq: u64,
     /// The latest changes, oldest first.
