@@ -6,6 +6,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixes
 
+- If your session expires or you’re signed out from another device, Dirac now keeps your unsent messages, files, and edits. When you sign back in to the same account on this device, the first one in each room shows as “Not sent.” Retry sends them all in order in that room. Delete removes only the first and lets you decide what to do with the next one.
+- If a button appears or moves just as you tap or click, that press can no longer log you out, remove your account from this device, delete an unsent message, or answer a call by mistake.
+- When you add an emoji or sticker to a pack, a notice about matching or similar images can no longer move the Add button just as you press it. The matches now appear below the buttons with their names.
+- If someone changes their name or picture in a room while you’re viewing search results or Notifications, their picture now updates there right away.
+- If your browser stalls while looking up a saved profile picture, Dirac now fetches it again from your server instead of leaving it blank.
+- After clearing the cache with a room open, you can now scroll back to the start and see the room’s name, who created it, and the Invite Member button.
 - In earlier 2.0 alphas, pressing Delete just as Dirac restarted in the background could delete a different message in the same room. Edits and reactions could also go to the wrong message. This could happen on the web or with a self-hosted server, and in the desktop and phone apps only after you cleared the cache. Dirac now either acts on the message you chose or tells you it can’t. If the Delete dialog or the list of reactions was already open, it now stays with the original message too.
 - If Dirac restarts in the background while you’re editing a message, the edit stays open with what you’ve typed.
 - Search results and Recent Mentions now reflect edits and deletions made during a restart.
