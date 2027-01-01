@@ -1658,4 +1658,123 @@ await mainViewSuite((check) => {
     await view.world('push', HARBOR, { id: '$back', sender: ADA, text: 'Back again' });
     await view.sees(view.message('Back again'));
   });
+
+  /** All words the timeline shows, and what stands in sight for messages still to come. */
+  const standing = async (view) => ({
+    words: await view.shown(''),
+    toCome: await view.timeline.evaluate((timeline) => {
+      const frame = timeline.getBoundingClientRect();
+      return ['older', 'newer'].filter((side) => {
+        const box = timeline
+          .querySelector(`[data-${side}-placeholder${side === 'older' ? 's' : ''}]`)
+          ?.getBoundingClientRect();
+        return !!box && box.height > 0 && box.bottom > frame.top && box.top < frame.bottom;
+      });
+    }),
+  });
+  const TALL = { viewport: { width: 1280, height: 1400 } };
+  const PLANKS = [
+    'push',
+    HARBOR,
+    { id: '$oak', sender: ADA, text: 'Oak or pine?', threadRoot: '$order' },
+  ];
+  /** @type {[string, object, (view: any) => Promise<unknown>][]} */
+  const OPENED = [
+    [
+      'a room shown from its start',
+      { at: `/home/${HARBOR}`, screen: TALL },
+      (view) => view.sees(view.timeline.getByText('Created by')),
+    ],
+    [
+      'a long room scrolled up to its start',
+      { at: `/home/${TRAIL}` },
+      async (view) => {
+        await view.sees(view.message('Trail note 260'));
+        await eventually(async () => {
+          await view.wheel(-20_000);
+          return view.inSight(view.timeline.getByText('Created by'));
+        }, true);
+      },
+    ],
+    [
+      'a room opened at its first unread message',
+      { at: `/home/${GARDEN}`, screen: TALL },
+      async (view) => {
+        await view.sees(view.message('New Messages'));
+        await view.sees(view.timeline.getByText('Created by'));
+      },
+    ],
+    [
+      'the messages around a linked one, from the start of the room',
+      { at: `/home/${TRAIL}/$note-5` },
+      async (view) => {
+        await view.sees(view.message('Trail note 5'));
+        await eventually(async () => {
+          await view.wheel(-600);
+          return view.inSight(view.message('Trail note 1'));
+        }, true);
+      },
+    ],
+    [
+      'the messages around a linked one, to the last that is here',
+      { at: `/home/${TRAIL}/$note-100`, world: [['hold', 'timeline.paginate']] },
+      async (view) => {
+        await view.sees(view.message('Trail note 100'));
+        await eventually(async () => {
+          await view.wheel(3_000);
+          return (await standing(view)).toCome.includes('newer');
+        }, true);
+      },
+    ],
+    [
+      'a thread shown from its first message',
+      { at: `/home/${HARBOR}?thread=$order`, world: [PLANKS] },
+      (view) => view.sees(view.message('Oak or pine?')),
+    ],
+    [
+      'a room whose older messages did not load',
+      { at: `/home/${TRAIL}`, refused: true },
+      async (view) => {
+        await view.sees(view.message('Trail note 260'));
+        await eventually(async () => {
+          await view.wheel(-20_000);
+          return view.inSight(view.page.getByText('Could not load older messages. Try again'));
+        }, true);
+      },
+    ],
+  ];
+  /** @type {[string, string][]} */
+  const LOST = [
+    ['interrupt', 'the backend starts over'],
+    ['cutOff', 'the backend has ended it'],
+  ];
+  LOST.forEach(([lose, how]) =>
+    OPENED.forEach(([what, options, open]) => {
+      // Once it has ended, the newest messages take the place of those around a
+      // linked one, and a notice moves those of a thread.
+      if (lose === 'cutOff' && /^(the messages around|a thread)/.test(what)) return;
+      check(`${what} stays as it is while ${how}`, options, async (view) => {
+        const roomId = decodeURIComponent(options.at).match(/![^/?]+/)[0];
+        await view.timeline.waitFor();
+        if (options.refused)
+          await view.world('refuse', 'timeline.paginate', 'Not now', 'matrix', {
+            errcode: 'M_LIMIT_EXCEEDED',
+            status: 429,
+            retryAfterMs: 600_000,
+          });
+        await open(view);
+        await view.settled('');
+        await view.page.mouse.move(1, 1);
+        await view.page.waitForTimeout(1_200);
+        const before = await standing(view);
+        await view.world(lose, roomId);
+        await view.page.waitForTimeout(400);
+        assert.deepEqual(await standing(view), before, 'while it is gone');
+        await view.world('resume', roomId);
+        await eventually(async () => (await view.world('followed', roomId)) > 0, true);
+        await view.page.waitForTimeout(400);
+        assert.deepEqual(await standing(view), before, 'once it is there again');
+      });
+    })
+  );
 });

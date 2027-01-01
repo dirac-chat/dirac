@@ -2609,10 +2609,33 @@ export class World {
       .forEach(({ fixture }) => fixture.gap());
   }
 
+  /** The backend ends a room's timelines, and gives them to nobody until `resume`. */
+  cutOff(roomId: string) {
+    const error = backendError('internal', 'the stream broke');
+    this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .forEach(({ fixture }) => {
+        // eslint-disable-next-line no-param-reassign
+        fixture.refusal = error;
+        fixture.end(toErrorData(error));
+      });
+  }
+
   resume(roomId: string) {
     this.timelines
       .filter(({ params }) => params.roomId === roomId)
-      .forEach(({ fixture }) => fixture.resume());
+      .forEach(({ params, fixture }) => {
+        // eslint-disable-next-line no-param-reassign
+        fixture.refusal = params.focus.t === 'thread' ? this.threadsRefused : undefined;
+        fixture.resume();
+      });
+  }
+
+  /** How many timelines of a room the app follows now. */
+  followed(roomId: string): number {
+    return this.timelines
+      .filter(({ params }) => params.roomId === roomId)
+      .reduce((sum, { fixture }) => sum + fixture.open, 0);
   }
 
   /** Says how much went up of the file being uploaded at once. */
@@ -2729,6 +2752,8 @@ export type WorldControl = Pick<
   | 'allow'
   | 'refuseThreads'
   | 'interrupt'
+  | 'cutOff'
+  | 'followed'
   | 'withhold'
   | 'withholdReaders'
   | 'openIndex'
@@ -2832,6 +2857,8 @@ export const controlOf = (world: World): WorldControl => ({
   allow: world.allow.bind(world),
   refuseThreads: world.refuseThreads.bind(world),
   interrupt: world.interrupt.bind(world),
+  cutOff: world.cutOff.bind(world),
+  followed: world.followed.bind(world),
   withhold: world.withhold.bind(world),
   withholdReaders: world.withholdReaders.bind(world),
   openIndex: world.openIndex.bind(world),

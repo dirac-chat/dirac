@@ -345,9 +345,11 @@ export const useTimelineOpening = (props: Props) => {
 
   // What stands above and below the rows comes and goes without them, as an
   // answer that there is nothing older can come before the last messages.
-  const showPlaceholders = status !== 'ready' || olderToCome || searching;
-  const showNewerPlaceholder = status === 'ready' && newerToCome;
-  const showOlderFailed = showPlaceholders && status === 'ready' && backFailedFor === params;
+  // What a placed view shows stays, whatever becomes of the stream behind it.
+  const opened = status === 'ready' || positioned;
+  const showPlaceholders = !opened || olderToCome || searching;
+  const showNewerPlaceholder = opened && newerToCome;
+  const showOlderFailed = showPlaceholders && opened && backFailedFor === params;
 
   // After every change to what is rendered, put the view back where it was: at
   // once, as a click can come before the next frame and goes to what is there.
