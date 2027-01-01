@@ -368,6 +368,8 @@ export class World {
 
   /** Whether what loading more brings waits for `bringLoaded`. */
   private loadedLate = false;
+  /** Rooms whose start is told only once more is asked for than there is. */
+  private startUntold = new Set<string>();
 
   /** Of the messages around a linked one, how many this device has (`knowsAround`). */
   private around = AROUND;
@@ -922,7 +924,7 @@ export class World {
     } else {
       const first = focus.t === 'event' ? from ?? 0 : Math.max(0, events.length - loaded);
       const end = focus.t === 'event' ? events.length - (behind ?? 0) : events.length;
-      start = first === 0;
+      start = first === 0 && !(focus.t === 'live' && this.startUntold.has(params.roomId));
       shown = events
         .slice(first, end)
         .filter(
@@ -1212,9 +1214,12 @@ export class World {
     this.on('timeline.paginate', ({ roomId, focus, dir, count }) => {
       const room = this.room(roomId);
       if (focus.t === 'live' && dir === 'back') {
+        if (room.loaded === room.events.length) this.startUntold.delete(roomId);
         room.loaded = Math.min(room.events.length, room.loaded + count);
         this.refresh(roomId);
-        return { reachedEnd: room.loaded === room.events.length };
+        return {
+          reachedEnd: room.loaded === room.events.length && !this.startUntold.has(roomId),
+        };
       }
       const open = this.timelines.find(
         ({ params }) => params.roomId === roomId && same(params.focus, focus)
@@ -2633,11 +2638,13 @@ export class World {
 
   /**
    * The backend starts anew, as after its worker went: of a room's timelines it
-   * has the newest messages again, and the rest once it is asked for them.
+   * has the newest messages again, and the rest once it is asked for them. That
+   * a room starts there it knows only from the answer that there is no more.
    */
   startAnew(roomId: string, left: number) {
     const room = this.room(roomId);
     this.interrupt(roomId);
+    this.startUntold.add(roomId);
     room.loaded = Math.min(room.loaded, left);
     this.timelines
       .filter(({ params }) => params.roomId === roomId)
