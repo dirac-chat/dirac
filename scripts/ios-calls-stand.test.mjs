@@ -13,7 +13,7 @@ import { testSignals } from '../web/tests/own-call/signals.mjs';
 import { closings } from '../web/tests/support/mediaLog.mjs';
 import { leastLate, playedLate, playsInTime } from '../web/tests/support/playedLate.mjs';
 import { roomToken } from '../web/tests/support/mediaToken.mjs';
-import { lastSound, packetsIn, soundPackets, toneSizes } from '../web/tests/support/soundPackets.mjs';
+import { hasVoice, lastSound, packetsIn, soundPackets } from '../web/tests/support/soundPackets.mjs';
 import { homeserverLine, mediaLine, newLines, words } from '../web/tests/support/serverLog.mjs';
 import { busiest, callService, orders } from './ios-calls-stand.mjs';
 import { crashIn } from './ios-crashes.mjs';
@@ -459,59 +459,55 @@ test('the packets of a sound are read as they pass the media server', () => {
   ]);
 });
 
-test('the last tone that came to the media server is told by the size of its packets', () => {
+test('the last of a voice that came to the media server is told by the size of its packets', () => {
   const press = 100_000;
-  // A tone of 100 ms, and 100 ms of silence, a packet every 20 ms, 5 ms on its way.
-  const beats = ({ from = press - 5_000, to, off = Infinity, late = () => 5 }) => {
+  // A tone of 100 ms and a pause of 100 ms, as the app's encoder has them, a packet every 20 ms, 5 ms
+  // on its way; then silence of no voice, and as it goes on, less and less of it.
+  const BEAT = [211, 243, 210, 204, 205, 241, 235, 189, 178, 162];
+  const sent = ({ from = press - 5_000, to, off = Infinity, late = () => 5 }) => {
     const all = [];
     for (let made = from, i = 0; made < to; made += 20, i += 1) {
-      let bytes = made < off && i % 10 < 5 ? 70 : 20 + (i % 3);
-      // On the edge of the beat.
-      if (made < off && i % 10 === 5) bytes = 50;
+      const silence = made < off + 200 ? 157 : 42;
       all.push({
-        at: made + late(made), number: (65_500 + i) % 2 ** 16, rtp: (2 ** 32 - 4_800 + i * 960) % 2 ** 32, bytes,
+        at: made + late(made), number: (65_500 + i) % 2 ** 16, rtp: (2 ** 32 - 4_800 + i * 960) % 2 ** 32,
+        bytes: made < off ? BEAT[i % 10] : silence,
       });
     }
     return all;
   };
-  // Off at once, and silence goes on for three seconds, until the track itself is off.
-  const good = beats({ to: press + 3_000, off: press + 20 });
-  assert.equal(toneSizes(good.filter(({ at }) => at <= press)).clear, true);
+  const good = sent({ to: press + 3_000, off: press + 40 });
   const told = lastSound(good, press, press + 6_000);
   assert.deepEqual(
-    [told.sound, told.made, told.any, told.missing, told.proof], [5, 5, 2_985, 0, true]
+    [told.voice, told.made, told.any, told.least, told.silence, told.missing, told.proof],
+    [25, 25, 2_985, 162, 157, 0, true]
   );
-  assert.match(told.sizes, / 5:70 25:\d\d /);
-  // Silence of no voice at all is smaller than that of the beat.
-  assert.equal(
-    lastSound(good.map((one) => (one.at > press + 90 ? { ...one, bytes: 9 } : one)), press).beat, 85
-  );
+  assert.match(told.sizes, / 5:211 25:243 45:157 /);
   // Let through for longer, and sent late.
-  assert.ok(lastSound(beats({ to: press + 3_000, off: press + 700 }), press).sound > 600);
+  const long = lastSound(sent({ to: press + 3_000, off: press + 700 }), press);
+  assert.deepEqual([long.voice, long.made, long.proof], [685, 685, true]);
   const held = (made) => (made > press - 100 ? 905 : 5);
-  const late = lastSound(beats({ to: press + 3_000, off: press + 20, late: held }), press);
-  assert.deepEqual([late.sound, late.made, late.proof], [905, 5, true]);
-  // One that nobody saw can have been a tone.
+  const late = lastSound(sent({ to: press + 3_000, off: press + 40, late: held }), press);
+  assert.deepEqual([late.voice, late.made, late.proof], [925, 25, true]);
+  // One that nobody saw can have had a voice in it.
   const lost = lastSound(good.filter(({ at }) => at !== press + 45), press);
   assert.deepEqual([lost.missing, lost.proof], [1, false]);
   // One that was sent again, and two that came in the wrong order: nothing is missing.
-  const tone = good.find((one) => one.bytes === 70 && one.at > press - 200);
-  const sentAgain = lastSound(
-    [...good, { ...tone, at: press + 401 }].sort((a, b) => a.at - b.at), press
-  );
-  assert.deepEqual([sentAgain.sound, sentAgain.missing, sentAgain.twice, sentAgain.proof], [5, 0, 1, true]);
+  const loud = good.find(({ bytes, at }) => bytes === 243 && at > press - 200);
+  const again = lastSound([...good, { ...loud, at: press + 401 }].sort((a, b) => a.at - b.at), press);
+  assert.deepEqual([again.voice, again.missing, again.twice, again.proof], [25, 0, 1, true]);
   const middle = good.findIndex(({ at }) => at > press - 100);
   const turned = lastSound(good.toSpliced(middle, 2, good[middle + 1], good[middle]), press);
-  assert.deepEqual([turned.sound, turned.missing, turned.twice, turned.proof], [5, 0, 0, true]);
-  // On again: its tones are no longer of this press, but what was lost in between is.
-  const again = [...good, ...beats({ from: press + 7_000, to: press + 8_000 }).map((one, i) => ({
+  assert.deepEqual([turned.voice, turned.missing, turned.twice, turned.proof], [25, 0, 0, true]);
+  // On again: that voice is no longer of this press, but what was lost in between is.
+  const on = [...good, ...sent({ from: press + 7_000, to: press + 8_000 }).map((one, i) => ({
     ...one, number: (good.at(-1).number + 1 + i) % 2 ** 16,
   }))];
-  const on = lastSound(again, press, press + 6_000);
-  assert.deepEqual([on.sound, on.proof], [5, true]);
-  assert.equal(lastSound(again.filter((one) => one !== good.at(-1)), press, press + 6_000).proof, false);
-  // No tone to be told from silence, or none that beats.
-  assert.equal(toneSizes(good.map((one) => ({ ...one, bytes: 40 }))).clear, false);
-  assert.equal(toneSizes(good.map((one, i) => ({ ...one, bytes: i < 130 ? 20 : 70 }))).clear, false);
+  const off = lastSound(on, press, press + 6_000);
+  assert.deepEqual([off.voice, off.proof], [25, true]);
+  assert.equal(lastSound(on.filter((one) => one !== good.at(-1)), press, press + 6_000).proof, false);
+  // No voice before, silence as large as its pauses, nothing at all after it, or nothing at all.
+  assert.equal(hasVoice(good.map((one) => ({ ...one, bytes: 157 }))), false);
+  assert.equal(lastSound(good.map((one) => ({ ...one, bytes: Math.max(one.bytes, 162) })), press).proof, false);
+  assert.equal(lastSound(good.filter(({ at }) => at < press + 40), press).proof, false);
   assert.equal(lastSound([], press).proof, false);
 });

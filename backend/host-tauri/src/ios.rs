@@ -62,6 +62,9 @@ const STOP_PATIENCE: Duration = Duration::from_secs(8);
 /// What was being written when the syncs stopped gets this long.
 const LAST_WRITES: Duration = Duration::from_millis(500);
 
+/// Time held for a session renewal in a call is asked for anew this often.
+const HOLD_ANEW: Duration = Duration::from_secs(10);
+
 /// How long what ends a call has to go out.
 const CALL_END: Duration = Duration::from_secs(5);
 
@@ -204,27 +207,46 @@ fn left(process: &Arc<Process>) {
         away.turn
     };
     ask_for_time(process.clone());
-    let process = process.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(GRACE).await;
-        if call_over(&process, turn).await {
-            // What iOS gave as the app left is long used up.
-            ask_for_time(process.clone());
-            tokio::time::sleep(CALL_END).await;
-        }
-        if !stop(&process, turn) {
-            return;
-        }
-        if let Some(backend) = process.started()
-            && !backend.syncs_stopped(STOP_PATIENCE).await
-        {
-            tracing::warn!("a sync had not stopped as the app was suspended");
-        }
-        tokio::time::sleep(LAST_WRITES).await;
-        renewals_ended(&process).await;
-        tracing::info!("the app is ready to be suspended");
-        give_time_back(Some(turn));
+    tauri::async_runtime::spawn(stay(process.clone(), turn));
+}
+
+/// The stay off the screen that began with `turn`, until iOS may suspend the
+/// app.
+async fn stay(process: Arc<Process>, turn: u64) {
+    tokio::time::sleep(GRACE).await;
+    // To the end of the stay: what iOS is asked for as the call is over can be
+    // refused, and a renewal under way keeps the time it has.
+    let _renewals = IN_CALL.load(Ordering::SeqCst).then(|| {
+        EndsWithIt(tauri::async_runtime::spawn(hold_for_renewals(
+            process.clone(),
+        )))
     });
+    if call_over(&process, turn).await {
+        // What iOS gave as the app left can be used up.
+        ask_for_time(process.clone());
+        tokio::time::sleep(CALL_END).await;
+    }
+    if !stop(&process, turn) {
+        return;
+    }
+    if let Some(backend) = process.started()
+        && !backend.syncs_stopped(STOP_PATIENCE).await
+    {
+        tracing::warn!("a sync had not stopped as the app was suspended");
+    }
+    tokio::time::sleep(LAST_WRITES).await;
+    renewals_ended(&process).await;
+    tracing::info!("the app is ready to be suspended");
+    give_time_back(Some(turn));
+}
+
+/// A task that is ended when this is dropped.
+struct EndsWithIt(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for EndsWithIt {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Waits while a call is on and the app is off the screen. Says whether there
@@ -235,6 +257,9 @@ async fn call_over(process: &Process, turn: u64) -> bool {
         return false;
     }
     tracing::info!("a call goes on off the screen");
+    if tested().is_some() {
+        give_time_back(Some(turn));
+    }
     let mut looked = SystemTime::now();
     while IN_CALL.load(Ordering::SeqCst) && away() {
         tokio::time::sleep(CALL_LOOK).await;
@@ -248,6 +273,56 @@ async fn call_over(process: &Process, turn: u64) -> bool {
         looked = now;
     }
     away()
+}
+
+/// Holds time of iOS whenever a session renewal is under way in a call off the
+/// screen. The call's sound keeps the app running, but a phone call that holds
+/// it ends that, and iOS may then suspend the app.
+///
+/// This makes the danger smaller and does not end it: a renewal can take
+/// minutes, on a slow homeserver or a dead connection, and iOS gives an app some
+/// 30 seconds in all. In the simulator they do not run out while the call's
+/// sound does. Whether they do on a device, and whether asking anew then gives
+/// more, is not known: it is asked anew in case, and what is held is given back
+/// only for more.
+async fn hold_for_renewals(process: Arc<Process>) {
+    if tested().as_deref() == Some("unheld") {
+        return;
+    }
+    let Ok(backend) = process.backend().await else {
+        return;
+    };
+    loop {
+        backend.renewal_began().await;
+        let mut time = Time::asked("renewal").await;
+        tracing::info!("a session renewal is under way in a call off the screen");
+        loop {
+            let waited = tokio::time::timeout(HOLD_ANEW, backend.renewals_ended()).await;
+            // Another account's may have begun meanwhile.
+            if waited.is_ok() && backend.renewals_ended().now_or_never().is_some() {
+                break;
+            }
+            time.or_keep(Time::asked("renewal").await);
+        }
+        tracing::info!("no session renewal is under way any more");
+    }
+}
+
+/// For a test in the simulator of a renewal in a held call: the time from
+/// leaving, which would cover it, is given back in the call, and with "unheld"
+/// no other is asked for.
+fn tested() -> Option<String> {
+    if !cfg!(target_abi = "sim") {
+        return None;
+    }
+    std::env::var("DIRAC_TEST_RENEWALS").ok()
+}
+
+/// How many seconds iOS gives the app off the screen by its own word, for the
+/// log alone: a very large number while it counts none.
+fn seconds_left(main: MainThreadMarker) -> u32 {
+    // Too large a number becomes the largest one.
+    UIApplication::sharedApplication(main).backgroundTimeRemaining() as u32
 }
 
 /// Waits for the session renewals under way to be stored, for as long as iOS
@@ -302,6 +377,10 @@ fn ask_for_time(process: Arc<Process>) {
 }
 
 fn ask_for_time_now(main: MainThreadMarker, process: Arc<Process>) {
+    // The app came back before the main thread got to this.
+    if on_screen() {
+        return;
+    }
     // The time is up before the syncs stopped: they are told now, and the
     // time is given back at once, or iOS ends the app.
     let up = RcBlock::new(move || {
@@ -336,6 +415,7 @@ fn ask_for_time_now(main: MainThreadMarker, process: Arc<Process>) {
         tracing::warn!("iOS gives the app no time");
         return;
     }
+    tracing::info!(seconds = seconds_left(main), "iOS gives time to leave");
     let before = AWAY.lock().unwrap().time.replace(time);
     if let Some(before) = before {
         UIApplication::sharedApplication(main).endBackgroundTask(before);
@@ -358,19 +438,22 @@ fn give_time_back(turn: Option<u64>) {
 
 /// Time asked of iOS for one thing the app does off the screen, beside what
 /// `AWAY` holds: given back when it is dropped, or when iOS wants it back.
-pub(crate) struct Time(Arc<Mutex<Option<usize>>>);
+pub(crate) struct Time {
+    name: &'static str,
+    held: Arc<Mutex<Option<usize>>>,
+}
 
 impl Time {
     /// On the main thread; elsewhere, or if iOS gives none, there is none.
-    pub(crate) fn ask(name: &str) -> Self {
+    pub(crate) fn ask(name: &'static str) -> Self {
         let held = Arc::new(Mutex::new(None));
         let Some(main) = MainThreadMarker::new() else {
-            return Self(held);
+            return Self { name, held };
         };
         let up = RcBlock::new({
             let held = held.clone();
             move || {
-                tracing::warn!("iOS gives the app no more time");
+                tracing::warn!(name, "iOS gives the app no more time");
                 Self::give_back(&held);
             }
         });
@@ -381,11 +464,33 @@ impl Time {
             );
         // SAFETY: a constant UIKit defines.
         if time == unsafe { UIBackgroundTaskInvalid } {
-            tracing::warn!("iOS gives the app no time");
+            tracing::warn!(name, "iOS gives the app no time");
         } else {
+            tracing::info!(name, seconds = seconds_left(main), "iOS gives time");
             *held.lock().unwrap() = Some(time);
         }
-        Self(held)
+        Self { name, held }
+    }
+
+    /// `ask` from any thread.
+    async fn asked(name: &'static str) -> Self {
+        let (answer, asked) = tokio::sync::oneshot::channel();
+        on_main(move |_| {
+            // Where nobody waits any more, the time comes back and is dropped.
+            drop(answer.send(Self::ask(name)));
+        });
+        asked.await.unwrap_or_else(|_| Self {
+            name,
+            held: Arc::default(),
+        })
+    }
+
+    /// Takes the place of what is held, unless iOS refused it.
+    fn or_keep(&mut self, new: Self) {
+        if new.held.lock().unwrap().is_some() {
+            let before = std::mem::replace(self, new);
+            Self::give_back(&before.held);
+        }
     }
 
     fn give_back(held: &Mutex<Option<usize>>) {
@@ -398,10 +503,13 @@ impl Time {
 
 impl Drop for Time {
     fn drop(&mut self) {
-        if self.0.lock().unwrap().is_some() {
-            tracing::info!("the app needs no more time off the screen");
+        if self.held.lock().unwrap().is_some() {
+            tracing::info!(
+                name = self.name,
+                "the app needs no more time off the screen"
+            );
         }
-        Self::give_back(&self.0);
+        Self::give_back(&self.held);
     }
 }
 

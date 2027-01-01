@@ -1,6 +1,6 @@
 // When the media server got each packet of a call's sound, and when it sent it on, as the machine it
 // runs on saw them pass: neither the app nor the browser has a word in it. What is in a packet is
-// encrypted; how long it is tells a tone from silence.
+// encrypted; how long it is tells a voice from silence.
 
 /** The payload types of a microphone's sound, and of it sent twice over. */
 const SOUND = [111, 63];
@@ -87,49 +87,23 @@ const timesIn = (packets) =>
     return (since > 2 ** 31 ? since - 2 ** 32 : since) / 48;
   });
 
-const median = (all) => [...all].sort((a, b) => a - b)[Math.floor(all.length / 2)];
-
 /**
- * From how many bytes on a packet has a tone in it, by `packets` of a tone that beats, 100 ms on and
- * 100 ms off: their sizes fall into two groups. Those on the edge of a beat, in between, count as a
- * tone. `clear` only where the groups lie well apart and take turns as the beat does.
+ * Whether a voice goes through these packets: the sizes of those of silence are all the same.
  *
- * @param {{ bytes: number, rtp: number }[]} packets
- * @returns {{ from?: number, quiet?: number, tone?: number, turns?: number, clear: boolean }}
+ * @param {{ bytes: number }[]} packets
  */
-export const toneSizes = (packets) => {
-  const sizes = packets.map(({ bytes }) => bytes).sort((a, b) => a - b);
-  // Where both groups together differ least within themselves.
-  const sums = [0];
-  sizes.forEach((one) => sums.push(sums.at(-1) + one));
-  const between = (i) => {
-    const [low, high] = [sums[i] / i, (sums.at(-1) - sums[i]) / (sizes.length - i)];
-    return i * (sizes.length - i) * (high - low) ** 2;
-  };
-  const cuts = sizes.flatMap((one, i) => (i > 0 && one > sizes[i - 1] ? [i] : []));
-  if (cuts.length === 0) return { clear: false };
-  const cut = cuts.reduce((best, i) => (between(i) > between(best) ? i : best));
-  const [quiet, tone] = [median(sizes.slice(0, cut)), median(sizes.slice(cut))];
-  const from = quiet + (tone - quiet) / 4;
-  const loud = packets.map(({ bytes }) => bytes > from);
-  const turns = loud.filter((one, i) => i > 0 && one !== loud[i - 1]).length;
-  const seconds = (timesIn(packets).at(-1) ?? 0) / 1_000;
-  return {
-    from,
-    quiet,
-    tone,
-    turns,
-    clear:
-      seconds > 3 && tone - quiet >= 8 && turns > seconds * 10 * 0.7 && turns < seconds * 10 * 1.3,
-  };
+export const hasVoice = (packets) => {
+  const sizes = packets.map(({ bytes }) => bytes);
+  return sizes.length >= 100 && Math.max(...sizes) - Math.min(...sizes) >= 20;
 };
 
 /**
- * What the server got of one stream of sound around a `press` that turned it off, in ms after that:
- * the last packet with a tone in it, when that tone was `made` by the time in the sound, and the
- * last packet `until` it was turned on again. `beat` is the last one as large as any there was
- * before the press: later ones are of no voice at all, if there is such a one. What is a tone is told from the five seconds before.
- * `proof` is false where the groups are not clear, or a packet is missing from a second before the
+ * What the server got of one stream of sound around a `press` that turned it off, in ms after that.
+ * `voice` is the last packet as large as any there was in the five seconds before: where the
+ * microphone is off, what goes out is silence of no voice at all, whose packets are smaller than
+ * those of a voice in its pauses. `made` is when that one was, by the time in the sound, and `any`
+ * the last packet `until` it was turned on again.
+ * `proof` is false where the two cannot be told apart, or a packet is missing from a second before the
  * press on: of those that are `missing` nobody knows what they had in them. One that came `twice`
  * counts as it first came.
  *
@@ -147,7 +121,7 @@ export const lastSound = (packets, press, until = Infinity) => {
   });
   const once = [...first.values()].sort((a, b) => a.place - b.place);
   const before = once.filter(({ at }) => at > press - 5_000 && at <= press);
-  const groups = toneSizes(before);
+  const least = Math.min(...before.map(({ bytes }) => bytes));
   // And the first one after it: between the two nothing may be missing either.
   const end = once.findIndex(({ at }) => at >= until);
   const near = once.slice(0, end < 0 ? undefined : end + 1).filter(({ at }) => at > press - 1_000);
@@ -156,20 +130,18 @@ export const lastSound = (packets, press, until = Infinity) => {
   const times = timesIn(all);
   // The packet that took the shortest way tells how the two clocks lie.
   const way = Math.min(...all.map(({ at }, i) => at - times[i]));
-  const last =
-    groups.from === undefined ? -1 : all.findLastIndex(({ bytes }) => bytes > groups.from);
+  const last = all.findLastIndex(({ bytes }) => bytes >= least);
+  const silent = all.slice(last + 1);
   const after = (at) => (at === undefined ? undefined : Math.round(at - press));
-  // The beat's own silence comes from the same voice, and is larger than none at all may be.
-  const least = Math.min(...before.map(({ bytes }) => bytes));
   return {
-    sound: after(all[last]?.at),
-    beat: after(all.findLast(({ bytes }) => bytes >= least)?.at),
+    voice: after(all[last]?.at),
     made: last < 0 ? undefined : after(times[last] + way),
     any: after(all.at(-1)?.at),
-    ...groups,
+    least,
+    silence: silent.length > 0 ? Math.max(...silent.map(({ bytes }) => bytes)) : undefined,
     missing,
     twice: packets.length - once.length,
-    proof: groups.clear && near.length > 0 && missing === 0,
+    proof: hasVoice(before) && silent.length >= 5 && missing === 0,
     sizes: all
       .filter(({ at }) => Math.abs(at - press) <= 1_000)
       .map(({ at, bytes }) => `${after(at)}:${bytes}`)

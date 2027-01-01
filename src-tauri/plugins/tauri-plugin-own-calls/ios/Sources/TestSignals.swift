@@ -14,9 +14,12 @@ final class TestSignals {
     static let shared: TestSignals? = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == nil ? nil : TestSignals()
     /// Leaves out the encryption, so that a test can show that it would notice.
     static let plain = ProcessInfo.processInfo.environment["DIRAC_CALL_SIGNALS"] == "plain"
+    /// Has it known only late who counts in the call: "late", or "untold", where the page is not told of it.
+    static let peers = ProcessInfo.processInfo.environment["DIRAC_TEST_PEERS"]
     #else
     static let shared: TestSignals? = nil
     static let plain = false
+    static let peers: String? = nil
     #endif
 
     nonisolated static let ownTone = 700.0
@@ -47,6 +50,18 @@ final class TestSignals {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
             MainActor.assumeIsolated { TestSignals.shared?.busy = true }
         }, "chat.dirac.test.busy" as CFString, nil, .deliverImmediately)
+        // As a phone call does: the system takes the app's sound, and with it what keeps it running.
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+            MainActor.assumeIsolated {
+                CallSound.active(false)
+                do {
+                    try AVAudioSession.sharedInstance().setActive(false)
+                    log("the test took the call's sound")
+                } catch {
+                    log("the test could not take the call's sound")
+                }
+            }
+        }, "chat.dirac.test.quiet" as CFString, nil, .deliverImmediately)
         pulse.begin()
         #endif
     }

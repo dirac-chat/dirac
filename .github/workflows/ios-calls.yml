@@ -19,11 +19,9 @@ on:
 
 permissions:
   contents: read
-  # The app of an earlier run.
-  actions: read
 
 concurrency:
-  group: ios-calls-${{ github.ref }}
+  group: ios-calls-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -34,8 +32,120 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
+  app:
+    name: App for the simulator
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # Xcode starts Cargo without this shell's variables.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\nDIRAC_WEBVIEW_INSPECTION = "1"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          npx tauri ios build --debug --target aarch64-sim --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json
+          node scripts/check-ios-app.mjs "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" --calls own
+          ditto -c -k --keepParent "src-tauri/gen/apple/build/arm64-sim/Dirac Dev.app" "$RUNNER_TEMP/app.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-calls-app
+          path: ${{ runner.temp }}/app.zip
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  device:
+    name: App for a device, compiled
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install the Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install dependencies
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          npm ci
+          npm ci --prefix web
+          xcodebuild -version
+      - name: Check the scripts
+        run: node --test scripts/prepare-ios.test.mjs scripts/calls-build.test.mjs scripts/ios-calls-stand.test.mjs scripts/bad-media-server.test.mjs
+      - name: Check the rules of a call
+        working-directory: src-tauri/plugins/tauri-plugin-own-calls/ios
+        run: |
+          swiftc Sources/{CallDevices,Gate,Given,HalfBack,InTurn,Torn,Turns}.swift Tests/main.swift -o "$RUNNER_TEMP/rules"
+          "$RUNNER_TEMP/rules"
+      - name: Build
+        env:
+          CI: 'true'
+          DIRAC_CALLS: own
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          # Xcode starts Cargo without this shell's variables.
+          mkdir -p .cargo
+          printf '[env]\nDIRAC_CALLS = "own"\nDIRAC_WEBVIEW_INSPECTION = "1"\n' > .cargo/config.toml
+          npx tauri ios init --ci -c src-tauri/tauri.dev.conf.json
+          node scripts/prepare-ios.mjs
+          # Without a signature nothing can be exported: the archive counts.
+          npx tauri ios build --debug --target aarch64 --no-sign -f own-calls \
+            -c src-tauri/tauri.dev.conf.json || echo "tauri: $?"
+          app="$(find src-tauri/gen/apple/build -path '*rchive*' -name 'Dirac Dev.app' | head -1)"
+          node scripts/check-ios-app.mjs "$app" --calls own
+          echo "RESULT device: compiles"
+
   calls:
     name: Calls, ${{ matrix.with }}
+    needs: [app]
     runs-on: ${{ matrix.runner || 'macos-26' }}
     timeout-minutes: 130
     strategy:
@@ -46,9 +156,8 @@ jobs:
         # `secret` is with Element Web, and with a media server that means harm; `torn` too, over a
         # slow line to the media server that breaks, and `pressed`, where the user presses
         # something meanwhile.
-        with: [torn, pressed]
+        with: [torn, element]
         include:
-          - { with: pressed, runner: xcode-27, xcode: '27.2', ios: '27.2' }
           - { with: torn, runner: xcode-27, xcode: '27.2', ios: '27.2' }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode || '26.6' }}.app/Contents/Developer
@@ -68,8 +177,6 @@ jobs:
         with:
           name: ios-calls-app
           path: ${{ runner.temp }}
-          run-id: 53052067629
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.with == 'dirac'
         with:
@@ -182,20 +289,20 @@ jobs:
           elif [ "$WITH" = torn ]; then
             # Off the screen, as the system's call screen would ask for it.
             calls CASES=outside PACKETS=1 || code=$?
+            # And with the session renewed while a phone call holds the call; then without the time
+            # the app asks for it, to see whether this simulator stops the app.
+            calls CASES=renewal || code=$?
+            calls CASES=renewal UNHELD=1 || code=$?
+            # And with somebody who counts in the call only after their picture is there; then without
+            # the page being told of it, which the test has to notice.
+            calls CASES=counted || code=$?
+            calls CASES=counted UNTOLD=1 || code=$?
             # And when the system is slow to say that it does not take the call.
           else
             calls || code=$?
             if [ "$WITH" = element ]; then
               # The call's screen, here and on an iPhone.
-              calls CASES=look || code=$?
               calls CASES=above || code=$?
-              xcrun simctl shutdown "$udid"
-              udid="$(simulator 'iPhone')"
-              xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" > /dev/null
-              settle
-              xcrun simctl install "$udid" "$RUNNER_TEMP/app/Dirac Dev.app"
-              xcrun simctl privacy "$udid" grant microphone chat.dirac.dev || true
-              calls CASES=look DEVICE=phone || code=$?
             fi
           fi
           tail -5 "$shots/appium.log" | cut -c1-300

@@ -80,6 +80,8 @@ final class OwnCall {
     private var front = true
     private var joined = false
     private var due = false
+    /// For `countLate`.
+    private var changedAt = Date.distantPast
     private var ending = false
     /// How often the microphone went on.
     private var opened: [CallDevices.Device: Int] = [:]
@@ -147,10 +149,10 @@ final class OwnCall {
             log("a key of somebody\(here ? "" : " who is not here yet"), number \(of.index)")
         case "peers":
             let of = try read(Peers.self)
-            peers[of.server] = Set(of.identities)
-            media[of.server]?.setPeers(Set(of.identities))
+            if TestSignals.peers == nil || of.identities.isEmpty { count(of) } else { countLate(of) }
         case "people":
             people = try read([Person].self)
+            log("people in the call: \(people.count)")
             let there = Set(people.map(\.id))
             last = last.filter { there.contains($0.key) }
             pictures?.follow()
@@ -175,6 +177,23 @@ final class OwnCall {
             self.end(end.why, end.code)
         default: break
         }
+    }
+
+    /// Who counts at a media server, which may be known only after they are seen
+    /// there: what they have on is told anew with it, or they would be shown
+    /// without their picture until something else changes.
+    private func count(_ of: Peers) {
+        peers[of.server] = Set(of.identities)
+        media[of.server]?.setPeers(Set(of.identities))
+        if TestSignals.peers != "untold" { changed() }
+    }
+
+    /// For a test in the simulator: only once their picture is there and nothing
+    /// has changed for three seconds, so that nothing else has it told.
+    private func countLate(_ of: Peers) {
+        guard !over else { return }
+        if Date().timeIntervalSince(changedAt) > 3, media[of.server]?.hasPictures == true { return count(of) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.countLate(of) }
     }
 
     private func connect(_ to: Connect) {
@@ -329,6 +348,7 @@ final class OwnCall {
 
     /// Many things change at once: they are told once.
     func changed() {
+        changedAt = Date()
         guard !due, !over else { return }
         due = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in

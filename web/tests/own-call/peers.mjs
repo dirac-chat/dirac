@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { keepBrowserLog } from '../support/browserLog.mjs';
 import { ownHosts } from '../support/ownHosts.mjs';
 import { playedLate } from '../support/playedLate.mjs';
-import { packetsIn, toneSizes } from '../support/soundPackets.mjs';
+import { hasVoice, packetsIn } from '../support/soundPackets.mjs';
 import { allowCalls, device, goOnUnverified, keepLinkPreviewsOff } from '../support/homeserver.mjs';
 import { ElementPeer } from './element.mjs';
 import { sendsPictures } from './portraits.mjs';
@@ -500,7 +500,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     [...new Set(came.map(({ source }) => source))].forEach((source) => {
       const all = came.filter((one) => one.source === source);
       console.log(
-        `a sound that came to the server: ${JSON.stringify(toneSizes(all))}, last ${all
+        `a sound that came to the server, has a voice: ${hasVoice(all)}, last ${all
           .slice(-30)
           .map(({ bytes }) => bytes)
           .join(' ')}`

@@ -478,6 +478,11 @@ final class CallMedia: NSObject {
         )
     }
 
+    /// Whether anybody's picture comes in, whoever counts.
+    var hasPictures: Bool {
+        room.remoteParticipants.values.contains { $0.trackPublications.values.contains { $0.track is RemoteVideoTrack } }
+    }
+
     private func isCounted(_ identity: String) -> Bool { peers?.contains(identity) == true }
 
     /// Who the backend counts in the call: nobody else is heard or seen.
