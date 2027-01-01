@@ -45,7 +45,7 @@ const behind = async (t, { agrees = true, open, origin } = {}) => {
       seen.push(`${name} upgrade ${asked.url}`);
       socket.on('error', () => {});
       if (!agrees) {
-        socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno');
+        socket.write(`HTTP/1.1 200 OK\r\n${agrees === false ? UPGRADE : ''}Content-Length: 2\r\n\r\nno`);
         socket.on('data', (part) => seen.push(`${name} past the gate: ${part}`));
         return;
       }
@@ -120,13 +120,20 @@ test('a request comes through as it was, and nothing that is refused reaches a s
 
 test('no request ends it, however it is made', async (t) => {
   const { port } = await behind(t);
+  const thrown = [];
+  const keep = (error) => thrown.push(error.code ?? error.message);
+  process.on('uncaughtException', keep);
+  t.after(() => process.off('uncaughtException', keep));
   const bad = [
+    line('GET', '/_matrix/client/versions', 'Trailer: x\r\n'), line('GET', '/rtc', `${UPGRADE}Trailer: x\r\n`),
+    line('POST', '/sfu/get', 'Trailer: x\r\nTE: trailers\r\nExpect: 100-continue\r\nContent-Length: 0\r\n'),
     line('GET', '//'), line('GET', 'http://['), line('GET', '//', UPGRADE), line('GET', 'http://[', UPGRADE), line('OPTIONS', '*'),
     line('CONNECT', 'x:80'), 'GET\r\n\r\n', '\0\0\0', line('GET', '/rtc', `${UPGRADE}Content-Length: -1\r\n`), `GET /rtc HTTP/9\r\n\r\n`,
     line('GET', '/rtc', `X: ${'a'.repeat(40_000)}\r\n`), line('POST', '/sfu/get', 'Transfer-Encoding: chunked\r\n') + 'zz\r\n',
     line('POST', '/sfu/get', 'Content-Length: 5\r\nTransfer-Encoding: chunked\r\n') + '0\r\n\r\n',
   ];
   await Promise.all(bad.map((text) => say(port, text)));
+  assert.deepEqual(thrown, []);
   assert.equal((await fetch(`http://127.0.0.1:${port}/_matrix/client/versions`)).status, 200);
 });
 
@@ -173,10 +180,13 @@ test('its own address before the path is taken off where it has one, and nobody 
 });
 
 test('where the media server does not agree, nothing more reaches it over that socket', async (t) => {
-  const { seen, port } = await behind(t, { agrees: false });
   const second = line('POST', '/twirp/livekit.RoomService/ListRooms', 'Content-Length: 0\r\n');
-  assert.equal(await say(port, line('GET', '/rtc', UPGRADE) + second), '');
-  assert.deepEqual(seen, ['media upgrade /rtc']);
+  // Also where it says no with the words of a yes.
+  for (const agrees of [null, false]) {
+    const { seen, port } = await behind(t, { agrees });
+    assert.equal(await say(port, line('GET', '/rtc', UPGRADE) + second), '');
+    assert.deepEqual(seen, ['media upgrade /rtc']);
+  }
 });
 
 test('it lets nothing through before it is opened', async (t) => {

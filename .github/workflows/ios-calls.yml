@@ -98,7 +98,13 @@ jobs:
           code=0
           # Through the one way in, but not from the internet: that was tried once (run 53149226348), and only once it may be.
           export PUBLIC_URL=http://127.0.0.1:24885
-          if [ "${{ matrix.part }}" = whole ]; then
+          if [ "${{ matrix.part }}" = whole ] && [ "1" = 1 ]; then
+            # Once, as on the day, and only where the script is right without it; never by a repeated job.
+            [ "${{ github.run_attempt }}" = 1 ] || { echo "RESULT: no second one"; exit 1; }
+            try PARTS=mutes STARTS=1 || { echo "RESULT: wrong without the tunnel, none was opened"; exit 1; }
+            unset PUBLIC_URL
+            try OPEN=1 || code=1
+          elif [ "${{ matrix.part }}" = whole ]; then
             try PARTS=mutes,call || code=1
           else
             # A network that keeps its devices apart is said at once, and nothing is tried.

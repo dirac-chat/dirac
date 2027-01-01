@@ -3,6 +3,9 @@
 
 import { looksIn, offTimes, offsIn, wordsIn } from './offLog.mjs';
 
+/** What is missing where only the second person could have told it. */
+export const UNHEARD = 'whether the second person still heard the app';
+
 /**
  * `over` is what was wrong, `missing` what nothing tells of, `rows` the figures of each press, and
  * `last` the longest from a press to the last sound.
@@ -57,7 +60,7 @@ export const judgeStart = ({ log, presses, still, limit, shownBy, wanted = 2 }) 
       .map(({ longest }) => longest)
   );
   if (stood >= limit) over.push(`THE APP STOOD STILL FOR ${stood} ms`);
-  if (still === undefined) missing.push('whether the second person still heard the app');
+  if (still === undefined) missing.push(UNHEARD);
   else if (still) over.push('STILL HEARD BY THE SECOND PERSON');
   const lasts = rows.flatMap((row) => (row?.last === undefined ? [] : [row.last]));
   return { over, missing, rows, last: lasts.length > 0 ? Math.max(...lasts) : undefined };

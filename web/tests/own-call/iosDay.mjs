@@ -26,7 +26,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import { device } from '../support/homeserver.mjs';
 import { inspected } from '../support/iosInspector.mjs';
-import { judgeStart, startInWords } from '../support/firstMute.mjs';
+import { judgeStart, startInWords, UNHEARD } from '../support/firstMute.mjs';
 import { looksIn, offTimes, offsIn } from '../support/offLog.mjs';
 import { eventually } from '../support/webdriver.mjs';
 import { callRoom, peerMaker } from './peers.mjs';
@@ -325,8 +325,9 @@ try {
       .slice(0, all.length)
       .map((one, i) => ({ ...one, late: looks.find(({ at }) => at === all[i].at)?.late }));
   };
-  // Presses Mute, and as soon as the app has looked at that, a second later, Unmute and at once Mute:
-  // all in the page, so that the way there counts for nothing. Keeps when each was pressed and when the
+  // Presses Mute, and as soon as the app has looked at that, Unmute and at once Mute. It looks a second
+  // after the word and may be LIMIT late: unmuted before, it would write no line though all is right.
+  // All in the page, so that the way there counts for nothing. Keeps when each was pressed and when the
   // page showed it.
   const MUTE = `${FIND}
     const all = (window.__mutes = []);
@@ -349,7 +350,7 @@ try {
       const turn = () => (named('Mute Microphone') ? mute(on) : requestAnimationFrame(turn));
       return turn();
     };
-    setTimeout(unmute, 1100);
+    setTimeout(unmute, 1200);
     return true;`;
 
   if (real) {
@@ -450,9 +451,12 @@ try {
       if (presses.length > 0) presses = await js('return window.__mutes;').catch(() => presses);
       told = await judge().catch(() => told);
       const unknown = [...trouble, ...told.missing];
+      // Who was lost excuses only what they could have told.
       const gone = [
         !page?.connected() && 'the inspector was lost',
-        (await first.gaveUp().catch(() => true)) && 'the second person was lost',
+        unknown.every((one) => one === UNHEARD) &&
+          (await first.gaveUp().catch(() => true)) &&
+          'the second person was lost',
       ].filter(Boolean);
       if (told.over.length === 0 && gone.length > 0) {
         await nothing(gone.join(', '));

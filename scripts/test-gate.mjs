@@ -104,6 +104,12 @@ export const behindGate = (method, asked) => {
 };
 
 /**
+ * What a request says of itself, but for what is between the two ends of one connection alone: node
+ * throws where it is to pass on a `trailer` and nothing can come after.
+ */
+const passedOn = ({ headers: { trailer, te, expect, ...headers } }) => headers;
+
+/**
  * @param {{ ports: Record<'homeserver' | 'service' | 'media', number>, open?: () => boolean,
  *   refused?: (asked: string) => void, origin?: string }} options
  *   `open` is whether it lets anything through yet; `refused` is told of each request that is not on
@@ -131,7 +137,8 @@ export const testGate = ({ ports, open = () => true, refused = () => {}, origin 
       const port = ports[serverFor(asked)];
       if (!port) return shut(404);
       if (Number(asked.headers['content-length'] ?? 0) > LARGEST) return shut(413);
-      const { method, headers } = asked;
+      const { method } = asked;
+      const headers = passedOn(asked);
       const path = pathOf(asked);
       const on = http.request({ host: '127.0.0.1', port, method, path, headers, agent: false }, (given) => {
         answer.writeHead(given.statusCode, given.headers);
@@ -158,7 +165,8 @@ export const testGate = ({ ports, open = () => true, refused = () => {}, origin 
   // but one request, until it has answered that it agrees: a second request would go past the list.
   server.on('upgrade', (asked, socket, head) => {
     socket.on('error', () => socket.destroy());
-    const { method, headers } = asked;
+    const { method } = asked;
+    const headers = passedOn(asked);
     const path = pathOf(asked);
     const agreed = serverFor(asked) === 'media' && headers.upgrade?.toLowerCase() === 'websocket';
     if (!agreed) return socket.destroy();
