@@ -254,7 +254,7 @@ test('a saved picture that stands in line for the store is waited for', async (t
   let reads = 0;
   IDBDatabase.prototype.transaction = function slow(this: IDBDatabase, ...given) {
     const tx = transaction.apply(this, given);
-    if (!given[0].includes('used') || given[1] !== 'readwrite') return tx;
+    if (![given[0]].flat().includes('used') || given[1] !== 'readwrite') return tx;
     reads += 1;
     const turn = reads;
     Object.defineProperty(tx, 'oncomplete', {
