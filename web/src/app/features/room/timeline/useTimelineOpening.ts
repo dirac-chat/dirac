@@ -7,9 +7,9 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useVirtualPaginator } from '../../../hooks/useVirtualPaginator';
 import { takeCarriedPosition } from '../../../state/updateCarry';
 import { takesRelativeMoves } from '../../../utils/dom';
-import { useVirtualPaginator } from '../../../hooks/useVirtualPaginator';
 import { TimelineItem } from '../../../../backend/protocol.gen';
 import { useStreamStatus } from '../../../../backend/hooks';
 import { RoomVisit, TimelineRow, rowForEvent } from '../timelineRows';
@@ -234,24 +234,6 @@ export const useTimelineOpening = (props: Props) => {
     eventAnchorRef,
   ]);
 
-  // The window's edges: a placeholder above and below the mounted rows while
-  // there is more there, loaded or not. One coming into view grows the window
-  // that way and drops what is far past the other edge; at the end of what
-  // is loaded, it asks for more. The view keeps its place by the anchor row
-  // (`restorePosition`).
-  const getScrollElement = useCallback(() => scrollRef.current, [scrollRef]);
-  const getItemElement = useCallback(
-    (index: number) => {
-      const row = allRowsRef.current[index];
-      if (!row) return undefined;
-      return (
-        contentRef.current?.querySelector<HTMLElement>(
-          `[data-item-id="${CSS.escape(row.item.id)}"]`
-        ) ?? undefined
-      );
-    },
-    [allRowsRef, contentRef]
-  );
   // A window the user moved loads ahead as it nears the end of what is loaded
   // (the one a room opens with waits for the user to scroll, as before).
   const movedWindow = rowWindow?.params === params && !(live && following);
@@ -269,20 +251,32 @@ export const useTimelineOpening = (props: Props) => {
     setRange({ start: 0, end: allRows.length });
   }, [live, status, rowWindow, params, allRows.length, setRange, positionedRef]);
 
-  const { observeBackAnchor, observeFrontAnchor, check } = useVirtualPaginator({
-    count: allRows.length,
-    limit: PAGE_ROWS,
-    range,
-    onRangeChange: setRange,
-    getScrollElement,
-    getItemElement,
-    onEnd: useCallback(
-      (back: boolean) => {
+  // The window's edges: a placeholder above and below the mounted rows while
+  // there is more there, loaded or not. One coming into view grows the window
+  // that way and drops what is far past the other edge; at the end of what
+  // is loaded, it asks for more. The view keeps its place by the anchor row
+  // (`restorePosition`).
+  const { watchOlder, watchNewer, check } = useVirtualPaginator<HTMLDivElement>({
+    scrollElement: useCallback(() => scrollRef.current, [scrollRef]),
+    rowElementAt: useCallback(
+      (index: number) => {
+        const row = allRowsRef.current[index];
+        const mark = row && `[data-item-id="${CSS.escape(row.item.id)}"]`;
+        return (mark && contentRef.current?.querySelector<HTMLElement>(mark)) || undefined;
+      },
+      [allRowsRef, contentRef]
+    ),
+    mounted: range,
+    onMount: setRange,
+    rowCount: allRows.length,
+    pageRows: PAGE_ROWS,
+    onRunOut: useCallback(
+      (older: boolean) => {
         if (!positionedRef.current) return;
-        if (back) loadOlder();
+        if (older) loadOlder();
         else loadNewer();
       },
-      [loadOlder, loadNewer, positionedRef]
+      [positionedRef, loadOlder, loadNewer]
     ),
     // Beside the place kept here, where that is not exact (WebKit on Linux).
     restoresScroll: !place.fromBottom && !takesRelativeMoves(),
@@ -559,8 +553,8 @@ export const useTimelineOpening = (props: Props) => {
     lineOwedRef,
     painted,
     paintedRef,
-    observeBackAnchor,
-    observeFrontAnchor,
+    watchOlder,
+    watchNewer,
     showPlaceholders,
     showNewerPlaceholder,
     showOlderFailed,
