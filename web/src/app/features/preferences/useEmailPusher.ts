@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import { useKeptRead } from '../../hooks/useKeptRead';
+import { mailPusher } from './mailPusher';
 
 type Addresses = { threepids?: { medium: string; address: string }[] };
 type Pushers = { pushers?: { app_id: string; pushkey: string }[] };
@@ -47,18 +48,7 @@ export const useEmailPusher = () => {
       await command('raw.request', {
         method: 'POST',
         path: '/_matrix/client/v3/pushers/set',
-        body: on
-          ? {
-              kind: 'email',
-              app_id: 'm.email',
-              pushkey: email,
-              app_display_name: 'Email Notifications',
-              device_display_name: email,
-              lang: 'en',
-              data: { brand: 'Dirac' },
-              append: true,
-            }
-          : { kind: null, app_id: 'm.email', pushkey: email },
+        body: mailPusher(email, on),
       });
       setAsked({ on, over: result });
       refresh();

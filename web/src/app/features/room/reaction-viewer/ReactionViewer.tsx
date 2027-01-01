@@ -4,6 +4,7 @@ import { Box, Header, Icon, IconButton, Icons, Line, Scroll, Text, as } from 'fo
 import type { EventItem, ReactionGroup } from '../../../../backend/protocol.gen';
 import { EmojiPreview } from '../../../components/EmojiPreview';
 import { PeopleList } from '../../../components/PeopleList';
+import { ViewerHead } from '../../../components/viewerHead.css';
 import { Reaction } from '../../../components/message';
 import { reactionName } from '../../../components/message/reactionName';
 import { reactionKind } from '../../../components/message/reactionText';
@@ -97,7 +98,7 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
             <Line variant="Surface" size="300" />
           </>
         )}
-        <Header variant="Surface" size="600" className={css.Head}>
+        <Header variant="Surface" size="600" className={ViewerHead}>
           <Box grow="Yes" style={{ minWidth: 0 }}>
             <Text size="H3" truncate>
               {titleOf(shown)}

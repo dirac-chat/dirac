@@ -2,7 +2,7 @@ import React, { MouseEventHandler } from 'react';
 import classNames from 'classnames';
 import { Avatar, Icon, Icons, Text } from 'folds';
 import type { EventItem, Member } from '../../../../backend/protocol.gen';
-import { AvatarBase, Time, Username, UsernameBold } from '../../../components/message';
+import { AvatarBase, Time, Username } from '../../../components/message';
 import { PowerIcon } from '../../../components/power';
 import { UserAvatar } from '../../../components/user-avatar';
 import { IdBeside } from '../../../components/user-id';
@@ -13,6 +13,7 @@ import type { SenderLook } from '../../../hooks/usePowerTags';
 import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { nameInWords } from '../../../utils/nameInWords';
 import { namePictureUrl } from '../../../utils/nameHue';
+import { SenderName } from './SenderName';
 import * as css from './styles.css';
 
 export type Sender = {
@@ -104,9 +105,7 @@ export function SenderHead({
       onClick={onUsernameClick}
       onContextMenu={onUserClick}
     >
-      <Text as="span" size="T400" truncate>
-        <UsernameBold>{name}</UsernameBold>
-      </Text>
+      <SenderName name={name} />
     </Username>
   );
   if (compact) {

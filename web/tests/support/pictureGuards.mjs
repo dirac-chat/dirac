@@ -45,14 +45,7 @@ export const PICTURE_PLACES = {
     1,
     'attachments: wait by useRoomMediaAutoLoad',
   ],
-  'src/app/features/room/timeline/TimelineRowView.tsx': [
-    1,
-    'attachments: wait by useRoomMediaAutoLoad',
-  ],
-  'src/app/features/room/message/CompactedImageGroup.tsx': [
-    1,
-    'attachments: wait by useRoomMediaAutoLoad',
-  ],
+  'src/app/features/room/message/pictures.tsx': [1, 'attachments: wait by useRoomMediaAutoLoad'],
   'src/app/features/room/room-event-summary/RoomEventSummary.tsx': [
     1,
     'attachments: wait by useRoomMediaAutoLoad',

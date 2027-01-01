@@ -157,13 +157,6 @@ export const MenuGroup = style({
 /** The red that can be read on a menu in both themes. */
 export const CriticalItem = style({ color: 'var(--dirac-critical-fill)' });
 export const MessageMenuItemText = style({ flexGrow: 1 });
-export const QuickReactions = style({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: config.space.S200,
-  padding: config.space.S200,
-});
 /** A single class: the sheets build a selector from it. */
 export const MessageQuickReaction = style({ width: toRem(32), height: toRem(32), padding: 0 });
 

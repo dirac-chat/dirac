@@ -93,6 +93,7 @@ const SUITES = {
   'main-view-mentions': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-pins': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'main-view-dialogs': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
+  'message-windows': { prefix: 'MAIN_VIEW', html: ['tests/main-view.html'] },
   'frame-width': {
     prefix: 'MAIN_VIEW',
     html: ['tests/main-view.html', 'tests/shell.html', 'tests/preferences.html'],

@@ -5,6 +5,7 @@ import type { EventItem, Focus } from '../../../backend/protocol.gen';
 import { useAccount } from '../../../backend/hooks';
 import { Announced } from '../Announced';
 import { PeopleList } from '../PeopleList';
+import { ReadersHead } from '../viewerHead.css';
 import { useEventReaders } from './readers';
 import * as css from './EventReaders.css';
 
@@ -53,7 +54,7 @@ export const EventReaders = as<'div', EventReadersProps>(
     const account = useAccount();
     return (
       <Box direction="Column" className={classNames(css.Window, className)} {...props} ref={ref}>
-        <Header variant="Surface" size="600" className={css.Head}>
+        <Header variant="Surface" size="600" className={ReadersHead}>
           <Box grow="Yes">
             <Text size="H3">Seen by</Text>
           </Box>

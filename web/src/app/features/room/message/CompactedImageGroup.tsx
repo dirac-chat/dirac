@@ -3,9 +3,7 @@ import classNames from 'classnames';
 import { Icon, IconButton, Icons } from 'folds';
 import type { EventItem, Focus } from '../../../../backend/protocol.gen';
 import type { IImageContent } from '../../../../types/matrix/common';
-import { ImageContent, ImageThumbnailPreference, MImage } from '../../../components/message';
-import { Image } from '../../../components/media';
-import { ImageViewer } from '../../../components/image-viewer';
+import type { ImageThumbnailPreference } from '../../../components/message';
 import { UrlPreviewHolder } from '../../../components/url-preview';
 import { useLongPress } from '../../../hooks/useLongPress';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
@@ -15,6 +13,7 @@ import { droppedPlace } from '../../../utils/droppedSends';
 import { asksForMenu } from './ItemRow';
 import type { ItemRights } from './menuOffers';
 import { messageContent } from './messageEmojis';
+import { GroupPicture } from './pictures';
 import { Reactions } from './Reactions';
 import { MessageDroppedSends, MessageSendStatus, MessageUploading } from './SendLines';
 import { useItemMenu } from './useItemMenu';
@@ -118,25 +117,18 @@ function PictureTile({
       }}
     >
       <MediaShownForProvider roomId={roomId} eventId={eventId}>
-        <MImage
+        <GroupPicture
+          item={item}
           content={content}
           outlined={outlineAttachment}
-          renderImageContent={(props) => (
-            <ImageContent
-              {...props}
-              autoPlay={mediaAutoLoad}
-              senderId={item.sender}
-              onImageViewerRequest={
-                eventId && onImageViewerRequest
-                  ? (alt) => onImageViewerRequest(eventId, alt)
-                  : undefined
-              }
-              thumbnailPreference={thumbnailPreference}
-              showDeveloperTools={showDeveloperTools}
-              renderImage={(image) => <Image {...image} />}
-              renderViewer={(viewer) => <ImageViewer {...viewer} />}
-            />
-          )}
+          mediaAutoLoad={mediaAutoLoad}
+          thumbnailPreference={thumbnailPreference}
+          openViewer={
+            eventId && onImageViewerRequest
+              ? (alt) => onImageViewerRequest(eventId, alt)
+              : undefined
+          }
+          showDeveloperTools={showDeveloperTools}
         />
       </MediaShownForProvider>
       <div data-copy="skip">

@@ -1,14 +1,9 @@
 import { Descendant, Editor } from 'slate';
-import {
-  collectMentions,
-  customHtmlEqualsPlainText,
-  toMatrixCustomHTML,
-  toPlainText,
-  trimCustomHtml,
-} from '../../../components/editor/output';
-import { htmlToEditorInput, plainToEditorInput } from '../../../components/editor/input';
-import { getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
 import { EventItem, TimelineItem } from '../../../../backend/protocol.gen';
+import { htmlToEditorInput, plainToEditorInput } from '../../../components/editor/input';
+import { collectMentions, customHtmlEqualsPlainText } from '../../../components/editor/output';
+import { formattedIfMore, textsOf } from '../../../components/editor/sentTexts';
+import { getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
 import { messageContent } from './messageEmojis';
 
 type Content = Record<string, unknown>;
@@ -44,53 +39,33 @@ export const newestEditable = (items: readonly TimelineItem[]): EventItem | unde
   return undefined;
 };
 
-/**
- * The editable text of a message. For text messages that's the body. For media
- * messages (MSC2530) it's the caption, which only exists when `filename` is
- * present and differs from `body`; a bare attachment has no caption, so editing
- * starts from an empty editor (letting the user add one).
- */
-const getEditableText = (content: Content): [string | undefined, string | undefined] => {
-  const { body, formatted_body: customHtml, filename } = content;
-  if (isMediaMsgType(content.msgtype)) {
-    const hasCaption = typeof filename === 'string' && filename !== body;
-    if (!hasCaption) return [undefined, undefined];
-  }
-  return [
-    typeof body === 'string' ? body : undefined,
-    typeof customHtml === 'string' ? customHtml : undefined,
-  ];
+const stringOr = <T>(value: unknown, other: T): string | T =>
+  typeof value === 'string' ? value : other;
+
+/** The words of a message that can be edited: of an attachment, its caption. */
+const wordsOf = (item: EventItem): { plain: string | null; formatted: string | null } => {
+  const { msgtype, body, filename, formatted_body: formatted } = messageContent(item) ?? {};
+  const isCaptioned = typeof filename === 'string' && filename !== body;
+  if (isMediaMsgType(msgtype) && !isCaptioned) return { plain: null, formatted: null };
+  return { plain: stringOr(body, null), formatted: stringOr(formatted, null) };
 };
 
-/**
- * Editor fragment to seed when starting to edit a message — its current body,
- * rendered through the same markdown/html path the composer uses.
- */
+/** What the edit box starts with. */
 export const getMessageEditInitialValue = (item: EventItem, isMarkdown: boolean): Descendant[] => {
-  const [body, customHtml] = getEditableText(messageContent(item) ?? {});
-
-  return typeof customHtml === 'string'
-    ? htmlToEditorInput(customHtml, isMarkdown)
-    : plainToEditorInput(typeof body === 'string' ? body : '', isMarkdown);
+  const { plain, formatted } = wordsOf(item);
+  return formatted === null
+    ? plainToEditorInput(plain ?? '', isMarkdown)
+    : htmlToEditorInput(formatted, isMarkdown);
 };
 
-type SentText = { plainText: string; customHtml: string };
-
-/** What a document is sent as. */
-const sentText = (document: Descendant[], isMarkdown: boolean): SentText => ({
-  plainText: toPlainText(document, isMarkdown).trim(),
-  customHtml: trimCustomHtml(
-    toMatrixCustomHTML(document, {
-      allowTextFormatting: true,
-      allowBlockMarkdown: isMarkdown,
-      allowInlineMarkdown: isMarkdown,
-    })
-  ),
-});
-
-/** What an edit of the message starts from: it tells whether the message was changed since. */
-export const editedTextOf = (item: EventItem): string =>
-  JSON.stringify(getEditableText(messageContent(item) ?? {}));
+/**
+ * The same for two messages exactly if their words are. It is kept in drafts
+ * over a restart, so its form has to stay.
+ */
+export const editedTextOf = (item: EventItem): string => {
+  const { plain, formatted } = wordsOf(item);
+  return JSON.stringify([plain, formatted]);
+};
 
 /** What an edit sends: the new content, and who the edit itself notifies. */
 export type MessageEdit = {
@@ -127,11 +102,36 @@ const mentionsIn = (content: Content | undefined): { users: string[]; room: bool
   };
 };
 
-/**
- * Builds the new content of an edited message from the current editor state.
- * Returns `undefined` when the message is empty or unchanged, in which case
- * no edit should be sent.
- */
+/** Whether the message says already what would be sent. */
+const saysAlready = (
+  item: EventItem,
+  { plain, html }: ReturnType<typeof textsOf>,
+  isMarkdown: boolean
+): boolean => {
+  const words = wordsOf(item);
+  const isSame = words.formatted
+    ? trimReplyFromFormattedBody(words.formatted) === html
+    : words.plain === plain && customHtmlEqualsPlainText(html, plain);
+  if (isSame) return true;
+  // Another app may have written the same in another way.
+  const untouched = textsOf(getMessageEditInitialValue(item, isMarkdown), isMarkdown);
+  return untouched.plain === plain && untouched.html === html;
+};
+
+/** What an edit makes anew, or leaves to the message it replaces. */
+const NOT_OF_THE_FILE: ReadonlySet<string> = new Set([
+  'm.relates_to',
+  'm.new_content',
+  'm.mentions',
+  'format',
+  'formatted_body',
+]);
+
+/** An attachment with everything it had, but for its caption. */
+const fileOf = (content: Content): Content =>
+  Object.fromEntries(Object.entries(content).filter(([key]) => !NOT_OF_THE_FILE.has(key)));
+
+/** What an edit sends; undefined when there is nothing to send. */
 export const getMessageEdit = (
   ownUserId: string,
   item: EventItem,
@@ -141,88 +141,39 @@ export const getMessageEdit = (
   /** Who the message answers, when the reply's target is not loaded. */
   knownReplySender?: string
 ): MessageEdit | undefined => {
-  const { plainText, customHtml } = sentText(editor.children, isMarkdown);
-
-  const latestContent = messageContent(item) ?? {};
-  const isMedia = isMediaMsgType(latestContent.msgtype);
-
-  const [prevBody, prevCustomHtml] = getEditableText(latestContent);
-  const prevMentions = mentionsIn(latestContent);
-
-  // A text message can't be emptied; a media caption can (revert to bare media).
-  if (plainText === '' && !isMedia) return undefined;
-  if (prevBody !== undefined) {
-    if (prevCustomHtml && trimReplyFromFormattedBody(prevCustomHtml) === customHtml) {
-      return undefined;
-    }
-    if (
-      !prevCustomHtml &&
-      prevBody === plainText &&
-      customHtmlEqualsPlainText(customHtml, plainText)
-    ) {
-      return undefined;
-    }
-    // Another app may have written the same in another way than it is sent here.
-    const opened = sentText(getMessageEditInitialValue(item, isMarkdown), isMarkdown);
-    if (opened.plainText === plainText && opened.customHtml === customHtml) return undefined;
-  } else if (plainText === '') {
-    // Bare media with an empty editor — nothing to change.
-    return undefined;
+  const content = messageContent(item);
+  if (!content) return undefined;
+  const isAttachment = isMediaMsgType(content.msgtype);
+  const texts = textsOf(editor.children, isMarkdown);
+  const { plain, html } = texts;
+  if (!plain) {
+    const { plain: caption, formatted } = wordsOf(item);
+    if (!isAttachment || (caption === null && formatted === null)) return undefined;
   }
+  if (saysAlready(item, texts, isMarkdown)) return undefined;
 
-  const mentionData = collectMentions(ownUserId, editor);
-  // The reply relation survives an edit, but its implicit recipient has no
-  // mention node in the editor. Preserve an existing reply mention without
-  // turning a previously silent reply into a ping.
-  const replyTarget = item.inReplyTo?.event;
-  const replySender = replyTarget?.t === 'ready' ? replyTarget.event.sender : knownReplySender;
-  if (replySender && prevMentions.users.includes(replySender)) {
-    mentionData.users.add(replySender);
-  }
-  const mMentions = getMentionContent(Array.from(mentionData.users), mentionData.room);
-  // The replacement describes all current mentions; the edit itself only
-  // notifies newly mentioned users (or a newly added room mention).
-  const editMentions = getMentionContent(
-    Array.from(mentionData.users).filter((userId) => !prevMentions.users.includes(userId)),
-    mentionData.room && !prevMentions.room
-  );
+  const before = mentionsIn(content);
+  const { users, room } = collectMentions(ownUserId, editor);
+  const mentioned = new Set(users);
+  const target = item.inReplyTo;
+  const answered = target?.event.t === 'ready' ? target.event.event.sender : knownReplySender;
+  // The box does not show whom a reply mentions.
+  if (target && answered && before.users.includes(answered)) mentioned.add(answered);
+  const all = Array.from(mentioned);
 
-  let newContent: Content;
-  if (isMedia) {
-    // Preserve the attachment (url/file/info/filename/spoiler…) and replace only
-    // the caption — the edit must not drop the media or it would corrupt the event.
-    const base: Content = { ...latestContent };
-    delete base['m.relates_to'];
-    delete base['m.new_content'];
-    delete base.format;
-    delete base.formatted_body;
-    delete base['m.mentions'];
-    newContent = base;
-    if (plainText === '') {
-      // Cleared caption: body falls back to the filename so it renders bare again.
-      newContent.body =
-        typeof latestContent.filename === 'string' ? latestContent.filename : latestContent.body;
-    } else {
-      newContent.body = plainText;
-      if (!customHtmlEqualsPlainText(customHtml, plainText)) {
-        newContent.format = 'org.matrix.custom.html';
-        newContent.formatted_body = customHtml;
-      }
-    }
-    newContent['m.mentions'] = mMentions;
-  } else {
-    newContent = {
-      msgtype: latestContent.msgtype,
-      body: plainText,
-    };
-    newContent['m.mentions'] = mMentions;
-    if (!customHtmlEqualsPlainText(customHtml, plainText)) {
-      newContent.format = 'org.matrix.custom.html';
-      newContent.formatted_body = customHtml;
-    }
-  }
-
-  return { content: newContent, mentions: editMentions };
+  return {
+    content: {
+      ...(isAttachment ? fileOf(content) : { msgtype: content.msgtype }),
+      body: plain || stringOr(content.filename, content.body),
+      ...(plain ? formattedIfMore(html, plain) : undefined),
+      'm.mentions': getMentionContent(all, room),
+    },
+    // Nobody is told twice.
+    mentions: getMentionContent(
+      all.filter((userId) => !before.users.includes(userId)),
+      room && !before.room
+    ),
+  };
 };
 
 /** Raised when a save was aborted before it was handed to the backend. */
