@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.44] - 2027-01-01
+
 ### Fixes
 
 - If your session expires or you’re signed out from another device, Dirac now keeps your unsent messages, files, and edits. When you sign back in to the same account on this device, the first one in each room shows as “Not sent.” Retry sends them all in order in that room. Delete removes only the first and lets you decide what to do with the next one.
@@ -18,11 +20,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - If Dirac restarts in the background after you’ve scrolled to the start of a room, older messages now load again as you scroll up. You no longer have to switch rooms and come back.
 - When Dirac recovers from an error loading a room’s messages without restarting, the room name and creator stay in view at the start of the conversation, so the messages don’t jump. If older messages failed to load, the option to try again stays in view too.
 - A room you read just as Dirac starts now stays read while you wait for the first sync. If your server refuses to mark it as read, Dirac shows it as unread right away.
-
-## [v2.0.0-alpha.42] - 2026-12-31
-
-### Fixes
-
 - “Send Anyway” and “Share Anyway” now respond only after they’ve been in place for about a quarter of a second. If you’ve just scrolled, you may need to try again.
 - Rooms you read or mark as unread while Dirac is starting up now stay that way, even offline.
 - If you jump to an older message and scroll partway back down, sending a message now takes you to the bottom of the room so you can see what you sent.
