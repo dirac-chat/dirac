@@ -10,13 +10,21 @@ export const Frame = style({
   outline: 'none',
   border: 0,
 });
-/** The frame in a window that got wide since it opened: a box in its middle. */
+/** What a keyboard leaves of the window (`utils/pageStaysPut.ts`). */
+const SHOWN = 'calc(100% - var(--keyboard-cover, 0px))';
+/**
+ * The frame in a window that got wide since it opened, or on a phone on its
+ * side: a box in the middle of what is seen.
+ */
 export const Boxed = style({
   margin: 'auto',
-  selectors: { '&&': { boxShadow: `0 0 0 100vmax ${color.Other.Overlay}` } },
+  bottom: 'var(--keyboard-cover, 0px)',
+  selectors: {
+    '&&': { height: SHOWN, boxShadow: `0 0 0 100vmax ${color.Other.Overlay}` },
+  },
 });
 const fits = (height: string) => ({
-  selectors: { '&&': { height: 'fit-content', maxHeight: `min(${height}, 100%)` } },
+  selectors: { '&&': { height: 'fit-content', maxHeight: `min(${height}, ${SHOWN})` } },
 });
 /** Such a box that is only as high as what is in it, up to the height of its size. */
 export const Fits = styleVariants({

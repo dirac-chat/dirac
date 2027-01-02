@@ -35,6 +35,7 @@ const fakeWindow = () => {
     removeEventListener: off('view '),
   };
   const win = {
+    innerWidth: 800,
     scrollX: 0,
     scrollY: 0,
     visualViewport: view,
@@ -65,6 +66,7 @@ const fakeWindow = () => {
   };
   const field = {
     isContentEditable: false,
+    tagName: 'INPUT',
     // It stands on what is left of the window, unless it takes no notice.
     follows: true,
     getBoundingClientRect: () => {
@@ -152,6 +154,94 @@ test('the bar of an attached keyboard moves the message field alone', () => {
   view.height = 1000;
   say('view resize');
   assert.equal(style.get('--keyboard-cover'), '0px');
+  assert.equal(style.get('--bar-cover'), '0px');
+});
+
+test('the bar is still there once the device is turned, until the field is left', async () => {
+  const { win, view, style, say } = fakeWindow();
+  const root = win.document.documentElement;
+  keepPageInPlace(win as unknown as Window);
+  const turn = (width: number, height: number, shown = height) => {
+    win.innerWidth = width;
+    root.clientHeight = height;
+    view.height = shown;
+    say('resize');
+    say('view resize');
+  };
+  view.height = 932;
+  say('view resize');
+  assert.equal(style.get('--bar-cover'), '72px');
+  // First what WebKit says while it turns, then that nothing is covered.
+  turn(1000, 800, 732);
+  turn(1000, 800);
+  assert.equal(style.get('--bar-cover'), '72px');
+  turn(800, 1000);
+  assert.equal(style.get('--bar-cover'), '72px');
+
+  // A keyboard on the screen in its place.
+  view.height = 600;
+  say('view resize');
+  assert.equal(style.get('--bar-cover'), '0px');
+  assert.equal(style.get('--keyboard-cover'), '400px');
+  view.height = 932;
+  say('view resize');
+  turn(1000, 800);
+
+  win.document.activeElement = win.document.body;
+  say('document focusout');
+  await new Promise((resolve) => {
+    setTimeout(resolve, 5);
+  });
+  assert.equal(style.get('--bar-cover'), '0px');
+});
+
+test('the bar is kept through a turn in which WebKit takes half the page for covered', () => {
+  const { win, view, style, say } = fakeWindow();
+  const root = win.document.documentElement;
+  keepPageInPlace(win as unknown as Window);
+  win.innerWidth = 1000;
+  root.clientHeight = 800;
+  view.height = 732;
+  say('resize');
+  assert.equal(style.get('--bar-cover'), '72px');
+  win.innerWidth = 800;
+  root.clientHeight = 1000;
+  say('resize');
+  view.height = 1000;
+  say('view resize');
+  assert.equal(style.get('--bar-cover'), '72px');
+  assert.equal(style.get('--keyboard-cover'), '0px');
+});
+
+test('a field that the keyboard would cover in a dialog is brought to where it shows', () => {
+  const { win, view, field, say } = fakeWindow();
+  const shown: unknown[] = [];
+  Object.assign(field, { scrollIntoView: (how: unknown) => shown.push(how) });
+  keepPageInPlace(win as unknown as Window);
+  // The message box makes room by itself.
+  view.height = 600;
+  say('view resize');
+  assert.deepEqual(shown, []);
+  view.height = 1000;
+  say('view resize');
+  field.follows = false;
+  view.height = 600;
+  say('view resize');
+  assert.deepEqual(shown, [{ block: 'nearest' }]);
+  // Not again and again, and not as the keyboard goes.
+  say('view resize');
+  view.height = 1000;
+  say('view resize');
+  assert.equal(shown.length, 1);
+});
+
+test('a bar that goes without a turn is gone', () => {
+  const { win, view, style, say } = fakeWindow();
+  keepPageInPlace(win as unknown as Window);
+  view.height = 932;
+  say('view resize');
+  view.height = 1000;
+  say('view resize');
   assert.equal(style.get('--bar-cover'), '0px');
 });
 

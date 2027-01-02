@@ -9,7 +9,9 @@
  * The on-screen keyboard takes its height from everything (`--keyboard-cover`,
  * part of `--safe-area-bottom`). The bar floats over the page, which keeps its
  * height: only the message field moves up, as far as the bar would lie on it
- * (`--bar-cover`).
+ * (`--bar-cover`). Once the device is turned, WebKit and the system both say
+ * that the bar is gone, while it stays where it was: until the field loses the
+ * focus, the last that was known of it counts.
  *
  * Above the keyboard of an iPhone on its side little is left, less than a
  * thread's two headers and its field are high. The root element is then marked
@@ -30,6 +32,8 @@ const KEYBOARD_MIN = 150;
  * message above them do not fit.
  */
 const SHORT_BELOW = 240;
+/** How long after a turn WebKit may still say that the bar is gone. */
+const TURN_MS = 1_500;
 /** Between the bar and the message field, in px. */
 const BAR_GAP = 4;
 
@@ -45,6 +49,12 @@ const typedInto = (doc: Document): Edges | undefined => {
     if (caret?.height) return caret;
   }
   return field.getBoundingClientRect();
+};
+
+/** Whether a field that takes text has the focus, and with it a keyboard or its bar. */
+const typing = (doc: Document): boolean => {
+  const field = doc.activeElement as HTMLElement | null;
+  return !!field && (field.isContentEditable || /^(INPUT|TEXTAREA)$/.test(field.tagName));
 };
 
 /**
@@ -72,6 +82,10 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
   leaveHeightToThePage(win.document);
 
   let covered = 0;
+  let { innerWidth: width } = win;
+  let turnedAt = -Infinity;
+  let bar = 0;
+  let barKept = false;
   const back = () => {
     // Zoomed in, the page is scrolled by the user.
     if (view && view.scale > 1.01) return;
@@ -82,7 +96,16 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
   };
   const fit = () => {
     if (view && view.scale <= 1.01) {
-      const now = Math.max(0, Math.round(root.clientHeight - view.height));
+      const told = Math.max(0, Math.round(root.clientHeight - view.height));
+      if (bar && win.innerWidth !== width) turnedAt = Date.now();
+      width = win.innerWidth;
+      // While it turns, WebKit also says for a moment that half the page is covered.
+      const turning = Date.now() - turnedAt < TURN_MS;
+      barKept = !!bar && !told && typing(win.document) && (barKept || turning);
+      if (told && told < KEYBOARD_MIN) bar = told;
+      else if (!barKept && !(told && turning)) bar = 0;
+      const now = barKept ? bar : told;
+      const more = now > covered;
       if (now !== covered) {
         covered = now;
         const keyboard = now >= KEYBOARD_MIN;
@@ -90,8 +113,18 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
         root.style.setProperty(BAR, `${now && !keyboard ? now + BAR_GAP : 0}px`);
       }
       root.toggleAttribute(SHORT, covered >= KEYBOARD_MIN && view.height < SHORT_BELOW);
+      // In what scrolls by itself, as a dialog, WebKit shows a field only once
+      // something is typed into it.
+      if (more && !fitsInPlace(typedInto(win.document), win.scrollY, root.clientHeight - covered)) {
+        win.document.activeElement?.scrollIntoView?.({ block: 'nearest' });
+      }
     }
     back();
+  };
+
+  // Of a bar kept through a turn nothing tells that it went.
+  const left = () => {
+    if (barKept) setTimeout(fit);
   };
 
   fit();
@@ -101,6 +134,7 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
   // the focus.
   doc.addEventListener('selectionchange', back);
   doc.addEventListener('focusin', back);
+  doc.addEventListener('focusout', left);
   view?.addEventListener('scroll', back);
   view?.addEventListener('resize', fit);
   win.addEventListener('resize', fit);
@@ -108,6 +142,7 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
     win.removeEventListener('scroll', back);
     doc.removeEventListener('selectionchange', back);
     doc.removeEventListener('focusin', back);
+    doc.removeEventListener('focusout', left);
     view?.removeEventListener('scroll', back);
     view?.removeEventListener('resize', fit);
     win.removeEventListener('resize', fit);

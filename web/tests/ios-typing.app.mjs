@@ -3,7 +3,8 @@
 // In an empty composer, in several lines, at the composer's largest height,
 // while a message is edited, in a thread and in a dialog's field, with the
 // device upright and on its side. A room and its composer stay in the window
-// as they were once the keyboard is gone.
+// as they were once the keyboard is gone. Turned while the keyboard is open,
+// the message box stands above it, or above its bar.
 //
 // It types on the on-screen keyboard, or with IOS_TEST_KEYBOARD=attached on a
 // keyboard attached to the simulator (which must have one: Simulator, I/O,
@@ -396,11 +397,51 @@ const run = async () => {
       await it.waitFor('[role="dialog"] input, form input[name="addressInput"]', 'the dialog');
       await sleep(600);
       await tap('[role="dialog"] input, form input[name="addressInput"]');
+      if (!attached) await keyboardUp('s');
+      const field = await place();
+      check(
+        field.fieldTop >= 0 && field.fieldBottom <= field.shown + 0.5,
+        `${name}, a dialog's field: it is seen before anything is typed`,
+        field
+      );
       await still(`${name}, a dialog's field`);
       await blur();
       await press('Escape');
       await it.js(`document.querySelector('[role="dialog"] button[aria-label="Close"]')?.click()`);
       await sleep(600);
+    }
+
+    // WebKit says nothing of the bar once the device is turned: what the
+    // keyboard took of the window before is what it takes.
+    await openHarbor();
+    await tap(COMPOSER);
+    if (!attached) await keyboardUp('s');
+    const taken = async () =>
+      it.js(
+        `const style = document.documentElement.style;
+         const of = (name) => parseFloat(style.getPropertyValue(name)) || 0;
+         const field = document.activeElement.getBoundingClientRect();
+         return { bar: of('--bar-cover'), keyboard: of('--keyboard-cover'),
+           below: document.documentElement.clientHeight - field.bottom };`
+      );
+    // An iPad may show no bar at all.
+    const { bar, keyboard } = await taken();
+    const covers = bar + keyboard > 0;
+    for (const way of ['PORTRAIT', 'LANDSCAPE']) {
+      await it.turn(way);
+      await sleep(2_500);
+      const now = await taken();
+      check(
+        now.bar + now.keyboard > 0 === covers && now.below >= now.bar + now.keyboard - 1,
+        `turned ${way.toLowerCase()} with the keyboard open: the message box is above it`,
+        now
+      );
+      const takes = await typeKeys('sea').then(
+        () => true,
+        (error) => scrub(error.message)
+      );
+      check(takes === true, `turned ${way.toLowerCase()}, it takes what is typed`, takes);
+      await shot(`turned-${way.toLowerCase()}`);
     }
   } catch (error) {
     await shot('failed').catch(() => undefined);

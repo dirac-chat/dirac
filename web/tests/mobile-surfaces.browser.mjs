@@ -285,6 +285,48 @@ try {
     await context.close();
   }
 
+  // On a large phone on its side a page is a box, in the middle of what the
+  // keyboard leaves of the window (`utils/pageStaysPut.ts` says how much).
+  {
+    const viewport = { width: 956, height: 440 };
+    const context = await browser.newContext({
+      viewport,
+      screen: viewport,
+      hasTouch: true,
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36',
+    });
+    const side = await context.newPage();
+    side.on('pageerror', (error) => errors.push(error.message));
+    await side.goto(`${base}/tests/mobile-surfaces.html?mobile=false`);
+    await side.getByRole('button', { name: 'join', exact: true }).click();
+    const field = side.locator('input[name="addressInput"]');
+    await field.click();
+    const stands = () =>
+      side.locator('[data-mobile-fullscreen]').evaluate(async (element) => {
+        await Promise.all(element.getAnimations().map(({ finished }) => finished));
+        const { top, bottom, width } = element.getBoundingClientRect();
+        return { top: Math.round(top), bottom: Math.round(bottom), width };
+      });
+    const before = await stands();
+    assert.ok(before.width < viewport.width, 'a box, not the whole window');
+    assert.ok(Math.abs(before.top - (viewport.height - before.bottom)) <= 1, 'in the middle');
+    const cover = (px) =>
+      side.evaluate(
+        (value) => document.documentElement.style.setProperty('--keyboard-cover', value),
+        `${px}px`
+      );
+    await cover(232);
+    const typing = await stands();
+    assert.ok(typing.top >= 0 && typing.bottom <= 208, `above the keyboard: ${typing.bottom}`);
+    await field.scrollIntoViewIfNeeded();
+    const { y, height } = await field.boundingBox();
+    assert.ok(y >= typing.top && y + height <= typing.bottom + 1, 'its field can be seen');
+    await cover(0);
+    assert.deepEqual(await stands(), before);
+    await context.close();
+  }
+
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   desktop.on('pageerror', (error) => errors.push(error.message));
   await desktop.goto(`${base}/tests/mobile-surfaces.html?mobile=false`);

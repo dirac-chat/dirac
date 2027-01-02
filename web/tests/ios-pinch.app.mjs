@@ -163,18 +163,31 @@ const run = async () => {
     });
     check(slips.length <= 1, `${what}: the point between the fingers stays there`, slips);
   };
-  /** From one frame to the next, the farthest that the middle of the picture went. */
-  const farthest = (frames) =>
-    frames
-      .slice(1)
-      .reduce(
-        (most, { shown }, index) =>
-          Math.max(
-            most,
-            Math.hypot(shown[0] - frames[index].shown[0], shown[1] - frames[index].shown[1])
-          ),
-        0
-      );
+  /**
+   * From one frame to the next, the farthest that the picture went by itself.
+   * Between two fingers it goes as far as they lead it, on a slow Mac much of
+   * it in one frame: there the point they held counts, also in the frame in
+   * which one of them goes.
+   */
+  const farthest = (frames) => {
+    let held;
+    return frames.slice(1).reduce((most, frame, index) => {
+      const before = frames[index];
+      if (before.fingers.length < 2) {
+        held = undefined;
+        const [x, y] = before.shown;
+        return Math.max(most, Math.hypot(frame.shown[0] - x, frame.shown[1] - y));
+      }
+      held ??= pointAt(before, middle(before.fingers));
+      const slips = [before, frame]
+        .filter(({ fingers }) => fingers.length === 2)
+        .map(({ fingers }) => {
+          const point = pointAt(frame, middle(fingers));
+          return Math.hypot(point[0] - held[0], point[1] - held[1]) * frame.shown[2];
+        });
+      return Math.max(most, Math.min(...slips));
+    }, 0);
+  };
 
   try {
     await it.toPage();
@@ -292,7 +305,7 @@ const run = async () => {
       )
     );
     follows(lifted, 'a finger lifted and put down again', 1);
-    check(farthest(lifted) < 60, 'and nothing jumps as it goes and comes', farthest(lifted));
+    check(farthest(lifted) < 30, 'and nothing jumps as it goes and comes', farthest(lifted));
 
     const before = await size();
     const alone = await move(
