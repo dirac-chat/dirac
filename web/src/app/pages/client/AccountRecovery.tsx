@@ -40,7 +40,13 @@ function RecoveryDialog({ summary }: { summary: AccountSummary }) {
             variant="Surface"
             data-testid="account-recovery"
           >
-            <AccountProblem summary={summary} signIn={summary.signIn} />
+            {/* A question asked of one account is not answered for the next. The dialog itself
+                stays: as one goes, it closes what is asked for. */}
+            <AccountProblem
+              key={`${summary.slot} ${summary.signIn ?? ''}`}
+              summary={summary}
+              signIn={summary.signIn}
+            />
           </Dialog>
         </DialogTrap>
       </OverlayCenter>

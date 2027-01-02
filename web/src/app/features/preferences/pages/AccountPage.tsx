@@ -135,7 +135,9 @@ export function LogOut({ onClose }: { onClose: () => void }) {
   const [unsent, setUnsent] = useState<boolean>();
   useEffect(() => {
     let current = true;
-    anyUnsent(client, account, signIn).then((answer) => current && setUnsent(answer));
+    anyUnsent(client, account, signIn).then(
+      (answer) => current && setUnsent((was) => was ?? answer)
+    );
     return () => {
       current = false;
     };
