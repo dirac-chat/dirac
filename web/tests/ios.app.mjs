@@ -3,7 +3,11 @@
 // from Tauri's own origin and never as the desktop app, login, the room list,
 // a message received and sent, an encrypted message read by the other device's
 // app and its answer, the session kept over a restart, a new sign-in verified
-// with the recovery key, and the app left for a while and opened again.
+// with the recovery key, the app left for a while and opened again, and turned.
+// Without an iPhone (IOS_TEST_IPHONE) the other account writes by itself, and
+// the encrypted answer is left out: for a Mac too small for two simulators.
+// IOS_TEST_IPAD may then be an iPhone too, with IOS_TEST_KIND=iPhone: there a
+// room covers the list.
 //
 // It needs Appium with its XCUITest driver on a Mac, a debug build of the app
 // for the simulator, a hardware keyboard connected to the iPad's simulator, and
@@ -21,9 +25,9 @@ import { eventually } from './support/webdriver.mjs';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 const { IOS_TEST_IPAD: ipad, IOS_TEST_IPHONE: iphone, IOS_TEST_APP: app } = process.env;
-if (!homeserver || accounts.length < 2 || !ipad || !iphone || !app) {
+if (!homeserver || accounts.length < 2 || !ipad || !app) {
   console.log(
-    'skipped: DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS, IOS_TEST_IPAD, IOS_TEST_IPHONE and IOS_TEST_APP are needed'
+    'skipped: DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS, IOS_TEST_IPAD and IOS_TEST_APP are needed'
   );
   process.exit(0);
 }
@@ -31,6 +35,7 @@ const url = process.env.APPIUM_URL ?? 'http://127.0.0.1:4723';
 const bundleId = process.env.IOS_TEST_BUNDLE ?? 'chat.dirac.dev';
 const derivedData = process.env.IOS_TEST_DERIVED_DATA;
 const shots = process.env.IOS_TEST_SCREENSHOTS;
+const kind = process.env.IOS_TEST_KIND ?? 'iPad';
 if (shots) mkdirSync(shots, { recursive: true });
 // Failure output names no homeserver, account, room or token.
 const { scrub } = scrubber(homeserver);
@@ -74,8 +79,27 @@ const signIn = async (it, account) => {
   await it.type('input[name="passwordInput"]', account.password);
   await it.click('button[type="submit"]');
 };
+// In the page: whether an element is there and nothing covers its middle.
+const SHOWN = `const shown = (one) => {
+  const box = one?.getBoundingClientRect();
+  return !!box && one.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+};`;
+/** On an iPhone a room covers the list: back to it, where it does. */
+const toList = (it) =>
+  eventually(
+    () =>
+      it.js(
+        `${SHOWN}
+         const all = (css) => Array.from(document.querySelectorAll(css));
+         if (all('[data-room-id]').some(shown)) return true;
+         all('button[aria-label="Back"]').find(shown)?.click();
+         return false;`
+      ),
+    { ...PATIENCE, interval: 1_000, what: 'the room list' }
+  );
 const openRoom = async (it, roomId, name) => {
   await it.waitFor(`[data-room-id="${roomId}"]`, `${name} in the room list`);
+  await toList(it);
   await it.clickText(`[data-room-id="${roomId}"] *`, name);
   await it.waitFor('[data-testid="room-title"]');
 };
@@ -98,6 +122,11 @@ const say = async (it, text) => {
   );
   if (!sent) await it.press(KEY_ENTER);
 };
+const written = (it) =>
+  it.js(
+    `return document.querySelector(arguments[0])?.innerText.replace(/\\uFEFF/g, '').trim().toLowerCase()`,
+    COMPOSER
+  );
 const shows = (it, text) =>
   eventually(
     () =>
@@ -126,12 +155,19 @@ const run = async () => {
   await friend.join(vault);
 
   let pad = await start(ipad, 8101);
-  const page = await pad.js(
-    `return { href: location.href, secure: isSecureContext, agent: navigator.userAgent }`
+  // The webview is there before its page.
+  const page = await eventually(
+    async () => {
+      const is = await pad.js(
+        `return { href: location.href, secure: isSecureContext, agent: navigator.userAgent }`
+      );
+      return is.href === 'about:blank' ? undefined : is;
+    },
+    { ...PATIENCE, what: 'the page' }
   );
   assert.ok(page.href.startsWith('tauri://localhost'), `loaded from ${page.href}`);
   assert.ok(page.secure, 'not a secure context');
-  assert.match(page.agent, /iPad/, 'the iPad calls itself a Mac');
+  assert.ok(page.agent.includes(kind), `the ${kind} calls itself something else`);
   await pad.waitFor('input[name="usernameInput"]', 'the first login page');
   await shot(pad, 'ipad-1-login');
   await signIn(pad, accounts[0]);
@@ -178,28 +214,42 @@ const run = async () => {
     'the menu of a held message is not open'
   );
   await pad.restart();
-  await pad.waitFor(`[data-room-id="${talk}"]`);
+  await pad.waitFor('[data-room-id]', 'the room list after a restart');
   console.log('ok: an attached keyboard and a held finger do what they should');
 
-  const phone = await start(iphone, 8102);
-  await phone.waitFor('input[name="usernameInput"]', 'the first login page');
-  await shot(phone, 'iphone-1-login');
-  await signIn(phone, accounts[1]);
-  await openRoom(phone, vault, 'Vault');
+  const phone = iphone && (await start(iphone, 8102));
+  if (phone) {
+    await phone.waitFor('input[name="usernameInput"]', 'the first login page');
+    await shot(phone, 'iphone-1-login');
+    await signIn(phone, accounts[1]);
+    await openRoom(phone, vault, 'Vault');
+  }
   await openRoom(pad, vault, 'Vault');
   await say(pad, 'the key is under the mat');
-  await shows(phone, 'the key is under the mat');
-  await say(phone, 'found it thanks');
+  if (phone) {
+    await shows(phone, 'the key is under the mat');
+    await say(phone, 'found it thanks');
+  } else {
+    await say(pad, 'found it thanks');
+  }
   await shows(pad, 'found it thanks');
-  const events = (await me.latest(vault, 20)).filter((event) => event.state_key === undefined);
-  assert.ok(events.length >= 2);
+  const sealed = async () =>
+    (await me.latest(vault, 20)).filter((event) => event.state_key === undefined);
+  await eventually(async () => (await sealed()).length >= 2, {
+    ...PATIENCE,
+    what: 'both messages at the homeserver',
+  });
   assert.ok(
-    events.every((event) => event.type === 'm.room.encrypted'),
+    (await sealed()).every((event) => event.type === 'm.room.encrypted'),
     'a message left in the clear'
   );
   await shot(pad, 'ipad-3-encrypted');
-  await shot(phone, 'iphone-2-encrypted');
-  console.log('ok: encrypted messages go from the iPad to the iPhone and back');
+  if (phone) await shot(phone, 'iphone-2-encrypted');
+  console.log(
+    phone
+      ? 'ok: encrypted messages go from the iPad to the iPhone and back'
+      : 'ok: messages leave the iPad encrypted (no iPhone: read by itself alone)'
+  );
 
   await pad.restart();
   await pad.waitFor(`[data-room-id="${vault}"]`, 'the room list after a restart');
@@ -211,6 +261,7 @@ const run = async () => {
   );
   console.log('ok: a restart keeps the session and its keys');
 
+  await toList(pad);
   // Recovery is set up on the iPad; the app, installed there afresh, is a
   // further device, verified with the key, and reads what was written before.
   await pad.click('[data-testid="recovery-tab"][data-need="setup"]');
@@ -255,17 +306,45 @@ const run = async () => {
   await shows(pad, 'the key is under the mat');
   console.log('ok: a new sign-in is verified with the recovery key and reads the old messages');
 
+  if (!phone) await openRoom(pad, talk, 'Talk');
   await pad.js('window.__leftAs = 1');
   await pad.leaveFor(async () => {
-    await say(phone, 'are you still there');
+    if (phone) await say(phone, 'are you still there');
+    else await friend.send(talk, 'are you still there');
     await sleep(40_000);
   });
   await shows(pad, 'are you still there');
   assert.equal(await pad.js('return window.__leftAs ?? null'), 1, 'the page was loaded again');
   await say(pad, 'back again');
-  await shows(phone, 'back again');
+  if (phone) await shows(phone, 'back again');
+  else {
+    await eventually(
+      async () =>
+        (await friend.latest(talk, 5)).some((e) => e.content?.body?.toLowerCase() === 'back again'),
+      { ...PATIENCE, what: 'the answer at the other account' }
+    );
+  }
   await shot(pad, 'ipad-5-back');
   console.log('ok: left for 40 s and opened again, the page is as it was and catches up');
+
+  // A large iPhone on its side is wide enough for the list beside the room.
+  await pad.click(COMPOSER);
+  await sleep(1_500);
+  await pad.keys('not sent yet');
+  const turned = async (way, name) => {
+    await pad.turn(way);
+    await sleep(2_000);
+    await shot(pad, name);
+    assert.equal(await written(pad), 'not sent yet', `turned (${way}), the words are kept`);
+    await shows(pad, 'back again');
+    assert.ok(
+      await pad.js(`${SHOWN} return shown(document.querySelector(arguments[0]))`, COMPOSER),
+      `turned (${way}), something covers the room`
+    );
+  };
+  await turned('LANDSCAPE', 'ipad-6-sideways');
+  await turned('PORTRAIT', 'ipad-7-upright');
+  console.log('ok: turned on its side and back, the room is there and the words in its box');
 };
 
 let failed = false;
