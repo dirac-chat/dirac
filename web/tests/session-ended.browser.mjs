@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
+import { pressSettled } from './support/pressAsItComes.mjs';
 import { tokenGate } from './support/tokenGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -434,6 +435,59 @@ const cases = {
     await sleep(2000);
     assert.deepEqual(await sent(), ['Written first', 'A caption']);
     await timeline.locator('[data-send-state]').waitFor({ state: 'detached', ...PATIENCE });
+  },
+
+  /**
+   * With a message not sent, logging out warns of it, and so does removing the
+   * account once its session ended, which goes on when confirmed. Without one
+   * neither does.
+   */
+  unsentIsWarnedOf: async ({ page, gate, account, who, room }) => {
+    await keepLinkPreviewsOff(page);
+    const leaving = page.getByTestId('logout-dialog');
+    const warned = leaving.getByText('Unsent Messages', { exact: true });
+    const askToLogOut = async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click(PATIENCE);
+      await page.getByRole('button', { name: 'Log out', exact: true }).first().click(PATIENCE);
+      await leaving.getByText('Log out of this account?').waitFor(PATIENCE);
+      const warns = await warned.count();
+      await leaving.getByRole('button', { name: 'Cancel' }).click();
+      await leaving.waitFor({ state: 'detached', ...PATIENCE });
+      await page.keyboard.press('Escape');
+      return warns;
+    };
+    await signIn(page, account);
+    await row(page, room).first().click(PATIENCE);
+    assert.equal(await askToLogOut(), 0, 'warned with nothing to send');
+    await row(page, room).first().click(PATIENCE);
+    gate.takesNothing = true;
+    await say(page, 'Never sent');
+    await page.getByTestId('timeline').getByText('Never sent', { exact: true }).waitFor(PATIENCE);
+    await page.locator('[data-outbox-entry]').waitFor({ state: 'detached', ...PATIENCE });
+    assert.equal(await askToLogOut(), 1, 'the warning before logging out');
+
+    const token = JSON.parse((await kept(page, who.userId)).session).auth.access_token;
+    const revoked = await fetch(`${homeserver}/_matrix/client/v3/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.ok(revoked.ok, `the fixture could not end the app's session: ${revoked.status}`);
+    const card = page.getByTestId('session-ended');
+    await card.waitFor(PATIENCE);
+    await pressSettled(card.getByRole('button', { name: 'Remove from This Device' }), PATIENCE);
+    const question = page.getByTestId('settings-question');
+    await question.getByText('Remove Account from This Device?', { exact: true }).waitFor(PATIENCE);
+    assert.equal((await kept(page, who.userId)).stores.length > 0, true, 'removed unasked');
+    await pressSettled(question.getByRole('button', { name: 'Remove from This Device' }));
+    await page
+      .getByTestId('session-left-notice')
+      .getByRole('button', { name: 'OK' })
+      .click(PATIENCE);
+    await page.waitForURL(/#\/login\//, PATIENCE);
+    gate.takesNothing = false;
+    await signIn(page, account);
+    await row(page, room).first().waitFor(PATIENCE);
   },
 
   /** A replacement login retains the original slot, drafts and index. */

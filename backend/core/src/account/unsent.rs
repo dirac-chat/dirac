@@ -366,6 +366,42 @@ async fn unsent_in(
     Ok((!rooms.is_empty()).then_some((state, rooms)))
 }
 
+/// Whether a message, a file or an edit is still to be sent, of the rooms the
+/// send queue has something for.
+pub(super) async fn any(client: &Client) -> Result<bool> {
+    let reading = "reading the send queue";
+    let store = client.state_store();
+    for room_id in store
+        .load_rooms_with_unsent_requests()
+        .await
+        .context(reading)?
+    {
+        let requests = store
+            .load_send_queue_requests(&room_id)
+            .await
+            .context(reading)?;
+        if requests.iter().any(|request| !shows_nothing(&request.kind)) {
+            return Ok(true);
+        }
+        // What waits for a request that is done: an edit of a message just
+        // sent, or a message whose file is uploaded.
+        let dependents = store
+            .load_dependent_queued_requests(&room_id)
+            .await
+            .context(reading)?;
+        if dependents.iter().any(|dependent| {
+            !matches!(
+                dependent.kind,
+                DependentQueuedRequestKind::RedactEventWithReason { .. }
+                    | DependentQueuedRequestKind::ReactEvent { .. }
+            )
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a request shows no message of its own: a reaction, a deletion, a
 /// vote or the end of a poll.
 pub(super) fn shows_nothing(kind: &QueuedRequestKind) -> bool {

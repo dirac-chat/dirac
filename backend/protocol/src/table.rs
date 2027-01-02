@@ -810,6 +810,11 @@ commands! {
     /// the sync was off, as noted on this device, oldest first: for a report
     /// of a fault.
     "session.syncStalls" => SessionSyncStalls(Empty) -> Vec<crate::session::SyncStall>, Account;
+    /// Whether a message, an attachment or an edit waits in the account's
+    /// send queue: it would be lost with the session. Reactions, deletions
+    /// and votes do not count. Asks the homeserver nothing, and answers also
+    /// once the session has ended.
+    "session.anyUnsent" => SessionAnyUnsent(Empty) -> bool, Account;
     /// The user gave input (a key, a click, a touch, the wheel) in a window
     /// that shows the account; a window tells it at most about once a
     /// minute. The account is online until it has had none for the idle

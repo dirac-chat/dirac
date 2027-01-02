@@ -205,6 +205,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'profile.refresh': 'repeat',
   'session.networkChanged': 'repeat',
   'session.syncStalls': 'read',
+  'session.anyUnsent': 'read',
   // It records when the user last gave input.
   'presence.inUse': 'repeat',
   'user.rooms': 'read',

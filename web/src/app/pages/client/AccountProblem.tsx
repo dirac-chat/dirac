@@ -3,6 +3,7 @@ import { Box, Button, Spinner, Text, color, config } from 'folds';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { AccountSummary, DeletionState } from '../../../backend/protocol.gen';
 import { useAppBackend } from '../../components/BackendLoader';
+import { Question } from '../../features/preferences/Question';
 import { stepOfAnswer } from '../../features/preferences/account/deletion';
 import {
   DeletionNotKnown,
@@ -20,6 +21,7 @@ import {
 import { accountOpening } from '../../state/backend';
 import { useSetting, useTimeZone } from '../../state/preferences';
 import { removeAccount } from '../../utils/accountRemoval';
+import { anyUnsent } from '../../utils/anyUnsent';
 import { clearCacheAndReload } from '../../utils/clearCache';
 import { getMxIdLocalPart, getMxIdServer } from '../../utils/matrix';
 import { sessionEndedReason } from '../../utils/sessionEndedReason';
@@ -142,6 +144,16 @@ function SessionEnded({ summary, signIn }: ProblemProps) {
       [backend, account, signIn, unresolved]
     )
   );
+  const removalProblem =
+    removal.problem && `Couldn’t remove the account from this device. ${removal.problem}`;
+  const [asking, setAsking] = useState(false);
+  const { start: remove } = removal;
+  const press = useStep(
+    useCallback(async () => {
+      if (await anyUnsent(backend.client, account, signIn)) setAsking(true);
+      else remove();
+    }, [backend, account, signIn, remove])
+  );
 
   const signInAgain = () => {
     const server = serverOf(summary, clientConfig);
@@ -162,9 +174,7 @@ function SessionEnded({ summary, signIn }: ProblemProps) {
           <Reason summary={summary} />
         </>
       )}
-      {removal.problem && (
-        <Failure>{`Couldn’t remove the account from this device. ${removal.problem}`}</Failure>
-      )}
+      {removalProblem && !asking && <Failure>{removalProblem}</Failure>}
       <CardButton onClick={signInAgain}>Sign In Again</CardButton>
       {/* The session can end at any time: the card comes where the chat was. */}
       <MeantPresses comes offered="remove">
@@ -172,12 +182,25 @@ function SessionEnded({ summary, signIn }: ProblemProps) {
           acts
           variant={unresolved ? 'Critical' : 'Secondary'}
           fill="Soft"
-          busy={removal.busy}
-          onClick={removal.start}
+          busy={press.busy || removal.busy}
+          onClick={press.start}
         >
           Remove from This Device
         </CardButton>
       </MeantPresses>
+      {asking && (
+        <Question
+          title="Remove Account from This Device?"
+          act="Remove from This Device"
+          doing={{ busy: removal.busy, problem: removalProblem }}
+          onAct={remove}
+          onClose={() => setAsking(false)}
+          aboveClient
+        >
+          You’ll permanently lose any unsent messages, attachments, and edits for this account. To
+          send them, cancel and sign in again.
+        </Question>
+      )}
     </Card>
   );
 }

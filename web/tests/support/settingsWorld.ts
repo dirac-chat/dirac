@@ -551,6 +551,7 @@ export class SettingsWorld {
         return null;
       })
       .handle('session.syncStalls', () => [])
+      .handle('session.anyUnsent', () => false)
       .handle('room.getStates', ({ roomIds, type }) =>
         roomIds.map((roomId) => ({ roomId, events: this.rooms.events(roomId, type) }))
       )

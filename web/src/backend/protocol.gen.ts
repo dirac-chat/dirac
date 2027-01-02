@@ -4257,6 +4257,7 @@ export interface Commands {
   'profile.refresh': { params: Empty; result: JsonValue };
   'session.networkChanged': { params: Empty; result: null };
   'session.syncStalls': { params: Empty; result: Array<SyncStall> };
+  'session.anyUnsent': { params: Empty; result: boolean };
   'presence.inUse': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.namesShared': { params: NamesSharedParams; result: Array<string> };
@@ -4462,6 +4463,7 @@ export const COMMANDS = {
   'profile.refresh': { scope: 'account' },
   'session.networkChanged': { scope: 'account' },
   'session.syncStalls': { scope: 'account' },
+  'session.anyUnsent': { scope: 'account' },
   'presence.inUse': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.namesShared': { scope: 'account' },

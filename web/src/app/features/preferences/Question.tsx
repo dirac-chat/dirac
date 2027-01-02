@@ -18,16 +18,19 @@ export function Question({
   disabled,
   onAct,
   onClose,
+  aboveClient,
   children,
 }: {
   title: string;
   /** What the button that does it says. */
   act: string;
   tone?: 'Primary' | 'Critical';
-  doing: Doing;
+  doing: Pick<Doing, 'busy' | 'problem'>;
   disabled?: boolean;
   onAct: () => void;
   onClose: () => void;
+  /** It opens over something that is over the whole client itself. */
+  aboveClient?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -36,6 +39,7 @@ export function Question({
       onClose={doing.busy ? undefined : onClose}
       testId="settings-question"
       tone={tone}
+      aboveClient={aboveClient}
     >
       <Text as="div" size="T300">
         {children}

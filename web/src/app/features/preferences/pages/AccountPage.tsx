@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Icon, IconButton, Icons } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
+import { useAppBackend } from '../../../components/BackendLoader';
 import { LogoutDialog } from '../../../components/LogoutDialog';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import { useRefreshProfile } from '../../../hooks/useProfile';
 import { useTimeoutToggle } from '../../../hooks/useTimeoutToggle';
 import { nameOf } from '../../../pages/client/sidebar/AccountRail';
+import { anyUnsent } from '../../../utils/anyUnsent';
 import { copyToClipboard } from '../../../utils/dom';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import type { PageProps } from '../SettingsPlace';
@@ -127,6 +129,19 @@ function ProfileSection({ who }: { who: AccountSummary }) {
 
 /** Asks before it logs the account of this page out on this device. */
 export function LogOut({ onClose }: { onClose: () => void }) {
+  const { client } = useAppBackend();
+  const account = useAccount();
+  const signIn = useSignIn();
+  const [unsent, setUnsent] = useState<boolean>();
+  useEffect(() => {
+    let current = true;
+    anyUnsent(client, account, signIn).then((answer) => current && setUnsent(answer));
+    return () => {
+      current = false;
+    };
+  }, [client, account, signIn]);
+  // It opens as it stays.
+  if (unsent === undefined) return null;
   return (
     <DrawerOrModal
       open
@@ -135,7 +150,7 @@ export function LogOut({ onClose }: { onClose: () => void }) {
       label="Log out"
       requestClose={onClose}
     >
-      <LogoutDialog handleClose={onClose} />
+      <LogoutDialog unsent={unsent} handleClose={onClose} />
     </DrawerOrModal>
   );
 }

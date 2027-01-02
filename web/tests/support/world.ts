@@ -1618,6 +1618,7 @@ export class World {
       };
     });
     this.on('user.rooms', ({ userId }) => this.roomsWith(userId));
+    this.on('session.anyUnsent', () => false);
     this.on('threads.more', ({ roomId }) => {
       const pages = this.threadPages.get(roomId);
       if (!pages) return { reachedEnd: true };
