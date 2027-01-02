@@ -4,6 +4,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Unsent messages
+
+- Before you log out or remove an account from this device, Dirac now warns you about any unsent messages, attachments, or edits you’d lose. If the check takes too long, no warning appears.
+
+### Fixes
+
+- When your server says your session has ended, Dirac now makes only occasional background checks for that account. If the server was mistaken, your session resumes automatically.
+- If you close the Delete Message window before the deletion finishes, Dirac no longer closes the next window and discards what you’ve typed there.
+
 ## [v2.0.0-alpha.44] - 2027-01-01
 
 ### Fixes
