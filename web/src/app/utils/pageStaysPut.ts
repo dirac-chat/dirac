@@ -9,9 +9,10 @@
  * The on-screen keyboard takes its height from everything (`--keyboard-cover`,
  * part of `--safe-area-bottom`). The bar floats over the page, which keeps its
  * height: only the message field moves up, as far as the bar would lie on it
- * (`--bar-cover`). Once the device is turned, WebKit and the system both say
+ * (`--bar-cover`). Once an iPhone is turned, WebKit and the system both say
  * that the bar is gone, while it stays where it was: until the field loses the
- * focus, the last that was known of it counts.
+ * focus, the last that was known of it counts. Not so on an iPad, whose window
+ * also changes its size without a turn and may then really stand clear of it.
  *
  * Above the keyboard of an iPhone on its side little is left, less than a
  * thread's two headers and its field are high. The root element is then marked
@@ -76,7 +77,7 @@ const leaveHeightToThePage = (doc: Document) => {
   if (viewport) viewport.content = viewport.content.replace(/,\s*interactive-widget=[\w-]+/, '');
 };
 
-export const keepPageInPlace = (win: Window = window): (() => void) => {
+export const keepPageInPlace = (win: typeof window = window): (() => void) => {
   const view = win.visualViewport;
   const root = win.document.documentElement;
   leaveHeightToThePage(win.document);
@@ -86,6 +87,8 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
   let turnedAt = -Infinity;
   let bar = 0;
   let barKept = false;
+  const { document: doc } = win;
+  const phone = /iPhone|iPod/.test(win.navigator.userAgent);
   const back = () => {
     // Zoomed in, the page is scrolled by the user.
     if (view && view.scale > 1.01) return;
@@ -94,16 +97,28 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
     if (covered && !fitsInPlace(typedInto(win.document), win.scrollY, shown)) return;
     win.scrollTo(0, 0);
   };
+  // WebKit does not tell that a field with the focus was taken off the page.
+  let gone: MutationObserver | undefined;
   const fit = () => {
     if (view && view.scale <= 1.01) {
       const told = Math.max(0, Math.round(root.clientHeight - view.height));
-      if (bar && win.innerWidth !== width) turnedAt = Date.now();
+      if (phone && bar && win.innerWidth !== width) turnedAt = Date.now();
       width = win.innerWidth;
       // While it turns, WebKit also says for a moment that half the page is covered.
       const turning = Date.now() - turnedAt < TURN_MS;
-      barKept = !!bar && !told && typing(win.document) && (barKept || turning);
+      barKept = !!bar && !told && typing(doc) && (barKept || turning);
       if (told && told < KEYBOARD_MIN) bar = told;
       else if (!barKept && !(told && turning)) bar = 0;
+      if (!barKept) {
+        gone?.disconnect();
+        gone = undefined;
+      } else if (!gone) {
+        const watch = new win.MutationObserver(() => {
+          if (!typing(doc)) fit();
+        });
+        watch.observe(doc.body, { childList: true, subtree: true });
+        gone = watch;
+      }
       const now = barKept ? bar : told;
       const more = now > covered;
       if (now !== covered) {
@@ -115,8 +130,9 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
       root.toggleAttribute(SHORT, covered >= KEYBOARD_MIN && view.height < SHORT_BELOW);
       // In what scrolls by itself, as a dialog, WebKit shows a field only once
       // something is typed into it.
-      if (more && !fitsInPlace(typedInto(win.document), win.scrollY, root.clientHeight - covered)) {
-        win.document.activeElement?.scrollIntoView?.({ block: 'nearest' });
+      const shown = root.clientHeight - covered;
+      if (more && typing(doc) && !fitsInPlace(typedInto(doc), win.scrollY, shown)) {
+        doc.activeElement?.scrollIntoView({ block: 'nearest' });
       }
     }
     back();
@@ -128,7 +144,6 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
   };
 
   fit();
-  const { document: doc } = win;
   win.addEventListener('scroll', back, { passive: true });
   // What did not fit may fit now: a long message was sent, another field took
   // the focus.
@@ -146,6 +161,7 @@ export const keepPageInPlace = (win: Window = window): (() => void) => {
     view?.removeEventListener('scroll', back);
     view?.removeEventListener('resize', fit);
     win.removeEventListener('resize', fit);
+    gone?.disconnect();
     root.style.removeProperty(KEYBOARD);
     root.style.removeProperty(BAR);
     root.removeAttribute(SHORT);

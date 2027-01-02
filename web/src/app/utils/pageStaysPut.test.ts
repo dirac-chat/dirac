@@ -16,7 +16,7 @@ test('the page goes back only where what is typed into then shows', () => {
 });
 
 /** A window of 1000 px whose lower part a keyboard covers. */
-const fakeWindow = () => {
+const fakeWindow = (device = 'iPhone') => {
   const listeners: Record<string, (() => void)[]> = {};
   const on = (from: string) => (name: string, act: () => void) => {
     (listeners[from + name] ??= []).push(act);
@@ -36,6 +36,22 @@ const fakeWindow = () => {
   };
   const win = {
     innerWidth: 800,
+    navigator: { userAgent: `Mozilla/5.0 (${device}; CPU OS 26_0 like Mac OS X)` },
+    MutationObserver: class {
+      private act: () => void;
+
+      constructor(act: () => void) {
+        this.act = act;
+      }
+
+      observe() {
+        on('page')(' changed', this.act);
+      }
+
+      disconnect() {
+        off('page')(' changed', this.act);
+      }
+    },
     scrollX: 0,
     scrollY: 0,
     visualViewport: view,
@@ -69,6 +85,8 @@ const fakeWindow = () => {
     tagName: 'INPUT',
     // It stands on what is left of the window, unless it takes no notice.
     follows: true,
+    shown: [] as unknown[],
+    scrollIntoView: (how: unknown) => field.shown.push(how),
     getBoundingClientRect: () => {
       const cover = field.follows ? parseFloat(style.get('--keyboard-cover') ?? '0') : 0;
       const bottom = 1000 - cover - win.scrollY;
@@ -82,7 +100,7 @@ const fakeWindow = () => {
 
 test('the page makes room for the keyboard and stays in its place', () => {
   const { win, view, style, viewport, say, listeners } = fakeWindow();
-  const stop = keepPageInPlace(win as unknown as Window);
+  const stop = keepPageInPlace(win as unknown as typeof window);
   assert.equal(viewport.content, 'width=device-width');
 
   // WebKit scrolls to the field as the keyboard comes.
@@ -107,7 +125,7 @@ test('the page makes room for the keyboard and stays in its place', () => {
 
 test('a field that would be covered in place keeps the scroll that shows it', () => {
   const { win, view, field, say } = fakeWindow();
-  keepPageInPlace(win as unknown as Window);
+  keepPageInPlace(win as unknown as typeof window);
   field.follows = false;
   view.height = 600;
   win.scrollY = 400;
@@ -129,7 +147,7 @@ test('a field that would be covered in place keeps the scroll that shows it', ()
 
 test('a page the user zoomed into is left where it is', () => {
   const { win, view, style, say } = fakeWindow();
-  keepPageInPlace(win as unknown as Window);
+  keepPageInPlace(win as unknown as typeof window);
   view.scale = 2;
   view.height = 500;
   win.scrollY = 120;
@@ -141,7 +159,7 @@ test('a page the user zoomed into is left where it is', () => {
 
 test('the bar of an attached keyboard moves the message field alone', () => {
   const { win, view, style, say } = fakeWindow();
-  keepPageInPlace(win as unknown as Window);
+  keepPageInPlace(win as unknown as typeof window);
   view.height = 932;
   say('view resize');
   assert.equal(style.get('--keyboard-cover'), '0px');
@@ -160,7 +178,7 @@ test('the bar of an attached keyboard moves the message field alone', () => {
 test('the bar is still there once the device is turned, until the field is left', async () => {
   const { win, view, style, say } = fakeWindow();
   const root = win.document.documentElement;
-  keepPageInPlace(win as unknown as Window);
+  keepPageInPlace(win as unknown as typeof window);
   const turn = (width: number, height: number, shown = height) => {
     win.innerWidth = width;
     root.clientHeight = height;
@@ -198,7 +216,7 @@ test('the bar is still there once the device is turned, until the field is left'
 test('the bar is kept through a turn in which WebKit takes half the page for covered', () => {
   const { win, view, style, say } = fakeWindow();
   const root = win.document.documentElement;
-  keepPageInPlace(win as unknown as Window);
+  keepPageInPlace(win as unknown as typeof window);
   win.innerWidth = 1000;
   root.clientHeight = 800;
   view.height = 732;
@@ -215,9 +233,8 @@ test('the bar is kept through a turn in which WebKit takes half the page for cov
 
 test('a field that the keyboard would cover in a dialog is brought to where it shows', () => {
   const { win, view, field, say } = fakeWindow();
-  const shown: unknown[] = [];
-  Object.assign(field, { scrollIntoView: (how: unknown) => shown.push(how) });
-  keepPageInPlace(win as unknown as Window);
+  const { shown } = field;
+  keepPageInPlace(win as unknown as typeof window);
   // The message box makes room by itself.
   view.height = 600;
   say('view resize');
@@ -233,11 +250,56 @@ test('a field that the keyboard would cover in a dialog is brought to where it s
   view.height = 1000;
   say('view resize');
   assert.equal(shown.length, 1);
+  // A dialog's frame or a button is no field.
+  field.tagName = 'BUTTON';
+  view.height = 600;
+  say('view resize');
+  assert.equal(shown.length, 1);
+});
+
+/** Turned with the bar there: WebKit says that nothing is covered any more. */
+const turnWithBar = (device?: string) => {
+  const fake = fakeWindow(device);
+  const { win, view, say } = fake;
+  const stop = keepPageInPlace(win as unknown as typeof window);
+  view.height = 932;
+  say('view resize');
+  win.innerWidth = 1000;
+  win.document.documentElement.clientHeight = 800;
+  view.height = 800;
+  say('resize');
+  return { ...fake, stop };
+};
+
+test('a kept bar goes with its field, of which WebKit tells nothing', () => {
+  const { win, style, say, listeners, stop } = turnWithBar();
+  assert.equal(style.get('--bar-cover'), '72px');
+  say('page changed');
+  assert.equal(style.get('--bar-cover'), '72px');
+  win.document.activeElement = win.document.body;
+  say('page changed');
+  assert.equal(style.get('--bar-cover'), '0px');
+  // The page is looked at only for as long as a bar is kept.
+  assert.equal(listeners['page changed'].length, 0);
+  stop();
+
+  const left = turnWithBar();
+  assert.equal(left.listeners['page changed'].length, 1);
+  left.stop();
+  assert.equal(Object.values(left.listeners).flat().length, 0);
+});
+
+test('an iPad whose window gets another size stands clear of the bar', () => {
+  ['iPad', 'Macintosh'].forEach((device) => {
+    const { style, stop } = turnWithBar(device);
+    assert.equal(style.get('--bar-cover'), '0px', device);
+    stop();
+  });
 });
 
 test('a bar that goes without a turn is gone', () => {
   const { win, view, style, say } = fakeWindow();
-  keepPageInPlace(win as unknown as Window);
+  keepPageInPlace(win as unknown as typeof window);
   view.height = 932;
   say('view resize');
   view.height = 1000;
@@ -247,7 +309,7 @@ test('a bar that goes without a turn is gone', () => {
 
 test('what is left above the keyboard of a phone on its side is marked as short', () => {
   const { win, view, marks, say } = fakeWindow();
-  const stop = keepPageInPlace(win as unknown as Window);
+  const stop = keepPageInPlace(win as unknown as typeof window);
   view.height = 500;
   say('view resize');
   assert.deepEqual([...marks], []);
