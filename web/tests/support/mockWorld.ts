@@ -1192,6 +1192,7 @@ export const makeWorld = (backend: MockBackend, now: number): World => {
   backend.handle('user.verification', () => ({ hasIdentity: true, verified: false }));
   backend.handle('homeserver.features', () => ({ reportRoom: true, reportRoomUnstable: false }));
   backend.handle('session.syncStalls', () => []);
+  backend.handle('session.anyUnsent', () => false);
   backend.handle('call.transports', () => ({ transports: [] } as never));
   backend.handle('account.listData', () =>
     Object.entries(world.accountData).map(([type, content]) => ({ type, content }))

@@ -2342,6 +2342,9 @@ impl Inner {
             Request::SessionSyncStalls(_) => op!(reply::<dirac_protocol::SessionSyncStalls>(
                 stall::noted(&*self.host, &self.slot).await
             )),
+            Request::SessionAnyUnsent(_) => op!(reply::<dirac_protocol::SessionAnyUnsent>(
+                unsent::any(&self.bound(bound).await?.client).await?
+            )),
             Request::AccountClearCache(_) => op!({
                 // Only for the session the asker is bound to, let go at once,
                 // since the clear waits for its client to go. An account that

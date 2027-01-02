@@ -15,6 +15,7 @@ import {
   pressByWorker,
   recordNotices,
 } from './support/noticed.mjs';
+import { pressSettled, settled } from './support/pressAsItComes.mjs';
 
 const GARDEN = '!garden:example.org';
 const HARBOR = '!harbor:example.org';
@@ -31,6 +32,14 @@ const wren = [
 
 const RAIN = { roomId: GARDEN, eventId: '$rain', text: 'Rain is due tonight' };
 const TIDES = { roomId: HARBOR, eventId: '$tides', text: 'High tide is at noon' };
+
+const REED = '!reed:example.net';
+const FINCH = '@finch:example.net';
+/** And a third. */
+const finch = [
+  'addAccount',
+  { account: FINCH, displayName: 'Finch', rooms: [{ roomId: REED, name: 'Reed Bank' }] },
+];
 
 /** Calls `window.shell`: what happens to the account from outside. */
 const shell = (page, method, ...args) =>
@@ -99,6 +108,40 @@ await mainViewSuite((define) => {
     assert.equal(address(page), '/!guild:example.org/!looms:example.org/$warp');
     await page.goBack();
     await eventually(() => view.title.innerText(), 'Harbor Plans');
+  });
+
+  const three = { world: [wren, finch] };
+  check('a click that leads to another ended account asks anew', three, async (view) => {
+    const { page } = view;
+    await away(view);
+    await shell(page, 'tell', { roomId: REED, eventId: '$nest', text: 'A nest' }, FINCH);
+    await eventually(async () => (await noticed(page)).length, 1);
+    // The click is on its way as that session ends.
+    await page.evaluate(() => {
+      const [notice] = window.testNotifications;
+      Object.assign(window, { clickLate: () => notice.onclick(new Event('click')) });
+    });
+    await shell(page, 'unsent', true);
+    await shell(page, 'sessionEnded', WREN);
+    await shell(page, 'sessionEnded', FINCH);
+    const card = (account) => page.getByRole('dialog', { name: account, exact: true });
+    const remove = { name: 'Remove from This Device' };
+    const question = page.getByTestId('settings-question');
+    await page.getByRole('button', { name: /^Wren Vale: Home/ }).click();
+    await pressSettled(card(WREN).getByRole('button', remove));
+    await question.waitFor();
+    await page.evaluate(() => Reflect.get(window, 'clickLate')());
+    await card(FINCH).waitFor();
+    await settled(page);
+    assert.equal(await question.count(), 0, 'what was asked of the first');
+    await pressSettled(card(FINCH).getByRole('button', remove));
+    await pressSettled(question.getByRole('button', remove));
+    await card(FINCH).waitFor({ state: 'detached' });
+    const removed = await view.asked('accounts.remove');
+    assert.deepEqual(
+      removed.map(({ account }) => account),
+      ['pending:slot-3']
+    );
   });
 
   check('on a phone a click opens the room over the list', { phone: true }, async (view) => {

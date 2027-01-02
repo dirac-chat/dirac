@@ -122,6 +122,17 @@ backend.handle('accounts.remove', async ({ account }) => {
   return { sessionEnded: true, neverReached: false };
 });
 
+// Whether something is still to be sent: no word of it while `undefined`.
+let unsent: boolean | undefined = false;
+let tellUnsent: Array<(answer: boolean) => void> = [];
+backend.handle('session.anyUnsent', async () =>
+  unsent === undefined
+    ? new Promise<boolean>((resolve) => {
+        tellUnsent.push(resolve);
+      })
+    : unsent
+);
+
 backend.onStream('inView', (params, account, played) =>
   played.value('inView', params, true, account)
 );
@@ -190,6 +201,13 @@ const api = {
   /** An invitation comes, or goes again. */
   invite: (roomId: string, name: string) => world.addRoom({ roomId, name, membership: 'invited' }),
   uninvite: (roomId: string) => world.forget(roomId),
+  /** Something is still to be sent, or the backend does not say (`null`). */
+  unsent(answer: boolean | null) {
+    unsent = answer ?? undefined;
+    if (answer === null) return;
+    tellUnsent.forEach((tell) => tell(answer));
+    tellUnsent = [];
+  },
   /** The account is signed out of this device by another tab. */
   signedOutElsewhere: (account = ME) => accounts.remove(account),
   /** The account starts again, as after its cache was cleared, or runs again. */

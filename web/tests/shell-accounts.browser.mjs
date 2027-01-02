@@ -152,6 +152,51 @@ await mainViewSuite((check) => {
     assert.equal((await view.asked('accounts.remove')).length, 1);
   });
 
+  const WARNING =
+    'Logging out permanently deletes any unsent messages, attachments, and edits. You can cancel and send them first.';
+
+  check('logging out warns of what is not sent yet', FILE, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await shell(page, 'unsent', true);
+    await view.button('Settings').click();
+    await view.button('Log out').first().click();
+    const question = page.getByTestId('logout-dialog');
+    await question.getByText('Log out of this account?').waitFor();
+    assert.equal(await question.getByText('Unsent Messages', { exact: true }).count(), 1);
+    assert.equal(await question.getByText(WARNING, { exact: true }).count(), 1);
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.deepEqual(await view.asked('accounts.remove'), []);
+    await view.button('Log out').first().click();
+    await pressSettled(question.getByRole('button', { name: 'Log Out' }));
+    await view.sees(signInPage(page));
+    assert.equal((await view.asked('accounts.remove')).length, 1);
+  });
+
+  check('logging out does not wait for whether all is sent', FILE, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await shell(page, 'unsent', null);
+    await view.button('Settings').click();
+    await view.button('Log out').first().click();
+    const question = page.getByTestId('logout-dialog');
+    await question.getByText('Log out of this account?').waitFor();
+    await settled(page);
+    const logOut = question.getByRole('button', { name: 'Log Out' });
+    const place = await logOut.boundingBox();
+    // An answer that comes late moves nothing.
+    await shell(page, 'unsent', true);
+    await settled(page);
+    assert.equal(await question.getByText('Unsent Messages').count(), 0);
+    assert.deepEqual(await logOut.boundingBox(), place);
+    await logOut.click();
+    await view.sees(signInPage(page));
+    assert.equal((await view.asked('accounts.remove')).length, 1);
+  });
+
   check('a session the homeserver ended says so, and waits', FILE, async (view) => {
     const { page } = view;
     await view.openRoom('Attic');
@@ -176,6 +221,56 @@ await mainViewSuite((check) => {
     assert.deepEqual(await view.asked('accounts.remove'), []);
     await pressSettled(view.button('Remove from This Device'));
     await eventually(async () => (await view.asked('accounts.remove')).length, 1);
+  });
+
+  /** The account is gone, which the app says over the sign-in. */
+  const removedEnded = async (view) => {
+    const notice = view.page.getByTestId('session-left-notice');
+    await notice.getByRole('button', { name: 'OK' }).click();
+    await view.sees(signInPage(view.page));
+  };
+
+  check('removing an ended account asks first if something is not sent', FILE, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await shell(page, 'unsent', true);
+    await shell(page, 'sessionEnded');
+    const card = page.getByTestId('session-ended').getByRole('button', {
+      name: 'Remove from This Device',
+    });
+    const question = page.getByTestId('settings-question');
+    await card.waitFor();
+    await settled(page);
+    await card.dblclick();
+    await question.getByText('Remove Account from This Device?', { exact: true }).waitFor();
+    await question
+      .getByText(
+        'You’ll permanently lose any unsent messages, attachments, and edits for this account. To send them, cancel and sign in again.',
+        { exact: true }
+      )
+      .waitFor();
+    await settled(page);
+    assert.deepEqual(await view.asked('accounts.remove'), [], 'the second press of two');
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await question.waitFor({ state: 'detached' });
+    assert.deepEqual(await view.asked('accounts.remove'), []);
+    await pressSettled(card);
+    await pressSettled(question.getByRole('button', { name: 'Remove from This Device' }));
+    await removedEnded(view);
+    assert.equal((await view.asked('accounts.remove')).length, 1);
+  });
+
+  check('removing an ended account does not wait for whether all is sent', FILE, async (view) => {
+    const { page } = view;
+    await view.openRoom('Attic');
+    await view.sees(view.message('Boxes are upstairs'));
+    await shell(page, 'unsent', null);
+    await shell(page, 'sessionEnded');
+    await pressSettled(view.button('Remove from This Device'));
+    await removedEnded(view);
+    assert.equal((await view.asked('accounts.remove')).length, 1);
+    assert.equal(await page.getByTestId('settings-question').count(), 0);
   });
 
   check('the session of the other account ends beside the open one', TWO, async (view) => {

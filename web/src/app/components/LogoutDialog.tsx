@@ -104,7 +104,15 @@ function Answers({
   );
 }
 
+const UNSENT = {
+  title: 'Unsent Messages',
+  description:
+    'Logging out permanently deletes any unsent messages, attachments, and edits. You can cancel and send them first.',
+};
+
 type LogoutDialogProps = {
+  /** Something is still to be sent, as known before it opened: it does not move as that comes. */
+  unsent?: boolean;
   /** The user cancels, or the account is logged out. */
   handleClose: () => void;
   ref?: Ref<HTMLDivElement>;
@@ -115,7 +123,7 @@ type LogoutDialogProps = {
  * Escape and on a press beside it; it takes the focus itself, so that an Enter
  * out of habit answers nothing.
  */
-export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
+export function LogoutDialog({ unsent = false, handleClose, ref }: LogoutDialogProps) {
   const account = useAccount();
   const signIn = useSignIn();
   const listed = useStreamItems('accounts', {}, undefined).find(
@@ -151,6 +159,7 @@ export function LogoutDialog({ handleClose, ref }: LogoutDialogProps) {
         <Text size="H4">Log Out</Text>
       </Header>
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
+        {unsent && <InfoCard variant="Critical" {...UNSENT} />}
         {atRisk && <InfoCard variant="Critical" {...atRisk} />}
         {question}
         <Answers

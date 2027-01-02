@@ -517,3 +517,68 @@ async fn what_was_not_sent_is_kept_in_encrypted_stores_while_closed() {
     assert!(key.is_some());
     unsent_is_kept("unsent-encrypted-closed", End::RunOut, true, key).await;
 }
+
+async fn any_unsent(ui: &mut Ui, me: &str) -> bool {
+    ui.request::<p::SessionAnyUnsent>(Some(me), Empty {}).await
+}
+
+/// Whether something would be lost with the session: a message that waits,
+/// with its edit, until it is sent, and also once the session has ended. Not
+/// a reaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_known_whether_something_waits_to_be_sent() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let (proxy, way) = Way::to(&homeserver).await;
+    let dir = data_dir("any-unsent");
+    let (backend, _) = start_keyed(&dir, &None).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let (hall, in_hall) = room(&mut ui, &me, "Hall", false).await;
+    assert!(!any_unsent(&mut ui, &me).await, "all is sent");
+
+    way.away.store(true, SeqCst);
+    let two = id_of(&mut ui, in_hall, "two", "id").await;
+    ui.request::<p::TimelineReact>(
+        Some(&me),
+        ReactParams {
+            room_id: hall.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id: two,
+            key: "👍".to_owned(),
+            shortcode: None,
+            join: None,
+        },
+    )
+    .await;
+    ui.pump_for(Duration::from_secs(1)).await;
+    assert!(!any_unsent(&mut ui, &me).await, "a reaction alone");
+    say(&mut ui, &me, &hall, "three", None).await;
+    assert!(any_unsent(&mut ui, &me).await, "a message");
+    let three = id_of(&mut ui, in_hall, "three", "id").await;
+    edit(&mut ui, &me, &hall, three, "three, edited").await;
+    assert!(any_unsent(&mut ui, &me).await, "and its edit");
+
+    way.away.store(false, SeqCst);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while any_unsent(&mut ui, &me).await {
+            ui.pump_for(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("all is sent");
+
+    way.away.store(true, SeqCst);
+    say(&mut ui, &me, &hall, "left over", None).await;
+    assert!(any_unsent(&mut ui, &me).await, "another message");
+    *way.run_out.lock().unwrap() = way.token.lock().unwrap().clone();
+    ended(&mut ui, &me).await;
+    assert!(any_unsent(&mut ui, &me).await, "once the session is over");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
