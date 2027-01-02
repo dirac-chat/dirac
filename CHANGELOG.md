@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.45] - 2027-01-02
+
 ### Unsent messages
 
 - Before you log out or remove an account from this device, Dirac now warns you about any unsent messages, attachments, or edits you’d lose. If the check takes too long, no warning appears.
